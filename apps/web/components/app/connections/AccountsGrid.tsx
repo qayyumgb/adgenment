@@ -5,7 +5,7 @@ import { fmtMoney } from "@/lib/money";
 import { timeAgo } from "@/lib/time";
 import { CellText, DataGrid, type GridColumn } from "@/components/app/grid";
 import { Button, Menu, MenuItem, Pill, PlatformBadge, Segmented, type PlatformKey } from "@/components/app/ui";
-import { NEEDS_ATTENTION, PLATFORM_NAME, STATUS_LABEL, STATUS_TONE } from "./useConnectPlatform";
+import { NEEDS_ATTENTION, PLATFORM_NAME, STATUS_TONE, isRemovedOnPlatform, statusLabel } from "./useConnectPlatform";
 
 /**
  * Ad accounts (plan A13): every connected account with its client, 30-day
@@ -82,10 +82,10 @@ export function AccountsGrid({
       id: "status",
       label: "Status",
       width: 150,
-      sortValue: (a) => STATUS_LABEL[a.status] ?? a.status,
+      sortValue: (a) => statusLabel(a),
       render: (a) => (
-        <span title={a.statusDetail ?? undefined}>
-          <Pill tone={STATUS_TONE[a.status] ?? "neutral"}>{STATUS_LABEL[a.status] ?? "Updating…"}</Pill>
+        <span title={isRemovedOnPlatform(a) ? "Advertix was removed in Facebook settings → Business Integrations. Reconnect to resume syncing; your data is kept." : (a.statusDetail ?? undefined)}>
+          <Pill tone={STATUS_TONE[a.status] ?? "neutral"}>{statusLabel(a)}</Pill>
         </span>
       ),
     },
@@ -105,7 +105,7 @@ export function AccountsGrid({
       case "TOKEN_EXPIRED":
         return (
           <Button variant="soft" size="sm" disabled={disabled} onClick={() => onRenew(a)}>
-            Renew
+            {isRemovedOnPlatform(a) ? "Reconnect" : "Renew"}
           </Button>
         );
       case "PIXEL_ISSUE":

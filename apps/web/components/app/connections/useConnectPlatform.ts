@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSWRConfig } from "swr";
 import type { ConnectionStatus, Platform } from "@/lib/api";
-import { openPlatformOAuthPopup, type OAuthPlatform } from "@/lib/oauth-popup";
+import { clearOAuthRedirect, interruptedOAuth, openPlatformOAuthPopup, type OAuthPlatform } from "@/lib/oauth-popup";
 
 /**
  * One connect flow for every platform (plan A13; replaces the four Connect
@@ -34,19 +34,58 @@ function explain(platform: Platform, code: string): { message: string | null; to
   return { message: code, tone: "error" };
 }
 
+/**
+ * `busy` is the platform whose sign-in is open. It never locks the buttons:
+ * another Connect click replaces the wait (same platform = the same popup
+ * comes forward), `cancel()` ends it (dialog closed), and coming back from the
+ * platform with the browser's Back button clears it. `interrupted` is a
+ * same-tab sign-in (phones) that never came back, for a hint in the dialog.
+ */
 export function useConnectPlatform() {
   const [busy, setBusy] = useState<Platform | null>(null);
+  const [interrupted, setInterrupted] = useState<Platform | null>(null);
+  const current = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const check = () => setInterrupted((interruptedOAuth()?.toUpperCase() as Platform | undefined) ?? null);
+    check();
+    // Back from the platform: a page restored from the back-forward cache still
+    // has the old "Waiting for sign-in…" state in memory.
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) current.current?.abort("cancel");
+      check();
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      window.removeEventListener("pageshow", onShow);
+      current.current?.abort("cancel");
+    };
+  }, []);
+
   const connect = useCallback(async (platform: Platform): Promise<ConnectOutcome> => {
+    current.current?.abort("replaced");
+    const ctrl = new AbortController();
+    current.current = ctrl;
     setBusy(platform);
+    setInterrupted(null);
     try {
-      const r = await openPlatformOAuthPopup(platform.toLowerCase() as OAuthPlatform);
+      const r = await openPlatformOAuthPopup(platform.toLowerCase() as OAuthPlatform, { signal: ctrl.signal });
+      if (ctrl.signal.aborted) return { ok: false, platform, message: null, tone: "neutral" };
       if (r.success) return { ok: true, platform, pending: r.pending ?? null, renewed: r.renewed ?? 0 };
       return { ok: false, platform, ...explain(platform, r.error ?? `${platform.toLowerCase()}_failed`) };
     } finally {
-      setBusy(null);
+      if (current.current === ctrl) {
+        current.current = null;
+        setBusy(null);
+      }
     }
   }, []);
-  return { connect, busy };
+  const cancel = useCallback(() => current.current?.abort("cancel"), []);
+  const dismissInterrupted = useCallback(() => {
+    clearOAuthRedirect();
+    setInterrupted(null);
+  }, []);
+  return { connect, busy, cancel, interrupted, dismissInterrupted };
 }
 
 /** Refresh every list that shows ad accounts (Connections, sidebar box, client counts, wizard). */
@@ -66,6 +105,11 @@ export const STATUS_LABEL: Record<ConnectionStatus, string> = {
   INACTIVE: "Inactive",
   ARCHIVED: "Archived",
 };
+/** statusDetail the API gives an account whose access was removed in Facebook settings (Business Integrations). */
+export const REMOVED_ON_PLATFORM = "Removed on Facebook";
+export const isRemovedOnPlatform = (a: { status: ConnectionStatus; statusDetail?: string | null }) => a.status === "TOKEN_EXPIRED" && a.statusDetail === REMOVED_ON_PLATFORM;
+/** The status pill's words for an account. */
+export const statusLabel = (a: { status: ConnectionStatus; statusDetail?: string | null }) => (isRemovedOnPlatform(a) ? "Access removed" : (STATUS_LABEL[a.status] ?? "Updating…"));
 export const STATUS_TONE: Record<ConnectionStatus, "pos" | "warn" | "neg" | "brand" | "neutral"> = {
   CHECKING: "neutral",
   HEALTHY: "pos",

@@ -18,6 +18,8 @@ import { googleService, isGoogleAuthError } from "./google.service";
 import { tiktokService } from "./tiktok.service";
 import { syncAccountExperiments } from "./experiments.service";
 import { linkedinService } from "./linkedin.service";
+import { recordMetaAccessLost } from "./meta-health.service";
+import { META_APP_REMOVED_MESSAGE, metaTokenProblem } from "../lib/meta-errors";
 
 export type SyncResult = {
   platform: string;
@@ -260,7 +262,19 @@ class SyncService {
       const result = await this.syncByPlatform(adAccount);
       if (adAccount.lastSyncError) await prisma.adAccount.update({ where: { id: adAccount.id }, data: { lastSyncError: null, lastSyncErrorAt: null } }).catch(() => undefined);
       return result;
-    } catch (err) {
+    } catch (caught) {
+      let err = caught;
+      // Meta refused the token (Advertix removed on Facebook, or the session ended): flag every
+      // account on that token for Reconnect, and say so in plain words instead of Meta's raw error.
+      const lost = adAccount.platform === "META" ? metaTokenProblem(caught) : null;
+      if (lost) {
+        await recordMetaAccessLost(adAccount.workspaceId, adAccount.accessToken, lost).catch(() => undefined);
+        err = Object.assign(new Error(lost === "APP_REMOVED" ? META_APP_REMOVED_MESSAGE : "Meta access expired. Reconnect Meta in Connections to keep syncing."), {
+          metaCode: (caught as { metaCode?: number }).metaCode,
+          metaSubcode: (caught as { metaSubcode?: number }).metaSubcode,
+          metaUserMessage: (caught as { metaUserMessage?: string }).metaUserMessage,
+        });
+      }
       const message = err instanceof Error ? err.message : "Sync failed";
       await prisma.adAccount.update({ where: { id: adAccount.id }, data: { lastSyncError: message.slice(0, 500), lastSyncErrorAt: new Date() } }).catch(() => undefined);
       throw err;

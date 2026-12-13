@@ -22,6 +22,7 @@ import { prisma } from "../lib/prisma";
 import { enqueue, pendingKeys, queueRunning, type WorkQueue } from "../lib/jobs";
 import { isMetaError } from "../lib/meta-errors";
 import { syncService } from "./sync.service";
+import { metaAppRemoved } from "./meta-health.service";
 import { BILLING_SELECT, isLocked, lockedWorkspaceIds } from "../lib/plans";
 
 const LOG_PREFIX = "[sync-scheduler]";
@@ -60,7 +61,8 @@ async function dueAccounts(now = new Date()): Promise<AdAccount[]> {
     },
     include: { workspace: { select: { autoSyncOff: true } } },
   });
-  return accounts.filter((a) => !a.workspace.autoSyncOff.includes(a.platform)).map(({ workspace: _w, ...acct }) => acct);
+  // Removed on Facebook: the token never works again, so don't call Meta every interval; Reconnect clears it.
+  return accounts.filter((a) => !a.workspace.autoSyncOff.includes(a.platform) && !(a.platform === "META" && metaAppRemoved(a.metadata))).map(({ workspace: _w, ...acct }) => acct);
 }
 
 /** Lost access or a missing setup: retrying won't help until someone reconnects. */

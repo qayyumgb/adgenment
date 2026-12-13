@@ -5,6 +5,7 @@ import { prisma } from "../lib/prisma";
 import { requireWorkspace } from "../lib/workspace";
 import { ensureClients, parseClientScope } from "../lib/clients";
 import { encryptToken } from "../lib/crypto";
+import { checkMetaAccess } from "../services/meta-health.service";
 
 const router = Router();
 router.use(requireAuth);
@@ -70,7 +71,8 @@ function healthSummary(metadata: unknown, checkedAt: Date | null) {
 router.get("/", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const workspace = await requireWorkspace(req.dbUserId!);
-    await ensureClients(workspace.id);
+    // Every page loads this list (sidebar): a throttled check that Meta still accepts the tokens.
+    await Promise.all([ensureClients(workspace.id), checkMetaAccess(workspace.id)]);
     const clientId = await parseClientScope(req, workspace.id);
     const accounts = await prisma.adAccount.findMany({
       // Archived accounts (A13) stay out of lists unless asked for.

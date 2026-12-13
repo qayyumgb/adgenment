@@ -22,6 +22,19 @@ export function isMetaError(err: unknown): err is MetaError {
 }
 
 /**
+ * A dead Meta token (code 190). "APP_REMOVED" is subcode 458: the person
+ * removed Advertix in Facebook settings → Business Integrations, so the token
+ * will never work again. Anything else under 190 (expired, password changed,
+ * logged out) is "TOKEN_EXPIRED". Both need a reconnect; null = not a token problem.
+ */
+export function metaTokenProblem(err: unknown): "APP_REMOVED" | "TOKEN_EXPIRED" | null {
+  if (!isMetaError(err) || err.metaCode !== 190) return null;
+  return err.metaSubcode === 458 || /not authorized application/i.test(err.metaUserMessage ?? "") ? "APP_REMOVED" : "TOKEN_EXPIRED";
+}
+
+export const META_APP_REMOVED_MESSAGE = "Advertix was removed from this Facebook account's Business Integrations. Reconnect Meta in Connections to keep syncing.";
+
+/**
  * Map a Meta error to an HTTP status + a friendly message, plus a `detail`
  * string carrying exactly what Meta said.
  *
@@ -71,7 +84,7 @@ export function friendlyMetaError(err: MetaError): {
     case 190:
       return withDetail(
         401,
-        "Your Meta connection has expired. Reconnect your account in Connections."
+        metaTokenProblem(err) === "APP_REMOVED" ? META_APP_REMOVED_MESSAGE : "Your Meta connection has expired. Reconnect your account in Connections."
       );
     case 4:
     case 17:

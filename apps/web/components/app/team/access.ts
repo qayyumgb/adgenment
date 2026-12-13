@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { useApi } from "@/hooks/useApi";
 import type { Capability, WorkspaceRole } from "@/lib/api";
 
@@ -38,9 +39,48 @@ export const cannotReason = (role: WorkspaceRole | null, cap: Capability) =>
             ? "Only owners can set up clients."
             : "Only owners can change this.";
 
+/** Retries of a failed /auth/me, shared by every useAccess on the page. */
+const meRetry = { count: 0, last: 0 };
+
 export function useAccess() {
   const me = useApi((c) => c.getMe(), [], { key: "me" });
   const access = me.data?.access ?? null;
+
+  // A failed /auth/me (API waking up, session token not ready yet) used to
+  // leave every role-gated button disabled ("Loading your access…") until a
+  // reload. Retry a few times with backoff, and again when the tab comes back.
+  const failed = Boolean(me.error) && !me.data;
+  const { refetch } = me;
+  useEffect(() => {
+    if (!failed) {
+      if (me.data) meRetry.count = 0;
+      return;
+    }
+    let stopped = false;
+    let t: number | undefined;
+    const retry = async () => {
+      if (Date.now() - meRetry.last < 1500) return; // another useAccess just did
+      meRetry.last = Date.now();
+      meRetry.count += 1;
+      await refetch().catch(() => undefined);
+    };
+    // 1.5 s, 3 s, 6 s, 12 s; stops as soon as one succeeds (this effect is cleaned up).
+    const schedule = () => {
+      if (stopped || meRetry.count >= 4) return;
+      t = window.setTimeout(() => void retry().then(schedule), 1500 * 2 ** meRetry.count);
+    };
+    schedule();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void retry();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearTimeout(t);
+    };
+  }, [failed, refetch, me.data]);
+
   const role = access?.role ?? null;
   return {
     role,

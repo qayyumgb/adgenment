@@ -16,7 +16,7 @@ import { ConnectDialog } from "@/components/app/connections/ConnectDialog";
 import { AccountDrawer } from "@/components/app/connections/AccountDrawer";
 import { PlatformCards } from "@/components/app/connections/PlatformCards";
 import { AccountsGrid, type GridFilter } from "@/components/app/connections/AccountsGrid";
-import { PLATFORM_NAME, useConnectPlatform, useRefreshAccounts } from "@/components/app/connections/useConnectPlatform";
+import { PLATFORM_NAME, isRemovedOnPlatform, useConnectPlatform, useRefreshAccounts } from "@/components/app/connections/useConnectPlatform";
 
 /**
  * Connections (guide §5, plan A13): token warnings, a card per platform
@@ -57,7 +57,11 @@ export default function ConnectionsPage() {
     if (!pending && !error && !connected) return;
     if (pending) setConnect({ open: true, start: { pending, renewed: Number(params.get("renewed")) || 0 } });
     else if (error) toast.error(error.endsWith("_cancelled") ? "Connection cancelled." : `${PLATFORM_NAME[error.split("_")[0].toUpperCase()] ?? "The platform"} didn't finish connecting. Try again.`);
-    else if (connected) toast.success(`${PLATFORM_NAME[connected.toUpperCase()] ?? "Account"} access renewed`);
+    else if (connected) {
+      const name = PLATFORM_NAME[connected.toUpperCase()] ?? "The platform";
+      if (Number(params.get("renewed")) > 0) toast.success(`${name} access renewed`);
+      else toast(`${name} didn't share any ad accounts with Advertix.`);
+    }
     router.replace(pathname);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -184,9 +188,10 @@ export default function ConnectionsPage() {
 
         {tokenIssues.map(([platform, list]) => {
           const expired = list.some((a) => a.status === "TOKEN_EXPIRED");
+          const removed = list.every(isRemovedOnPlatform);
           const who = [...new Set(list.map((a) => a.clientName ?? a.accountName))];
           const whoText = who.length > 2 ? `${who.slice(0, 2).join(", ")} and ${who.length - 2} more` : who.join(" and ");
-          const when = expired ? "has expired" : (list[0].statusDetail ?? "expires soon").replace(/^Access expires/, "expires");
+          const when = removed ? "was removed in Facebook settings (Business Integrations)" : expired ? "has expired" : (list[0].statusDetail ?? "expires soon").replace(/^Access expires/, "expires");
           return (
             <div key={platform} role="status" className="flex flex-wrap items-center gap-3.5 rounded-[14px] bg-warn-soft px-[18px] py-3.5">
               <Clock size={20} className="flex-none text-warn" aria-hidden="true" />
@@ -194,11 +199,11 @@ export default function ConnectionsPage() {
                 <span className="font-semibold">
                   {PLATFORM_NAME[platform]} access for {whoText} {when}.
                 </span>{" "}
-                <span className="text-ink-2">{expired ? "Spend and results stopped syncing. Reconnect to pick up where it left off." : "Renew it to keep spend and results syncing. It takes about 20 seconds."}</span>
+                <span className="text-ink-2">{removed ? "Spend and results stopped syncing. Your campaigns and results are kept; reconnect to pick up where it left off." : expired ? "Spend and results stopped syncing. Reconnect to pick up where it left off." : "Renew it to keep spend and results syncing. It takes about 20 seconds."}</span>
               </span>
               <span title={canConnect ? undefined : access.why("connect")}>
-                <Button variant="primary" size="sm" className="bg-ink text-surface hover:bg-ink/90" loading={connectingPlatform === platform} disabled={!canConnect || connectingPlatform !== null} onClick={() => void renew(platform)}>
-                  Renew {PLATFORM_NAME[platform]} access
+                <Button variant="primary" size="sm" className="bg-ink text-surface hover:bg-ink/90" loading={connectingPlatform === platform} disabled={!canConnect} onClick={() => void renew(platform)}>
+                  {removed ? `Reconnect ${PLATFORM_NAME[platform]}` : `Renew ${PLATFORM_NAME[platform]} access`}
                 </Button>
               </span>
             </div>

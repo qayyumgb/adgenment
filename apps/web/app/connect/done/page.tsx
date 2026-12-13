@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Check, AlertTriangle, X } from "lucide-react";
+import { takeOAuthRedirect } from "@/lib/oauth-popup";
 
 /**
  * Popup-close page. Reached by the backend OAuth callback redirecting here
@@ -37,6 +38,14 @@ export default function ConnectDonePage() {
     const renewed = Number(sp.get("renewed")) || 0;
     setParams({ platform, error });
     setQuery(window.location.search);
+
+    // Same-tab sign-in (phones, lib/oauth-popup): no window to message or close;
+    // back to Connections, which opens the account picker or shows the error.
+    // (The marker is cleared before a popup opens, so a popup never sees one.)
+    if (takeOAuthRedirect()) {
+      window.location.replace(`/connections${window.location.search}`);
+      return;
+    }
 
     const payload = {
       type: MESSAGE_TYPE,

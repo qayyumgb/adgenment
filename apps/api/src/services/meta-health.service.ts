@@ -9,6 +9,7 @@
 
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
+import { metaTokenProblem } from "../lib/meta-errors";
 import { metaService } from "./meta.service";
 
 export interface HealthCheck {
@@ -58,6 +59,27 @@ function metaCodeOf(err: unknown): number | undefined {
     : undefined;
 }
 
+/** Advertix removed in Facebook settings → Business Integrations (Meta 190/458): this token never works again. */
+const APP_REMOVED_CHECK: HealthCheck = {
+  status: "error",
+  code: "APP_REMOVED",
+  title: "Removed on Facebook",
+  message:
+    "Advertix was removed from this Facebook account's Business Integrations, so it can't read or manage these ads any more. Your campaigns and results are kept. Reconnect Meta to pick up where it left off.",
+  action: "Reconnect Meta",
+  actionUrl: RECONNECT_URL,
+  blocking: true,
+};
+const TOKEN_EXPIRED_CHECK: HealthCheck = {
+  status: "error",
+  code: "TOKEN_EXPIRED",
+  title: "Meta session expired",
+  message: "Your Meta login session has expired.",
+  action: "Reconnect Meta Account",
+  actionUrl: RECONNECT_URL,
+  blocking: true,
+};
+
 class MetaHealthService {
   /**
    * Run all checks for a connected Meta ad account.
@@ -88,8 +110,7 @@ class MetaHealthService {
     try {
       await metaService.getMe(token);
     } catch (err) {
-      const code = metaCodeOf(err);
-      checks.push(this.tokenError(code));
+      checks.push(metaTokenProblem(err) === "APP_REMOVED" ? APP_REMOVED_CHECK : this.tokenError(metaCodeOf(err)));
       pushAppReview();
       return this.report(checks, { syncTestPassed: false });
     }
@@ -231,17 +252,7 @@ class MetaHealthService {
   }
 
   private tokenError(code: number | undefined): HealthCheck {
-    if (code === 190) {
-      return {
-        status: "error",
-        code: "TOKEN_EXPIRED",
-        title: "Meta session expired",
-        message: "Your Meta login session has expired.",
-        action: "Reconnect Meta Account",
-        actionUrl: RECONNECT_URL,
-        blocking: true,
-      };
-    }
+    if (code === 190) return TOKEN_EXPIRED_CHECK;
     if (code === 200) {
       return {
         status: "error",
@@ -418,4 +429,65 @@ export async function healthForAdAccount(
     .catch(() => undefined);
 
   return report;
+}
+
+/* ── Lost access (Advertix removed on Facebook, or a dead token) ──────────── */
+
+/** The stored report says Meta access is gone for good (removed on Facebook). Such accounts aren't auto-synced. */
+export function metaAppRemoved(metadata: unknown): boolean {
+  const checks = (metadata as { checks?: { code?: string }[] } | null)?.checks;
+  return Array.isArray(checks) && checks.some((c) => c?.code === "APP_REMOVED");
+}
+
+/**
+ * Meta answered 190 for this token: save it on every account of the workspace
+ * that uses the same token (one sign-in stores one token on all the accounts it
+ * added), so Connections shows "Removed on Facebook" / "expired" with Reconnect
+ * straight away. Data is kept; reconnecting gives a new token and a fresh check.
+ */
+export async function recordMetaAccessLost(workspaceId: string, encryptedToken: string, kind: "APP_REMOVED" | "TOKEN_EXPIRED"): Promise<void> {
+  const report: MetaHealthReport = { overall: "blocked", checks: [kind === "APP_REMOVED" ? APP_REMOVED_CHECK : TOKEN_EXPIRED_CHECK], canSync: false, canPublish: false, readyForBeta: false };
+  const rows = await prisma.adAccount.findMany({ where: { workspaceId, platform: "META", accessToken: encryptedToken }, select: { id: true } });
+  if (!rows.length) return;
+  const expires = Date.now() + HEALTH_CACHE_MS;
+  for (const r of rows) healthCache.set(r.id, { report, expires });
+  await prisma.adAccount.updateMany({
+    where: { id: { in: rows.map((r) => r.id) } },
+    data: { metadata: report as unknown as Prisma.InputJsonValue, lastHealthCheck: new Date() },
+  });
+}
+
+/**
+ * Page-load check (Connections, the sidebar's account list): is each Meta
+ * token of the workspace still accepted? One cheap /me call per distinct token,
+ * at most every 10 minutes per workspace; calls arriving meanwhile share it.
+ * Callers wait at most `waitMs`, so a slow Meta never holds a page up; a check
+ * that takes longer still saves its result for the next load.
+ */
+const ACCESS_CHECK_MS = 10 * 60_000;
+const accessChecks = new Map<string, { at: number; run: Promise<void> }>();
+
+export function checkMetaAccess(workspaceId: string, waitMs = 2500): Promise<void> {
+  let entry = accessChecks.get(workspaceId);
+  if (!entry || Date.now() - entry.at > ACCESS_CHECK_MS) {
+    const run = (async () => {
+      const accounts = await prisma.adAccount.findMany({ where: { workspaceId, platform: "META", archivedAt: null }, select: { accessToken: true, metadata: true } });
+      // Accounts already flagged (removed or expired) need a reconnect, not another call.
+      const tokens = [...new Set(accounts.filter((a) => !((a.metadata as { checks?: { code?: string }[] } | null)?.checks ?? []).some((c) => c?.code === "APP_REMOVED" || c?.code === "TOKEN_EXPIRED")).map((a) => a.accessToken))];
+      await Promise.all(
+        tokens.map(async (enc) => {
+          try {
+            await metaService.getMe(metaService.decryptToken(enc));
+          } catch (err) {
+            const kind = metaTokenProblem(err);
+            if (kind) await recordMetaAccessLost(workspaceId, enc, kind);
+          }
+        })
+      );
+    })().catch((err) => console.warn("[meta-access] check failed:", err instanceof Error ? err.message : err));
+    entry = { at: Date.now(), run };
+    accessChecks.set(workspaceId, entry);
+  }
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([entry.run, new Promise<void>((r) => (timer = setTimeout(r, waitMs)))]).finally(() => clearTimeout(timer));
 }

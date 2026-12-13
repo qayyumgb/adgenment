@@ -76,7 +76,7 @@ async function accountAlerts(workspaceId: string, now: Date): Promise<Found[]> {
     const base = { groupLabel: name, clientId: a.clientId, adAccountId: a.id };
     const s = accountStatus(a, clientCount > 1, now.getTime());
     if (s.status === "TOKEN_EXPIRED") {
-      out.push({ ...base, dedupeKey: `access:${a.id}:expired`, kind: "ACCESS", severity: "CRITICAL", title: "Access expired", detail: `${s.detail ?? "Access expired"}. Spend and results stopped syncing; reconnect to resume.`, actions: [{ type: "link", label: "Reconnect", href: "/connections?filter=attention" }] });
+      out.push({ ...base, dedupeKey: `access:${a.id}:expired`, kind: "ACCESS", severity: "CRITICAL", title: s.detail === "Removed on Facebook" ? "Access removed" : "Access expired", detail: `${s.detail ?? "Access expired"}. Spend and results stopped syncing; reconnect to resume.`, actions: [{ type: "link", label: "Reconnect", href: "/connections?filter=attention" }] });
     } else if (s.status === "TOKEN_EXPIRING") {
       out.push({ ...base, dedupeKey: `access:${a.id}:soon`, kind: "ACCESS", severity: "WARNING", title: s.detail ?? "Access expires soon", detail: "Reconnect before it expires so syncing doesn't stop.", actions: [{ type: "link", label: "Reconnect", href: "/connections?filter=attention" }] });
     } else if (s.status === "BLOCKED") {

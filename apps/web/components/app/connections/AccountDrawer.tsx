@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { timeAgo } from "@/lib/time";
 import { Button, Drawer, Pill, Skeleton } from "@/components/app/ui";
-import { PLATFORM_NAME, STATUS_LABEL, STATUS_TONE } from "./useConnectPlatform";
+import { PLATFORM_NAME, STATUS_TONE, statusLabel } from "./useConnectPlatform";
 
 /**
  * Account drawer (plan A13): details, client, the full Meta health report
@@ -148,7 +148,7 @@ export function AccountDrawer({
       {a && (
         <div className="flex flex-col gap-5">
           <div className="flex flex-wrap items-center gap-2">
-            <Pill tone={STATUS_TONE[a.status] ?? "neutral"}>{STATUS_LABEL[a.status] ?? "Updating…"}</Pill>
+            <Pill tone={STATUS_TONE[a.status] ?? "neutral"}>{statusLabel(a)}</Pill>
             {a.statusDetail && <span className="text-[13px] text-ink-2">{a.statusDetail}</span>}
           </div>
 

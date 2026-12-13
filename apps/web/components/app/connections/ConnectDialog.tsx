@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
-import { Check } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import { useApiClient, type PendingConnectionData, type Platform } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -36,7 +36,7 @@ export function ConnectDialog({
   const { clientId: scopeId, clients, hasMultiple } = useClientScope();
   // Only while open: the dialog is also mounted (closed) in the sidebar and empty states.
   const conns = useApi((c) => (open ? c.getConnections() : Promise.resolve(null)), [open], { key: "connections" });
-  const { connect, busy } = useConnectPlatform();
+  const { connect, busy, cancel, interrupted, dismissInterrupted } = useConnectPlatform();
   const refresh = useRefreshAccounts();
   const [step, setStep] = useState<Step>({ kind: "pick" });
   const [rows, setRows] = useState<Record<string, Row>>({});
@@ -93,6 +93,8 @@ export function ConnectDialog({
   }, [open, start]);
 
   const close = () => {
+    // Closing gives up a sign-in that's still open, so the buttons are free next time.
+    cancel();
     if (step.kind === "choose") void api.discardPendingConnection(step.pending.id).catch(() => undefined);
     setStep({ kind: "pick" });
     onClose();
@@ -166,6 +168,19 @@ export function ConnectDialog({
     >
       {step.kind === "pick" && (
         <div className="flex flex-col gap-2">
+          {interrupted && !busy && (
+            <div role="status" className="flex flex-col gap-1.5 rounded-xl bg-warn-soft px-3.5 py-3 text-[13px]">
+              <span className="font-semibold">{PLATFORM_NAME[interrupted] ?? "The platform"} didn&apos;t finish connecting</span>
+              <span className="text-ink-2">
+                {interrupted === "META"
+                  ? "If Facebook showed your feed instead of the Advertix permission screen, tap Connect again. If Facebook asks to switch to Data mode, allow it first. Still stuck? Sign in to facebook.com in this browser, or connect from a computer."
+                  : "Tap Connect to try again."}
+              </span>
+              <button type="button" className="self-start text-xs font-semibold text-ink-2 underline" onClick={dismissInterrupted}>
+                Dismiss
+              </button>
+            </div>
+          )}
           {[...CONNECTABLE, "SNAPCHAT" as Platform].map((p) => {
             const mine = accounts.filter((a) => a.platform === p && a.status !== "ARCHIVED");
             const expiring = mine.find((a) => a.status === "TOKEN_EXPIRING" || a.status === "TOKEN_EXPIRED");
@@ -179,8 +194,9 @@ export function ConnectDialog({
                   <span className={cn("text-xs", expiring ? "text-warn" : "text-ink-2")}>{line}</span>
                 </span>
                 {available && (
-                  <span title={canConnect ? undefined : access.why("connect")}>
-                    <Button variant="soft" size="sm" loading={busy === p} disabled={!canConnect || (busy !== null && busy !== p)} onClick={() => void run(p)}>
+                  <span title={canConnect ? (busy === p ? "Sign-in is open. Click to bring it back or start again." : undefined) : access.why("connect")}>
+                    {/* Never locked by a sign-in in progress: clicking again restarts it (or another platform replaces it). */}
+                    <Button variant="soft" size="sm" icon={busy === p ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : undefined} aria-busy={busy === p || undefined} disabled={!canConnect} onClick={() => void run(p)}>
                       {busy === p ? "Waiting for sign-in…" : expiring ? "Reconnect" : mine.length ? "Add account" : "Connect"}
                     </Button>
                   </span>

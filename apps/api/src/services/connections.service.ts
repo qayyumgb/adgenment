@@ -1,7 +1,7 @@
 import type { AdAccount, Platform, Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { ensureClients } from "../lib/clients";
-import { healthForAdAccount } from "./meta-health.service";
+import { checkMetaAccess, healthForAdAccount } from "./meta-health.service";
 import { clearMediaMisses } from "./meta-media-refresh.service";
 import { syncService } from "./sync.service";
 import { AUTO_SYNC_PLATFORMS, SYNC_INTERVAL_HOURS_SETTING } from "./sync-scheduler.service";
@@ -142,7 +142,7 @@ export async function discardPending(workspaceId: string, id: string) {
 export type AccountStatus = "CHECKING" | "HEALTHY" | "TOKEN_EXPIRING" | "TOKEN_EXPIRED" | "PIXEL_ISSUE" | "BLOCKED" | "UNASSIGNED" | "INACTIVE" | "ARCHIVED";
 type StoredCheck = { status?: string; code?: string; title?: string; message?: string };
 type StoredReport = { overall?: string; checks?: StoredCheck[] };
-const TOKEN_CODES = /^(TOKEN_EXPIRED|TOKEN_INVALID|PERMISSION_DENIED|MISSING_PERMISSION_)/;
+const TOKEN_CODES = /^(APP_REMOVED|TOKEN_EXPIRED|TOKEN_INVALID|PERMISSION_DENIED|MISSING_PERMISSION_)/;
 const PIXEL_CODES = /^(NO_PIXEL|PIXEL_NEVER_FIRED)$/;
 
 /** The one thing to show (and act on) for an account, most urgent first. */
@@ -173,7 +173,8 @@ const ATTENTION: AccountStatus[] = ["TOKEN_EXPIRING", "TOKEN_EXPIRED", "PIXEL_IS
 /* ── The Connections page ─────────────────────────────────────────────────── */
 
 export async function connectionsOverview(workspaceId: string, clientId: string | null) {
-  await ensureClients(workspaceId);
+  // Catch Advertix being removed on Facebook (or a dead token) on load, not only on the next sync.
+  await Promise.all([ensureClients(workspaceId), checkMetaAccess(workspaceId)]);
   const [workspace, clientCount, accounts] = await Promise.all([
     prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { autoSyncOff: true } }),
     prisma.client.count({ where: { workspaceId } }),

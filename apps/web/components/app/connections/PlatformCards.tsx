@@ -1,6 +1,6 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 import type { ConnectionPlatform, Platform } from "@/lib/api";
 import { fmtMoney } from "@/lib/money";
 import { timeAgo } from "@/lib/time";
@@ -97,7 +97,8 @@ export function PlatformCards({
                     </Button>
                   </>
                 ) : (
-                  <Button variant="soft" size="sm" className="flex-1" loading={connecting === p.platform} disabled={!canConnect || (connecting !== null && connecting !== p.platform)} onClick={() => onConnect(p.platform)}>
+                  // A sign-in in progress never locks the button: clicking again restarts it.
+                  <Button variant="soft" size="sm" className="flex-1" icon={connecting === p.platform ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : undefined} aria-busy={connecting === p.platform || undefined} disabled={!canConnect} onClick={() => onConnect(p.platform)}>
                     Connect {p.name}
                   </Button>
                 )}
