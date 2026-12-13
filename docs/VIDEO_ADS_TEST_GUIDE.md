@@ -87,6 +87,24 @@ Riskiest parts, where problems are most likely: **footage playback in the previe
 - [ ] Select the second clip or the end card in Layers: the canvas moves to when it's on screen.
 - [ ] Scrub to a moment, click beside the canvas: you edit at that moment.
 
+## 6b. Captions
+
+- [ ] With the timeline open: Text › **Add captions**. Paste three or four sentences › the line count and "about N s each" update › Add captions: the first line plays.
+- [ ] The timeline has a Captions row with one segment per line; click one: the canvas shows that line.
+- [ ] Right panel › Captions: try Outline, Dark box, Brand box; Each line: Pop, Fade in, Appear (the line plays).
+- [ ] Change a line's text in the panel, then its start and end; add a line; remove one. Undo / redo.
+- [ ] Double-click the caption on the canvas and type: the line changes in the panel and on the timeline.
+- [ ] On a design with free space low down, captions land there; on a busy one, the toast says they cover part of it.
+- [ ] Resize a design with captions: each new size has them low, clear of Meta's buttons.
+- [ ] **Auto captions:** a clip of someone talking (sound on) › Add captions › The video's sound: the seconds and credits are right › Make captions: the lines match what's said, in time.
+- [ ] Try English with Auto (Deepgram once its key is set), and Urdu (Whisper): Urdu captions use the Nastaliq font, read right to left, and the Dark box fits each line.
+- [ ] With `GROQ_API_KEY` set: the dialog says "Whisper (Groq)" and the toast "Whisper on Groq".
+- [ ] Mute the clip: the dialog says there's no sound to caption.
+- [ ] Credits: Settings › Billing shows "Auto captions" in the usage.
+- [ ] With footage: Add captions spreads the lines over the footage (and stops before an end card).
+- [ ] Make video: each line shows at its time, nothing between lines, two-line captions grow upwards.
+- [ ] Reload: everything is still there. Save to Creatives works as a video.
+
 ## 7. Save to Creatives
 
 > With a Meta ad account connected, this uploads the MP4 to that account's media library.
@@ -103,7 +121,7 @@ Riskiest parts, where problems are most likely: **footage playback in the previe
 
 ## 9. Not expected to work yet
 
-- Auto captions, music library, AI script / voice, AI clips (later steps of the plan).
+- Music library, AI script / voice, AI clips (later steps of the plan). Groq needs `GROQ_API_KEY` and Deepgram `DEEPGRAM_API_KEY` in `apps/api/.env` (Whisper on OpenAI works with the existing key).
 - Phones: the editor is desktop only.
 
 ---
@@ -120,6 +138,7 @@ Riskiest parts, where problems are most likely: **footage playback in the previe
 | 4 Make video | 17 Nov | Pass, 1 fix | Render matches the preview; "Update video" after a change. **Fixed:** the render waited up to 10 s in the queue ("Starting…"); now under 1 s. |
 | 5 Footage | 17 Nov | Pass (partly) | MP4 upload, Video clip panel, scrubbing moves the footage, MP4 has the footage and a sound track, Your videos lists it. Not tried: iPhone .mov, drop on a frame, Video from Creatives, hearing the sound. |
 | 6 Clips, end card | 17 Nov | Pass, 1 fix | Second clip fades in as the first ends; trimming moves it and the end; end card without a logo; crossfade frame and no click at the join (checked in the MP4). **Fixed:** undo / redo didn't restore the video's length. |
+| 6b Captions | 17 Nov | Pass, 2 fixes | Script → timed lines, timeline segments, panel, canvas typing, undo / redo, Dark box, MP4 checked at 4.5 s and 6.5 s. **Fixed:** adding captions moved editing to 0 s (template layers not in yet); line rows were too wide for the panel. Later the same day: placement clear of the design (or least covering, with a note), re-placed on Resize, better line splitting, double-click to type on small text. Not tried: with footage, Brand box, Save to Creatives. |
 | 7 Save to Creatives | 17 Nov | Pass, 1 fix | Saved as a Video creative with its poster; the drawer plays it. **Fixed:** the canvas went blank after saving (also on main for image ads; see IMPLEMENTATION.md). |
 | 8 Publish to Meta | | | Not tried (no Meta account in this workspace). |
 

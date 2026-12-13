@@ -25,6 +25,10 @@ export const FONTS: EditorFont[] = [
   { family: "Pacifico", weights: [400], style: "Script" },
   { family: "Dancing Script", weights: [400, 700], style: "Script" },
   { family: "Caveat", weights: [400, 700], style: "Script" },
+  // Captions in other scripts (C20b): chosen for them automatically; keep in step with the server's list (fabric-server.ts).
+  { family: "Noto Nastaliq Urdu", weights: [400, 700], style: "Script" },
+  { family: "Noto Sans Arabic", weights: [400, 700, 800], style: "Sans" },
+  { family: "Noto Sans Devanagari", weights: [400, 700, 800], style: "Sans" },
 ];
 export const DEFAULT_FONT = "Inter";
 

@@ -513,6 +513,26 @@ export interface DesignDoc extends DesignSummary {
   uploads?: DesignImage[];
   /** C20b: the design's video clips, newest first ("Your videos"). */
   clips?: DesignClip[];
+  /** C20b: which speech-to-text providers this server has for auto captions, and the languages offered. */
+  captioning?: Captioning;
+}
+export type CaptionProvider = "deepgram" | "whisper";
+export interface Captioning {
+  providers: Record<CaptionProvider, boolean>;
+  /** Where Whisper runs first (Groq's free tier, else OpenAI); null without Whisper. */
+  whisperHost?: "groq" | "openai" | null;
+  languages: { code: string; label: string }[];
+}
+/** C20b: what was said in the footage, as caption lines (video seconds). */
+export interface CaptionResult {
+  lines: { start: number; end: number; text: string }[];
+  provider: CaptionProvider;
+  /** For Whisper: where it ran (Groq, or OpenAI when Groq was busy or isn't set up). */
+  via?: "groq" | "openai" | null;
+  /** The language heard (or asked for); null when it couldn't be told. */
+  language: string | null;
+  seconds: number;
+  credits: number;
 }
 export interface DesignImage {
   id: string;
@@ -2178,6 +2198,8 @@ export function useApiClient() {
     copyDesign: (id: string, data: { name: string; width: number; height: number; data: Record<string, unknown> }) => apiFetch<DesignSummary>(`/designs/${id}/copy`, { method: "POST", body: JSON.stringify(data) }),
     /** C20b: footage for a design (up to 100 MB, 3 minutes): converted to a standard MP4 on the server, which takes a moment after the upload reaches 100%. */
     /** C20b: a video from the Creatives library, copied into the design as a clip (prepared on the server, like an upload). */
+    /** C20b: auto captions from the saved design's footage (save first). */
+    transcribeDesign: (id: string, body: { language: string; provider: "auto" | CaptionProvider }) => apiFetch<CaptionResult>(`/designs/${id}/captions`, { method: "POST", body: JSON.stringify(body) }),
     importDesignClip: (id: string, creativeId: string) => apiFetch<DesignClip>(`/designs/${id}/clips/from-creative`, { method: "POST", body: JSON.stringify({ creativeId }) }),
     uploadDesignClip: (id: string, file: Blob, onProgress?: (share: number) => void) => uploadDesignFile<DesignClip>(`/designs/${id}/clips`, file, onProgress, "video"),
     /** C20a: the design's latest video render (null when it has none); poll while it's queued or rendering. */

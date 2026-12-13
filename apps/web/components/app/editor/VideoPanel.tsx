@@ -7,7 +7,7 @@ import type { VideoRender } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Dialog, IconButton } from "@/components/app/ui";
 import { layerName } from "./canvas";
-import { DEFAULT_IN_DUR, DEFAULT_OUT_DUR, HOLD_LABELS, IN_LABELS, MAX_DURATION, MIN_DURATION, OUT_LABELS, cleanAnim, type Anim, type MotionHold, type MotionIn, type MotionOut } from "./motion";
+import { DEFAULT_IN_DUR, DEFAULT_OUT_DUR, HOLD_LABELS, IN_LABELS, MAX_DURATION, MIN_DURATION, OUT_LABELS, cleanAnim, cleanCaptions, type Anim, type MotionHold, type MotionIn, type MotionOut } from "./motion";
 import type { AnimObj, MotionPreview } from "./motionPreview";
 
 /**
@@ -56,9 +56,11 @@ type TimelineProps = {
   onWatch: () => void;
   /** C20b: the moment the canvas is edited at (layers not on screen then are hidden while editing). */
   editAt?: number | null;
+  /** Show a caption line clicked on the timeline (edit at a moment it's on screen). */
+  onMoment?: (start: number, end: number) => void;
 };
 
-export const Timeline = forwardRef<TimelineHandle, TimelineProps>(function Timeline({ getPreview, W, H, duration, layers, selected, canEdit, onDuration, onSelect, onAnim, onAuto, onClear, onClose, video, stale, making, onMake, onWatch, editAt = null }, ref) {
+export const Timeline = forwardRef<TimelineHandle, TimelineProps>(function Timeline({ getPreview, W, H, duration, layers, selected, canEdit, onDuration, onSelect, onAnim, onAuto, onClear, onClose, video, stale, making, onMake, onWatch, editAt = null, onMoment }, ref) {
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [on, setOn] = useState(false);
@@ -268,6 +270,7 @@ export const Timeline = forwardRef<TimelineHandle, TimelineProps>(function Timel
               const start = hasIn ? a!.at ?? 0 : 0;
               const end = hasOut ? (a!.outAt as number) : duration;
               const span = Math.max(0.1, end - start);
+              const capLines = Array.isArray((o as AnimObj & { captions?: unknown }).captions) ? cleanCaptions((o as AnimObj & { captions?: unknown }).captions, duration) ?? [] : null;
               const label = a ? [hasIn ? IN_LABELS[a.in as MotionIn] : null, a.hold && a.hold !== "none" ? HOLD_LABELS[a.hold] : null, hasOut ? OUT_LABELS[a.out as MotionOut] : null].filter(Boolean).join(" · ") : "";
               return (
                 <div key={i} className={cn("flex h-7 items-center rounded-md", selected === o && "bg-brand-soft")}>
@@ -275,7 +278,29 @@ export const Timeline = forwardRef<TimelineHandle, TimelineProps>(function Timel
                     {layerName(o)}
                   </button>
                   <div data-track className="relative h-[18px] flex-1 rounded bg-surface-2" onClick={() => onSelect(o)}>
-                    {a ? (
+                    {capLines ? (
+                      // Captions: each line where it's on screen; a click edits at that line.
+                      capLines.length ? (
+                        capLines.map((x, k) => (
+                          <button
+                            key={k}
+                            type="button"
+                            title={`${x.text} (${x.start.toFixed(1)}–${x.end.toFixed(1)} s)`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelect(o);
+                              onMoment?.(x.start, x.end);
+                            }}
+                            className="absolute inset-y-[2px] overflow-hidden whitespace-nowrap rounded-sm border border-[#f59e0b]/60 bg-[#f59e0b]/20 px-1 text-left text-[10px] leading-[12px] text-ink hover:bg-[#f59e0b]/35"
+                            style={{ left: `${(x.start / duration) * 100}%`, width: `${(Math.max(0.05, x.end - x.start) / duration) * 100}%` }}
+                          >
+                            {x.text}
+                          </button>
+                        ))
+                      ) : (
+                        <span className="pointer-events-none absolute inset-0 truncate px-1.5 text-[10px] leading-[18px] text-ink-3">No caption lines yet</span>
+                      )
+                    ) : a ? (
                       <div className="absolute inset-y-0 overflow-hidden rounded border border-brand/40 bg-brand-soft-2" style={{ left: `${(start / duration) * 100}%`, width: `${(span / duration) * 100}%` }}>
                         {hasIn && <span className="absolute inset-y-0 left-0 bg-brand/55" style={{ width: `${Math.min(100, ((a!.dur ?? DEFAULT_IN_DUR) / span) * 100)}%` }} aria-hidden="true" />}
                         {hasOut && <span className="absolute inset-y-0 right-0 bg-brand/55" style={{ width: `${Math.min(100, ((a!.outDur ?? DEFAULT_OUT_DUR) / span) * 100)}%` }} aria-hidden="true" />}

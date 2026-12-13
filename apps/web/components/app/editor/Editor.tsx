@@ -50,8 +50,9 @@ import {
   ShieldCheck,
   Eraser,
   Film,
+  Captions as CaptionsIcon,
 } from "lucide-react";
-import { useApiClient, type BrandKit, type Creative, type DesignClip, type DesignDoc, type DesignImage, type VideoRender } from "@/lib/api";
+import { useApiClient, type BrandKit, type CaptionProvider, type Creative, type DesignClip, type DesignDoc, type DesignImage, type VideoRender } from "@/lib/api";
 import { useClientScope } from "@/components/app/shell/ClientContext";
 import { useApi } from "@/hooks/useApi";
 import { cn } from "@/lib/cn";
@@ -72,7 +73,9 @@ import { collectCopyFields } from "./copyFields";
 import { WriteCopyDialog } from "./WriteCopyDialog";
 import { checkDesign, type Finding } from "./designCheck";
 import { CheckDialog } from "./CheckDialog";
-import { DEFAULT_DURATION, MAX_DURATION, clampDuration, cleanAnim, type Anim, type DocMotion } from "./motion";
+import { DEFAULT_DURATION, MAX_DURATION, captionAt, clampDuration, cleanAnim, cleanCaptionIn, cleanCaptions, type Anim, type Caption, type CaptionIn, type DocMotion } from "./motion";
+import { SCRIPT_FONTS, captionLook, captionRange, captionsAfterEdit, findCaptions, isCaptions, lookOf, makeCaptions, placeCaptions, scriptFont, showCaptionAt, storeCaptions, type CaptionLook, type CaptionsObj } from "./captions";
+import { CaptionFields, CaptionsDialog } from "./CaptionsPanel";
 import { MotionPreview, autoAnimate } from "./motionPreview";
 import { applyEditMoment, clearEditMoment, defaultEditMoment, isOffscreen, onScreenAt, settleTime } from "./editMoment";
 import { AnimationFields, ClipFields, Timeline, VideoDialog, type ClipFrame, type TimelineHandle } from "./VideoPanel";
@@ -263,6 +266,8 @@ export default function Editor({ designId }: { designId: string }) {
   const [resizing, setResizing] = useState(false);
   // C19c: AI text and the design check.
   const [writing, setWriting] = useState(false);
+  // C20b: the "Add captions" dialog (a script timed into lines).
+  const [captionsDialog, setCaptionsDialog] = useState(false);
   const [findings, setFindings] = useState<Finding[] | null>(null);
   // C20a: video. `motion` (the video's length) makes the design a video ad; each layer carries its own animation.
   const previewRef = useRef<MotionPreview | null>(null);
@@ -291,8 +296,12 @@ export default function Editor({ designId }: { designId: string }) {
     const cv = canvasRef.current;
     if (!cv || previewRef.current?.active) return;
     const m = motionRef.current;
+    const caps = cv.getObjects().filter(isCaptions) as CaptionsObj[];
     if (!videoOpenRef.current || !m) {
-      if (clearEditMoment(cv)) cv.requestRenderAll();
+      const cleared = clearEditMoment(cv);
+      // Not editing a video: captions show their first line.
+      const shown = caps.map((o) => showCaptionAt(o, 0, m?.duration ?? MAX_DURATION)).some(Boolean);
+      if (cleared || shown) cv.requestRenderAll();
       setEditAt(null);
       return;
     }
@@ -304,6 +313,8 @@ export default function Editor({ designId }: { designId: string }) {
       editAtRef.current = t;
       applyEditMoment(cv, t, m.duration);
     }
+    // Captions show the line at the editing moment (typing on the canvas edits that line).
+    caps.forEach((o) => showCaptionAt(o, t, m.duration));
     setEditAt(Math.round(t * 10) / 10);
     cv.requestRenderAll();
   };
@@ -524,6 +535,13 @@ export default function Editor({ designId }: { designId: string }) {
     });
     c.on("mouse:dblclick", (e) => {
       if (isFrame(e.target) && !e.target.empty) startAdjustRef.current(e.target);
+      // Small text (zoomed out, or a caption) is mostly covered by its handles: a double-click still starts typing.
+      const t = e.target;
+      if (t instanceof Textbox && !t.isEditing && t.editable !== false && c.getActiveObject() === t && !previewRef.current?.active) {
+        t.enterEditing();
+        t.selectAll();
+        c.requestRenderAll();
+      }
     });
     // Repositioning a photo inside its frame: drag moves the photo, not the frame.
     c.on("mouse:down", (e) => {
@@ -544,7 +562,16 @@ export default function Editor({ designId }: { designId: string }) {
       bump();
       refreshLayers();
     });
-    c.on("text:editing:exited", () => recordRef.current());
+    c.on("text:editing:exited", (e) => {
+      const target = (e as { target?: FabricObject }).target;
+      // Captions: what was typed goes into the line shown, and the layer shows lines again.
+      if (isCaptions(target)) {
+        const next = captionsAfterEdit(target);
+        if (next) target.captions = next;
+        reapplyRef.current();
+      }
+      recordRef.current();
+    });
     // Snap while dragging; re-render only when the guides change, not on every mouse move.
     const showGuides = (g: Guides) => {
       const key = `${g.v.join(",")}|${g.h.join(",")}`;
@@ -996,6 +1023,120 @@ export default function Editor({ designId }: { designId: string }) {
     bump();
   };
 
+  /* ── captions (C20b) ── */
+  /** Edit the video at `t` seconds (the canvas shows what's on screen then). */
+  const moveEditAt = (t: number) => {
+    previewRef.current?.exit();
+    editAtRef.current = Math.round(Math.max(0, t) * 100) / 100;
+    reapplyRef.current();
+    bump();
+  };
+  /**
+   * Show a caption line: stay at the editing moment if the line is on screen then; else edit once the
+   * opening has come in, if that's during the line; else at the line's start.
+   */
+  const showLine = (start: number, end: number) => {
+    const cv = c();
+    const now = editAtRef.current ?? defaultEditMoment(cv, duration);
+    if (now >= start && now < end) return;
+    const settled = defaultEditMoment(cv, duration);
+    moveEditAt(settled >= start && settled < end - 0.05 ? settled : start + 0.01);
+  };
+  /** New lines for the captions layer. `final` false while typing in a line: one undo step when the field is left. */
+  const setCaptions = (o: CaptionsObj, lines: Caption[], final = true) => {
+    previewRef.current?.exit();
+    o.captions = final ? storeCaptions(lines) : lines;
+    reapplyRef.current();
+    c().requestRenderAll();
+    if (final) recordRef.current();
+    bump();
+  };
+  const setCaptionLook = (o: CaptionsObj, look: CaptionLook) => {
+    previewRef.current?.exit();
+    o.set({ ...captionLook(look, paletteFor(kit), o.fontSize ?? 40), dirty: true } as Partial<Textbox>);
+    c().requestRenderAll();
+    recordRef.current();
+    bump();
+  };
+  /** How each line arrives; the line being edited plays to show it. */
+  const setCaptionIn = (o: CaptionsObj, how: CaptionIn) => {
+    previewRef.current?.exit();
+    o.captionIn = how;
+    recordRef.current();
+    bump();
+    const lines = cleanCaptions(o.captions, duration) ?? [];
+    const line = lines[captionAt(lines, (editAtRef.current ?? 0) + 0.001)?.index ?? 0];
+    if (line && how !== "none" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) timelineRef.current?.play(Math.max(0, line.start - 0.1), Math.min(duration, line.start + 1));
+  };
+  /** "Add captions": the captions layer if there is one, else the dialog. */
+  const openCaptions = () => {
+    const cv = c();
+    const existing = findCaptions(cv);
+    if (!existing) return setCaptionsDialog(true);
+    previewRef.current?.exit();
+    cv.setActiveObject(existing);
+    cv.requestRenderAll();
+    setSelected(existing as unknown as Obj);
+  };
+  /**
+   * From the dialog: a new captions layer (one undo step), or new lines for the one there is. Then the first line plays;
+   * the editing moment stays (the layer shows the line at it, or the next one).
+   * Lines in another script (Urdu, Arabic, Hindi) switch the layer to a font that has it (and right-to-left where it reads so).
+   */
+  const applyCaptions = async (lines: Caption[], language: string | null = null) => {
+    setCaptionsDialog(false);
+    const cv = c();
+    previewRef.current?.exit();
+    const existing = findCaptions(cv);
+    const script = scriptFont(lines, language);
+    const latin = kit?.headingFont ?? "Poppins";
+    try {
+      if (existing) {
+        const family = script?.family ?? (SCRIPT_FONTS.includes(existing.fontFamily ?? "") ? latin : null);
+        if (family) {
+          const weight = nearestWeight(family, 800);
+          await loadFont(family, weight);
+          existing.set({ fontFamily: family, fontWeight: weight, direction: script?.rtl ? "rtl" : "ltr", lineHeight: script?.lineHeight ?? 1.2 } as Partial<Textbox>);
+        }
+        cv.setActiveObject(existing);
+        setCaptions(existing, lines);
+        toast.success(`Captions replaced: ${lines.length} line${lines.length === 1 ? "" : "s"}.`);
+      } else {
+        const family = script?.family ?? latin;
+        const weight = nearestWeight(family, 800);
+        await loadFont(family, weight);
+        const o = makeCaptions(W, H, { family, weight, pal: paletteFor(kit), lines });
+        if (script) o.set({ direction: script.rtl ? "rtl" : "ltr", lineHeight: script.lineHeight } as Partial<Textbox>);
+        // Low on the design, clear of its text and buttons when there's room.
+        const clear = placeCaptions(o, cv, W, H);
+        add(o);
+        const where = clear ? "" : " They cover part of the design: drag them where you want them.";
+        toast.success((lines.length ? `Captions added: ${lines.length} line${lines.length === 1 ? "" : "s"}. Change any line on the right.` : "Captions added. Add lines on the right.") + where, { duration: clear ? 4000 : 7000 });
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't add the captions.");
+      return;
+    }
+    bump();
+    if (lines.length && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) timelineRef.current?.play(Math.max(0, lines[0].start - 0.1), Math.min(duration, lines[0].start + 4));
+  };
+
+  /** Seconds of footage heard in the ad: the used part of each clip whose sound is on. */
+  const heardSeconds = () =>
+    clipFrames()
+      .filter((fr) => !fr.muted && (fr.volume ?? 1) > 0)
+      .reduce((s, fr) => s + Math.max(0, Math.min(fr.clipEnd - fr.clipStart, duration - clipAt(fr))), 0);
+  /** Auto captions: the saved design's footage, to speech-to-text, into the captions layer. Throws a message for the dialog. */
+  const transcribe = async (language: string, provider: "auto" | CaptionProvider) => {
+    previewRef.current?.exit();
+    await save({ quiet: true });
+    if (statusRef.current !== "saved") throw new Error("The design couldn't be saved, so its sound wasn't sent. Try again.");
+    const r = await api.transcribeDesign(designId, { language, provider });
+    if (!r.lines.length) throw new Error(`No speech was heard in the footage (${r.credits} AI credit${r.credits === 1 ? "" : "s"} used). Check the clip's sound, or write the script.`);
+    await applyCaptions(r.lines, r.language);
+    toast.success(`Captions made from ${r.seconds} s of sound with ${r.provider === "deepgram" ? "Deepgram" : `Whisper${r.via ? ` on ${r.via === "groq" ? "Groq" : "OpenAI"}` : ""}`} (${r.credits} AI credit${r.credits === 1 ? "" : "s"}). Check the wording.`, { duration: 6000 });
+  };
+
   /** A brand end card (C20b): the last 2.5 seconds on the brand colour, with the logo and a line to act on. One undo step. */
   const addEndCard = async () => {
     const cv = c();
@@ -1382,7 +1523,7 @@ export default function Editor({ designId }: { designId: string }) {
 
   const toCreatives = async () => {
     // A design with animation is saved as a video ad: the current video if it's up to date, else a new one first.
-    if ((c().getObjects() as Obj[]).some((o) => cleanAnim(o.anim, duration) || (isFrame(o) && o.clip))) {
+    if ((c().getObjects() as Obj[]).some((o) => cleanAnim(o.anim, duration) || (isFrame(o) && o.clip) || (isCaptions(o) && o.captions.length > 0))) {
       if (video?.status === "done" && !videoStale && statusRef.current === "saved") return exportVideo();
       setBusy("export");
       exportAfter.current = true;
@@ -1634,6 +1775,7 @@ export default function Editor({ designId }: { designId: string }) {
   const isText = kind === "textbox" || kind === "i-text" || kind === "text";
   const isImage = kind === "image";
   const fr = isFrame(sel) ? sel : null;
+  const capSel = isCaptions(sel) ? sel : null;
   const isShape = ["rect", "circle", "ellipse", "line", "polygon", "path", "triangle"].includes(kind);
   const t = sel as TextObj | null;
   const statusText = useMemo(() => ({ saved: "All changes saved", dirty: "Unsaved changes", saving: "Saving…", error: "Not saved: try again", conflict: "Changed elsewhere: reload" })[status], [status]);
@@ -1786,6 +1928,7 @@ export default function Editor({ designId }: { designId: string }) {
             <PanelButton icon={<Type size={16} />} label="Add a subheading" onClick={() => void addText("subheading")} disabled={!doc || !canEdit} />
             <PanelButton icon={<Type size={14} />} label="Add body text" onClick={() => void addText("body")} disabled={!doc || !canEdit} />
             <PanelButton icon={<Sparkles size={16} />} label="Write the text with AI" onClick={() => setWriting(true)} disabled={!doc || !canEdit} />
+            {videoOpen && <PanelButton icon={<CaptionsIcon size={16} />} label={layers.some(isCaptions) ? "Edit captions" : "Add captions"} onClick={openCaptions} disabled={!doc || !canEdit} />}
           </Section>
           <Section title="Images and video">
             <PanelButton icon={<ImageIcon size={16} />} label={busy === "upload" ? "Adding…" : "Upload image"} onClick={() => fileRef.current?.click()} disabled={!doc || !canEdit || busy === "upload"} />
@@ -2073,6 +2216,7 @@ export default function Editor({ designId }: { designId: string }) {
               onMake={() => void makeVideo()}
               onWatch={() => setWatching(true)}
               editAt={editAt}
+              onMoment={showLine}
             />
           )}
         </div>
@@ -2084,7 +2228,24 @@ export default function Editor({ designId }: { designId: string }) {
               <ClipFields o={fr as unknown as ClipFrame} duration={duration} canEdit={canEdit} onChange={(patch, final) => setClipProps(fr, patch, final)} onFit={() => setDuration(clipEndsAt(fr))} onAddAfter={() => ((clipTarget.current = { after: fr }), clipFileRef.current?.click())} />
             </Section>
           )}
-          {videoOpen && (
+          {videoOpen && capSel && (
+            <Section title="Captions">
+              <CaptionFields
+                lines={capSel.captions}
+                how={cleanCaptionIn(capSel.captionIn)}
+                look={lookOf(capSel, paletteFor(kit))}
+                duration={duration}
+                editAt={editAtRef.current ?? editAt}
+                canEdit={canEdit}
+                onLines={(lines, final) => setCaptions(capSel, lines, final)}
+                onLook={(look) => setCaptionLook(capSel, look)}
+                onHow={(how) => setCaptionIn(capSel, how)}
+                onPick={showLine}
+                onScript={() => setCaptionsDialog(true)}
+              />
+            </Section>
+          )}
+          {videoOpen && !capSel && (
             <Section title="Animation">
               {sel && kind !== "activeselection" ? (
                 <AnimationFields
@@ -2143,6 +2304,17 @@ export default function Editor({ designId }: { designId: string }) {
       </div>
       <LibraryPicker open={picker} onClose={() => setPicker(false)} onPick={(cr) => void addFromCreative(cr.id)} />
       <LibraryPicker kind="video" open={videoPicker} onClose={() => ((clipTarget.current = null), setVideoPicker(false))} onPick={(cr) => void clipFromCreative(cr.id)} />
+      <CaptionsDialog
+        open={captionsDialog}
+        onClose={() => setCaptionsDialog(false)}
+        duration={duration}
+        range={captionsDialog && canvasRef.current ? captionRange(canvasRef.current, duration) : { from: 0, to: duration }}
+        replacing={layers.some(isCaptions)}
+        onApply={(lines) => void applyCaptions(lines)}
+        captioning={doc?.captioning ?? null}
+        heardSeconds={captionsDialog ? heardSeconds() : 0}
+        onTranscribe={transcribe}
+      />
       <WriteCopyDialog open={writing} onClose={() => setWriting(false)} clientId={doc?.clientId ?? null} boxes={writing ? collectCopyFields(c()).fields.length : 0} onWrite={writeWithAi} onTemplates={() => setGallery(true)} onAddHeading={() => void addText("heading")} />
       <CheckDialog
         findings={findings}

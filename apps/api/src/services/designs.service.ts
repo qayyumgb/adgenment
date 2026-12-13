@@ -4,6 +4,7 @@ import { assertClientAccess, type Access } from "../lib/access";
 import { metaService } from "./meta.service";
 import { assetError, assetUrl, copyAsset, createAsset, deleteAssets, readAsset } from "./assets.service";
 import { cleanupBrandFiles, copyLogoIntoDesign } from "./brand.service";
+import { CAPTION_LANGUAGES, captionProviders, whisperHosts } from "./caption-options";
 
 /**
  * Creative editor designs (plan C19a). A design is a Fabric.js document whose
@@ -74,6 +75,8 @@ export async function getDesign(access: Access, base: string, id: string) {
     uploads: uploads.map((u) => ({ ...u, url: assetUrl(base, u.id) })),
     // C20b: the design's videos ("Your videos").
     clips: clips.map((c) => ({ id: c.id, width: c.width, height: c.height, durationMs: c.durationMs ?? 0, url: assetUrl(base, c.id) })),
+    // C20b: who can turn the footage's sound into captions here, and in which languages.
+    captioning: { providers: captionProviders(), whisperHost: whisperHosts()[0] ?? null, languages: CAPTION_LANGUAGES },
   };
 }
 

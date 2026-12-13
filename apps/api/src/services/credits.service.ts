@@ -14,10 +14,10 @@ import { localParts, notifyMembers } from "./notifications.service";
  * calendar month in the workspace's time zone when there is no subscription.
  */
 
-export type CreditFeature = "plan" | "ask" | "copy" | "audience" | "insights" | "budget" | "image";
+export type CreditFeature = "plan" | "ask" | "copy" | "audience" | "insights" | "budget" | "image" | "captions";
 
-/** What each action costs. Images by quality: high-quality images cost ~30× a low one to make. */
-export const CREDIT_COST = { plan: 1, ask: 1, copy: 1, audience: 1, insights: 1, budget: 1, image_low: 1, image_medium: 2, image_high: 5 } as const;
+/** What each action costs. Images by quality: high-quality images cost ~30× a low one to make. Captions: per started minute of sound. */
+export const CREDIT_COST = { plan: 1, ask: 1, copy: 1, audience: 1, insights: 1, budget: 1, image_low: 1, image_medium: 2, image_high: 5, captions: 1 } as const;
 export const imageCost = (quality: string) => (quality === "high" ? CREDIT_COST.image_high : quality === "medium" ? CREDIT_COST.image_medium : CREDIT_COST.image_low);
 
 export const FEATURE_LABEL: Record<CreditFeature, string> = {
@@ -28,6 +28,7 @@ export const FEATURE_LABEL: Record<CreditFeature, string> = {
   insights: "AI checks",
   budget: "Budget analysis",
   image: "AI images",
+  captions: "Auto captions",
 };
 
 const WARN_AT = 0.8;

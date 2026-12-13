@@ -1,4 +1,5 @@
-import { FabricObject, type Canvas } from "fabric";
+import { FabricObject, FabricText, Textbox, type Canvas } from "fabric";
+import { patchRtlText } from "./rtlText";
 
 /**
  * Canvas helpers for the creative editor (plan C19a). Fabric 7 places
@@ -6,9 +7,11 @@ import { FabricObject, type Canvas } from "fabric";
  * design's own pixels (the canvas zoom only scales the view).
  */
 
-/** Saved with every object: the R2 file it shows, its layer name, whether it's locked, and (C19b) which template part it came from ("<template>|<element>|<item>|<part>", used by resize), and (C20a) its animation in a video. */
-export const EXTRA_PROPS = ["assetId", "name", "locked", "slot", "anim"];
+/** Saved with every object: the R2 file it shows, its layer name, whether it's locked, and (C19b) which template part it came from ("<template>|<element>|<item>|<part>", used by resize), (C20a) its animation in a video, and (C20b) a captions layer's timed lines and how each arrives. */
+export const EXTRA_PROPS = ["assetId", "name", "locked", "slot", "anim", "captions", "captionIn"];
 FabricObject.customProperties = EXTRA_PROPS;
+// Urdu / Arabic captions: measured as drawn (joined), and their per-line boxes in the right place (C20b).
+patchRtlText(FabricText, Textbox, () => document.createElement("canvas").getContext("2d")!);
 
 // Selection handles in the Advertix style.
 Object.assign(FabricObject.ownDefaults, {
@@ -73,6 +76,8 @@ const KIND: Record<string, string> = { textbox: "Text", "i-text": "Text", text: 
 /** A layer's label: its name, or its kind and first words. */
 export function layerName(o: FabricObject): string {
   const named = (o as FabricObject & { name?: string }).name;
+  // Captions show a different line at every moment: the layer is just "Captions".
+  if (Array.isArray((o as FabricObject & { captions?: unknown }).captions)) return named || "Captions";
   const kind = KIND[o.type?.toLowerCase() ?? ""] ?? "Layer";
   const text = (o as FabricObject & { text?: string }).text;
   if (typeof text === "string" && text.trim()) return `${named && named !== "Text" ? named : "Text"}: ${text.trim().split(/\s+/).slice(0, 4).join(" ")}`;

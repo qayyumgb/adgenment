@@ -5,6 +5,7 @@ import { loadFont } from "./fonts";
 import { FrameImage } from "./frames";
 import { TEMPLATES, aspectOf, fontsFor, paletteFor } from "./templates";
 import { TEXT_STYLE, renderTemplate, type FramePhoto } from "./templateRender";
+import { isCaptions, placeCaptions } from "./captions";
 
 /**
  * One-click resize (plan C19b): lay a design out again in another ad size.
@@ -161,6 +162,8 @@ export async function resizeDesign(source: Json, from: Size, to: Size, kit: Bran
       }
       // Keep the original stacking: a background photo stays at the back.
       for (const o of objs) if ((o as FabricObject & { name?: string }).name === "Background") sc.sendObjectToBack(o);
+      // Captions go where captions go on this size (a square's low captions would sit under Meta's buttons in a 9:16).
+      for (const o of objs) if (isCaptions(o)) placeCaptions(o, sc, to.W, to.H);
     }
 
     sc.renderAll();

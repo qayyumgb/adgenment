@@ -4,7 +4,7 @@ import os from "os";
 import path from "path";
 import { randomBytes } from "crypto";
 import { createCanvas, ImageData } from "@napi-rs/canvas";
-import { FPS, cleanAnim, clampDuration, frameAt, settledAt, type Anim, type Rest } from "../../lib/motion";
+import { FPS, captionAt, captionFrame, cleanAnim, cleanCaptionIn, cleanCaptions, clampDuration, frameAt, settledAt, type Anim, type Rest } from "../../lib/motion";
 import { DEFAULT_FONT, ensureFont, makeCanvasElement, serverFabric, setAssetLoader } from "./fabric-server";
 import { ffmpegPath, probe } from "./ffmpeg";
 
@@ -23,6 +23,9 @@ export { ffmpegPath };
  * frame draws like a photo, so shapes, cropping, stacking and animation
  * work on footage exactly as on images. A clip's sound (unless muted) is
  * mixed into the MP4 by the encoder.
+ *
+ * **Captions** (a text layer with timed lines): each frame shows the line
+ * whose time it is, nothing between lines, so they're burned into the video.
  *
  * One render at a time per process (Fabric's server setup is global); the
  * loop gives way to the event loop between frames, so an API instance that
@@ -213,13 +216,31 @@ async function renderNow(input: RenderInput): Promise<RenderOutput> {
     };
 
     const layers = objects.map((o) => {
-      const anim: Anim | null = cleanAnim(o.anim, duration);
+      const lines = cleanCaptions(o.captions, duration);
+      const cap = lines ? { lines, how: cleanCaptionIn(o.captionIn), shown: -1 } : null;
+      const anim: Anim | null = cap ? null : cleanAnim(o.anim, duration);
       const rest: Rest = { left: o.left ?? 0, top: o.top ?? 0, scaleX: o.scaleX ?? 1, scaleY: o.scaleY ?? 1, opacity: o.opacity ?? 1 };
       const text = typeof o.text === "string" && anim?.in === "typewriter" ? (o.text as string) : null;
-      return { o, anim, rest, text, styles: (isObj(o.styles) ? o.styles : {}) as Json, total: text ? Array.from(text).length : 0, lastShown: -1 };
+      return { o, anim, rest, text, styles: (isObj(o.styles) ? o.styles : {}) as Json, total: text ? Array.from(text).length : 0, lastShown: -1, cap };
     });
     const draw = (t: number) => {
       for (const l of layers) {
+        if (l.cap) {
+          // KEEP IN SYNC with the editor's motionPreview.ts.
+          const cur = captionAt(l.cap.lines, t);
+          if (!cur) {
+            l.o.set({ opacity: 0 });
+            continue;
+          }
+          if (cur.index !== l.cap.shown) {
+            l.o.set({ text: cur.text, styles: {} });
+            l.o.initDimensions?.();
+            l.o.dirty = true;
+            l.cap.shown = cur.index;
+          }
+          l.o.set(captionFrame(l.rest, l.cap.how, cur.since));
+          continue;
+        }
         if (!l.anim) continue;
         const f = frameAt(l.rest, l.anim, t, W, H, duration);
         l.o.set({ left: f.left, top: f.top, scaleX: f.scaleX, scaleY: f.scaleY, opacity: f.opacity });

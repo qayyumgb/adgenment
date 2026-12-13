@@ -15,6 +15,8 @@ const ROLE_MAX: Record<CopyRole, number> = { headline: 45, subheading: 80, body:
 const TESTIMONIAL_TEMPLATES = ["testimonial", "testimonial-dark"];
 
 function roleOf(t: Textbox): CopyRole | null {
+  // Captions are what's said in the video, not ad copy.
+  if (Array.isArray((t as Textbox & { captions?: unknown }).captions)) return null;
   const text = (t.text ?? "").trim();
   if (!/\p{L}|\d/u.test(text)) return null; // stars, dashes, emoji-only
   const name = (t as Textbox & { name?: string }).name ?? "";

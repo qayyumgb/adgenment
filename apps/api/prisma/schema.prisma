@@ -1152,7 +1152,7 @@ model AiUsage {
   id          String   @id @default(cuid())
   workspaceId String
   userId      String?
-  /// plan | ask | copy | audience | insights | budget | image
+  /// plan | ask | copy | audience | insights | budget | image | captions
   feature     String
   credits     Int
   createdAt   DateTime @default(now())

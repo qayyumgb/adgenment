@@ -1,5 +1,5 @@
 import type { Canvas, FabricObject } from "fabric";
-import { cleanAnim, frameAt, type Anim, type MotionIn, type Rest } from "./motion";
+import { captionAt, captionFrame, cleanAnim, cleanCaptionIn, cleanCaptions, frameAt, type Anim, type Caption, type CaptionIn, type MotionIn, type Rest } from "./motion";
 import { clearEditMoment } from "./editMoment";
 
 /**
@@ -37,7 +37,10 @@ function typeStyles(text: string, rest: Json, shown: number): Json {
   return out;
 }
 
-type Layer = { o: AnimObj; anim: Anim | null; rest: Rest; text: string | null; styles: Json; total: number; lastShown: number };
+/** A captions layer (C20b): its timed lines, and the text it had before the preview. */
+type Cap = { lines: Caption[]; how: CaptionIn; text: string; shown: number };
+type Layer = { o: AnimObj; anim: Anim | null; rest: Rest; text: string | null; styles: Json; total: number; lastShown: number; cap: Cap | null };
+const relayout = (o: AnimObj) => (o as unknown as { initDimensions?: () => void }).initDimensions?.();
 /** A frame holding footage (frames.ts), as far as the preview needs it. */
 type ClipObj = AnimObj & { clip?: boolean; clipStart?: number; clipEnd?: number; muted?: boolean; volume?: number; getElement?: () => unknown };
 type Clip = { v: HTMLVideoElement; /** When it starts playing in the video: when its layer comes in. */ at: number; start: number; end: number; muted: boolean; volume: number };
@@ -86,7 +89,10 @@ export class MotionPreview {
     // The preview shows every layer at its own time.
     clearEditMoment(c);
     this.layers = (c.getObjects() as AnimObj[]).map((o) => {
-      const anim = cleanAnim(o.anim, duration);
+      const lines = cleanCaptions((o as AnimObj & { captions?: unknown }).captions, duration);
+      // A captions layer shows its lines in turn (and has no other animation).
+      const cap: Cap | null = lines ? { lines, how: cleanCaptionIn((o as AnimObj & { captionIn?: unknown }).captionIn), text: o.text ?? "", shown: -1 } : null;
+      const anim = cap ? null : cleanAnim(o.anim, duration);
       const text = typeof o.text === "string" && anim?.in === "typewriter" ? o.text : null;
       return {
         o,
@@ -96,6 +102,7 @@ export class MotionPreview {
         styles: (isObj(o.styles) ? o.styles : {}) as Json,
         total: text ? Array.from(text).length : 0,
         lastShown: -1,
+        cap,
       };
     });
     this.clips = (c.getObjects() as ClipObj[]).flatMap((o) => {
@@ -114,6 +121,21 @@ export class MotionPreview {
   private apply(t: number) {
     if (!this.layers) return;
     for (const l of this.layers) {
+      if (l.cap) {
+        // KEEP IN SYNC with the server's render.ts.
+        const cur = captionAt(l.cap.lines, t);
+        if (!cur) {
+          l.o.set({ opacity: 0 });
+          continue;
+        }
+        if (cur.index !== l.cap.shown) {
+          l.o.set({ text: cur.text, styles: {} } as Partial<FabricObject>);
+          relayout(l.o);
+          l.cap.shown = cur.index;
+        }
+        l.o.set(captionFrame(l.rest, l.cap.how, cur.since));
+        continue;
+      }
       if (!l.anim) continue;
       const f = frameAt(l.rest, l.anim, t, this.W, this.H, this.duration);
       l.o.set({ left: f.left, top: f.top, scaleX: f.scaleX, scaleY: f.scaleY, opacity: f.opacity });
@@ -130,6 +152,13 @@ export class MotionPreview {
   private rest() {
     if (!this.layers) return;
     for (const l of this.layers) {
+      if (l.cap) {
+        l.o.set({ ...l.rest, text: l.cap.text, styles: l.styles } as Partial<FabricObject>);
+        relayout(l.o);
+        l.o.setCoords();
+        l.cap.shown = -1;
+        continue;
+      }
       if (!l.anim) continue;
       l.o.set(l.rest);
       if (l.text !== null) {
@@ -227,7 +256,7 @@ export function autoAnimate(canvas: Canvas, W: number, H: number, duration: numb
     return { o, z, b, cx: b.left + b.width / 2, cy: b.top + b.height / 2, share: (b.width * b.height) / area, isText: typeof o.text === "string", isImage: kind === "image" || kind === "frameimage" };
   });
   const backdrop = (x: (typeof all)[number]) => x.o.name === "Background" || (x.b.width >= W * 0.95 && x.b.height >= H * 0.95) || (!x.isText && !x.isImage && x.share > 0.45);
-  const moving = all.filter((x) => x.o.visible !== false && !backdrop(x));
+  const moving = all.filter((x) => x.o.visible !== false && !backdrop(x) && !Array.isArray((x.o as AnimObj & { captions?: unknown }).captions));
   for (const x of all) out.set(x.o, null);
   // Photos behind everything drift slowly; plain panels stay still.
   for (const x of all) if (x.o.visible !== false && backdrop(x) && x.isImage) out.set(x.o, { in: "none", hold: "zoom", out: "none" });

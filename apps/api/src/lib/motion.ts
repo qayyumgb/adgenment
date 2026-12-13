@@ -186,3 +186,65 @@ export function settledAt(anims: (Anim | null)[], duration: number) {
   for (const a of anims) if (a && (a.out ?? "none") !== "none" && a.outAt != null) firstOut = Math.min(firstOut, a.outAt - (a.outDur ?? DEFAULT_OUT_DUR));
   return Math.max(0, Math.min(t + 0.05, firstOut - 0.05, duration));
 }
+
+/* ── Captions (C20b) ─────────────────────────────────────────────────────── */
+
+/**
+ * A captions layer is one text layer holding timed lines (`captions`). At any
+ * time it shows the line whose time it is, and nothing between lines; its
+ * look (font, size, colours, box) is the layer's own, shared by every line.
+ */
+export type Caption = { start: number; end: number; text: string };
+/** How each line arrives. */
+export type CaptionIn = "none" | "pop" | "fade";
+export const CAPTION_IN_LABELS: Record<CaptionIn, string> = { none: "Appear", pop: "Pop", fade: "Fade in" };
+export const MAX_CAPTION_LINES = 400;
+export const MAX_CAPTION_CHARS = 120;
+const CAPTION_IN_DUR = 0.18;
+
+/** A tidy, ordered copy (a line that runs into the next ends where it starts). Null: not a captions layer. */
+export function cleanCaptions(raw: unknown, duration: number): Caption[] | null {
+  if (!Array.isArray(raw)) return null;
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const out: Caption[] = [];
+  for (const item of raw.slice(0, MAX_CAPTION_LINES)) {
+    if (!item || typeof item !== "object") continue;
+    const x = item as Record<string, unknown>;
+    const text = typeof x.text === "string" ? x.text.replace(/\s+/g, " ").trim().slice(0, MAX_CAPTION_CHARS) : "";
+    const s = x.start == null || x.start === "" ? NaN : Number(x.start);
+    const e = x.end == null || x.end === "" ? NaN : Number(x.end);
+    if (!text || !Number.isFinite(s) || !Number.isFinite(e)) continue;
+    const start = Math.min(Math.max(0, s), duration);
+    out.push({ start: r2(start), end: r2(Math.min(duration, Math.max(start, e))), text });
+  }
+  out.sort((a, b) => a.start - b.start);
+  for (let i = 0; i + 1 < out.length; i++) if (out[i].end > out[i + 1].start) out[i].end = out[i + 1].start;
+  return out.filter((c) => c.end - c.start >= 0.05);
+}
+
+export const cleanCaptionIn = (v: unknown): CaptionIn => (typeof v === "string" && v in CAPTION_IN_LABELS ? (v as CaptionIn) : "none");
+
+/** The line on screen at `t` (null between lines), and how long it has been on (seconds). */
+export function captionAt(lines: Caption[], t: number): { index: number; text: string; since: number } | null {
+  for (let i = 0; i < lines.length; i++) {
+    const c = lines[i];
+    if (c.start > t) break;
+    if (t < c.end) return { index: i, text: c.text, since: t - c.start };
+  }
+  return null;
+}
+
+/** The captions layer at `since` seconds into a line (its arrival); `rest` is where the layer sits. */
+export function captionFrame(rest: Rest, how: CaptionIn, since: number): Rest {
+  const f = { ...rest };
+  const p = clamp01(since / CAPTION_IN_DUR);
+  if (p >= 1 || how === "none") return f;
+  if (how === "fade") f.opacity *= outCubic(p);
+  else if (how === "pop") {
+    const k = 0.82 + 0.18 * outBack(p);
+    f.scaleX *= k;
+    f.scaleY *= k;
+    f.opacity *= clamp01(p * 2.5);
+  }
+  return f;
+}

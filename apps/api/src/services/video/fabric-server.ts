@@ -3,6 +3,7 @@ import os from "os";
 import path from "path";
 import { createCanvas, GlobalFonts, Image } from "@napi-rs/canvas";
 import { registerFrameImage } from "./frame-image";
+import { patchRtlText } from "../../lib/rtlText";
 
 /**
  * Fabric.js on the server (plan C20a), so a design renders outside a browser
@@ -124,8 +125,10 @@ export function serverFabric() {
   if (!ready) {
     fabric.setEnv({ document: doc, window: win, isTouchSupported: false, WebGLProbe: { queryWebGL() {}, isSupported: () => false }, dispose() {}, copyPasteData: {} });
     // The editor's extra properties, so they survive loading (apps/web editor/canvas.ts) plus motion.
-    fabric.FabricObject.customProperties = ["assetId", "name", "locked", "slot", "anim"];
+    fabric.FabricObject.customProperties = ["assetId", "name", "locked", "slot", "anim", "captions", "captionIn"];
     registerFrameImage(fabric);
+    // Urdu / Arabic captions: measured as drawn (joined), and their per-line boxes in the right place, as in the editor (C20b).
+    patchRtlText(fabric.FabricText, fabric.Textbox, () => createCanvas(1, 1).getContext("2d"));
     ready = true;
   }
   return fabric;
@@ -157,6 +160,10 @@ const FONT_WEIGHTS: Record<string, number[]> = {
   Pacifico: [400],
   "Dancing Script": [400, 700],
   Caveat: [400, 700],
+  // Captions in other scripts (C20b).
+  "Noto Nastaliq Urdu": [400, 700],
+  "Noto Sans Arabic": [400, 700, 800],
+  "Noto Sans Devanagari": [400, 700, 800],
 };
 export const DEFAULT_FONT = "Inter";
 

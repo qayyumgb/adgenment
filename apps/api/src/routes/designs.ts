@@ -7,6 +7,7 @@ import { apiBase, MAX_UPLOAD_BYTES, readAsset, verifyAssetLink } from "../servic
 import { addBrandLogo, addImage, copyDesign, createDesign, deleteDesign, exportDesign, getDesign, importCreativeImage, listDesigns, saveDesign, savePreview, SIZES } from "../services/designs.service";
 import { exportDesignVideo, getVideoRender, startVideoRender } from "../services/video-render.service";
 import { addClip, importCreativeClip, MAX_CLIP_BYTES } from "../services/clips.service";
+import { transcribeDesign } from "../services/captions.service";
 import { addBrandLogo as addKitLogo, getBrandKit, removeBrandLogo, updateBrandKit } from "../services/brand.service";
 
 /**
@@ -200,6 +201,15 @@ designsRouter.post("/:id/clips/from-creative", async (req: Request, res: Respons
   try {
     if (!storageConfigured()) throw Object.assign(new Error("File storage isn't set up on this server yet (R2)."), { status: 503 });
     res.status(201).json(await importCreativeClip(await accessOf(req), req.dbUserId!, apiBase(req), req.params.id, String(req.body?.creativeId ?? "")));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /designs/:id/captions { language, provider } — what's said in the design's footage, as caption lines (C20b). Uses the saved design. */
+designsRouter.post("/:id/captions", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(await transcribeDesign(await accessOf(req), req.dbUserId!, req.params.id, req.body ?? {}));
   } catch (err) {
     next(err);
   }
