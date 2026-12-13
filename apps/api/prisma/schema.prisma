@@ -361,6 +361,10 @@ model AdAccount {
   /// Last sync failure (cleared on success), for alerts and the Connections page.
   lastSyncError   String?
   lastSyncErrorAt DateTime?
+  /// The platform's id for the person whose sign-in gave the token (Meta: the
+  /// app-scoped user id). Meta's deauthorize callback names only this id.
+  /// Null for older connections until the page-load access check fills it in.
+  platformUserId  String?
 
   workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   client      Client?      @relation(fields: [clientId], references: [id], onDelete: SetNull)
@@ -370,6 +374,7 @@ model AdAccount {
   @@unique([workspaceId, platform, accountId])
   @@index([workspaceId])
   @@index([clientId])
+  @@index([platform, platformUserId])
 }
 
 model Campaign {
@@ -967,6 +972,8 @@ model PendingConnection {
   accessToken    String
   refreshToken   String?
   tokenExpiresAt DateTime?
+  /// See AdAccount.platformUserId.
+  platformUserId String?
   /// [{ accountId, accountName, currency, timezone, isActive }]
   accounts       Json
   createdAt      DateTime  @default(now())

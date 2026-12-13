@@ -4,8 +4,8 @@ import { Prisma } from "@prisma/client";
 import { requireAuth } from "../middleware/auth";
 import { prisma } from "../lib/prisma";
 import { getUserWorkspace, requireWorkspace } from "../lib/workspace";
-import { metaService } from "../services/meta.service";
-import { healthForAdAccount, type MetaHealthReport } from "../services/meta-health.service";
+import { metaService, parseSignedRequest } from "../services/meta.service";
+import { handleMetaDeauthorize, healthForAdAccount, type MetaHealthReport } from "../services/meta-health.service";
 import { syncService } from "../services/sync.service";
 import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
 import { stageConnection } from "../services/connections.service";
@@ -98,12 +98,13 @@ router.get("/callback", async (req: Request, res: Response) => {
 
     // Accounts already in Advertix get the new token; new ones wait for the
     // Connect dialog to pick them (A13). Health runs for renewed accounts there.
-    const accounts = await metaService.getAdAccounts(long.accessToken);
+    // Who signed in (app-scoped id): Meta's deauthorize callback names only this.
+    const [accounts, me] = await Promise.all([metaService.getAdAccounts(long.accessToken), metaService.getMe(long.accessToken).catch(() => null)]);
     const query = await stageConnection(
       workspace.id,
       user.id,
       "META",
-      { accessToken: encryptedToken, refreshToken: null, tokenExpiresAt },
+      { accessToken: encryptedToken, refreshToken: null, tokenExpiresAt, platformUserId: me?.id ?? null },
       accounts.map((acct) => ({
         accountId: acct.id.startsWith("act_") ? acct.id.slice("act_".length) : acct.id,
         accountName: acct.name,
@@ -116,6 +117,31 @@ router.get("/callback", async (req: Request, res: Response) => {
   } catch (err) {
     console.error("[meta/callback] error:", err);
     return res.redirect(failureUrl);
+  }
+});
+
+/* ────────────────────────────────────────── */
+/* POST /meta/deauthorize   (NO auth)         */
+/* Meta calls this when someone removes       */
+/* Advertix in Facebook settings. Set it as   */
+/* "Deauthorize callback URL" in the Meta app */
+/* (Facebook Login → Settings):               */
+/*   https://<api host>/api/meta/deauthorize  */
+/* ────────────────────────────────────────── */
+
+router.post("/deauthorize", async (req: Request, res: Response) => {
+  // Signed with the app secret: anything else is refused (and changes nothing).
+  const payload = parseSignedRequest((req.body as { signed_request?: unknown } | undefined)?.signed_request);
+  if (!payload?.user_id) {
+    return res.status(400).json({ error: "Invalid signed_request" });
+  }
+  // Answer Meta right away; the checks call Meta once per connection.
+  res.json({ success: true });
+  try {
+    const r = await handleMetaDeauthorize(payload.user_id);
+    console.log(`[meta/deauthorize] ${r.accounts} account(s) for this person, ${r.flagged} connection(s) flagged`);
+  } catch (err) {
+    console.error("[meta/deauthorize] error:", err instanceof Error ? err.message : err);
   }
 });
 

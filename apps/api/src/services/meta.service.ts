@@ -5,7 +5,7 @@
  * creation, and AES-256-CBC encryption of stored access tokens.
  */
 
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { encryptToken, decryptToken } from "../lib/crypto";
 import { createOAuthState } from "../lib/oauth-state";
 
@@ -37,6 +37,32 @@ export function withAppSecretProof(url: string, init?: RequestInit): string {
   if (body instanceof URLSearchParams) body.set("appsecret_proof", proof);
   else if (body instanceof FormData) body.set("appsecret_proof", proof);
   return url;
+}
+
+/**
+ * Verify and decode a Meta `signed_request` (deauthorize and data-deletion
+ * callbacks): "<base64url HMAC-SHA256 of the payload part>.<base64url JSON>",
+ * signed with the app secret. Null when the secret isn't set, the signature
+ * doesn't match, or it isn't HMAC-SHA256.
+ */
+export function parseSignedRequest(signedRequest: unknown, secret = process.env.META_APP_SECRET): { user_id?: string; issued_at?: number; algorithm?: string } | null {
+  if (!secret || typeof signedRequest !== "string") return null;
+  const [sigPart, payloadPart, extra] = signedRequest.split(".");
+  if (!sigPart || !payloadPart || extra !== undefined) return null;
+  const expected = createHmac("sha256", secret).update(payloadPart).digest();
+  const given = Buffer.from(sigPart, "base64url");
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf8")) as { user_id?: unknown; issued_at?: unknown; algorithm?: unknown };
+    if (typeof payload.algorithm !== "string" || payload.algorithm.toUpperCase() !== "HMAC-SHA256") return null;
+    return {
+      algorithm: payload.algorithm,
+      user_id: payload.user_id === undefined || payload.user_id === null ? undefined : String(payload.user_id),
+      issued_at: typeof payload.issued_at === "number" ? payload.issued_at : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

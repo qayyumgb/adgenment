@@ -471,13 +471,17 @@ export function checkMetaAccess(workspaceId: string, waitMs = 2500): Promise<voi
   let entry = accessChecks.get(workspaceId);
   if (!entry || Date.now() - entry.at > ACCESS_CHECK_MS) {
     const run = (async () => {
-      const accounts = await prisma.adAccount.findMany({ where: { workspaceId, platform: "META", archivedAt: null }, select: { accessToken: true, metadata: true } });
+      const accounts = await prisma.adAccount.findMany({ where: { workspaceId, platform: "META", archivedAt: null }, select: { accessToken: true, metadata: true, platformUserId: true } });
       // Accounts already flagged (removed or expired) need a reconnect, not another call.
-      const tokens = [...new Set(accounts.filter((a) => !((a.metadata as { checks?: { code?: string }[] } | null)?.checks ?? []).some((c) => c?.code === "APP_REMOVED" || c?.code === "TOKEN_EXPIRED")).map((a) => a.accessToken))];
+      const live = accounts.filter((a) => !((a.metadata as { checks?: { code?: string }[] } | null)?.checks ?? []).some((c) => c?.code === "APP_REMOVED" || c?.code === "TOKEN_EXPIRED"));
+      const tokens = [...new Set(live.map((a) => a.accessToken))];
+      const unnamed = new Set(live.filter((a) => !a.platformUserId).map((a) => a.accessToken));
       await Promise.all(
         tokens.map(async (enc) => {
           try {
-            await metaService.getMe(metaService.decryptToken(enc));
+            const me = await metaService.getMe(metaService.decryptToken(enc));
+            // Connections made before platformUserId existed: fill it in, so the deauthorize callback can find them.
+            if (unnamed.has(enc) && me.id) await prisma.adAccount.updateMany({ where: { workspaceId, platform: "META", accessToken: enc, platformUserId: null }, data: { platformUserId: me.id } });
           } catch (err) {
             const kind = metaTokenProblem(err);
             if (kind) await recordMetaAccessLost(workspaceId, enc, kind);
@@ -490,4 +494,36 @@ export function checkMetaAccess(workspaceId: string, waitMs = 2500): Promise<voi
   }
   let timer: NodeJS.Timeout | undefined;
   return Promise.race([entry.run, new Promise<void>((r) => (timer = setTimeout(r, waitMs)))]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Meta's deauthorize callback: someone removed Advertix in Facebook settings
+ * (Business Integrations / Apps and websites). Finds every Meta account their
+ * sign-in connected, in any workspace, and flags it like a failed sync would.
+ *
+ * Each token is checked with Meta first, and flagged only when Meta refuses it
+ * (or can't be reached). So a late or replayed callback never marks a
+ * connection the person has since renewed: the new token still works.
+ */
+export async function handleMetaDeauthorize(metaUserId: string): Promise<{ accounts: number; flagged: number }> {
+  const accounts = await prisma.adAccount.findMany({ where: { platform: "META", platformUserId: metaUserId, archivedAt: null }, select: { workspaceId: true, accessToken: true, metadata: true } });
+  // Pending pickers from that sign-in can't be used any more.
+  await prisma.pendingConnection.deleteMany({ where: { platform: "META", platformUserId: metaUserId } });
+  const groups = new Map<string, { workspaceId: string; accessToken: string }>();
+  for (const a of accounts) if (!metaAppRemoved(a.metadata)) groups.set(`${a.workspaceId}:${a.accessToken}`, a);
+  let flagged = 0;
+  for (const g of groups.values()) {
+    let kind: "APP_REMOVED" | "TOKEN_EXPIRED" | null = "APP_REMOVED";
+    try {
+      await metaService.getMe(metaService.decryptToken(g.accessToken));
+      kind = null; // still works: renewed since, or the callback is stale
+    } catch (err) {
+      // Meta's own answer when it gives one; a network failure still trusts the signed callback.
+      kind = metaTokenProblem(err) ?? (err instanceof Error && "metaCode" in err ? null : "APP_REMOVED");
+    }
+    if (!kind) continue;
+    await recordMetaAccessLost(g.workspaceId, g.accessToken, kind);
+    flagged += 1;
+  }
+  return { accounts: accounts.length, flagged };
 }

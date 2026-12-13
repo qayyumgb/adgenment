@@ -30,7 +30,8 @@ export const PLATFORM_INFO: Record<string, { name: string; api: string }> = {
 export const CONNECTABLE: Platform[] = ["META", "GOOGLE", "TIKTOK", "LINKEDIN"];
 
 export type Discovered = { accountId: string; accountName: string; currency: string | null; timezone: string | null; isActive: boolean };
-export type OAuthTokens = { accessToken: string; refreshToken: string | null; tokenExpiresAt: Date | null };
+/** `platformUserId`: who signed in, as the platform names them (Meta's deauthorize callback uses it). */
+export type OAuthTokens = { accessToken: string; refreshToken: string | null; tokenExpiresAt: Date | null; platformUserId?: string | null };
 
 /**
  * Called by each OAuth callback once the code is exchanged and accounts are
@@ -51,6 +52,7 @@ export async function stageConnection(workspaceId: string, userId: string, platf
         // Keep the stored refresh token when the platform didn't issue a new one.
         ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
         tokenExpiresAt: tokens.tokenExpiresAt,
+        platformUserId: tokens.platformUserId ?? null,
         isActive: d.isActive,
       },
     });
@@ -73,6 +75,7 @@ export async function stageConnection(workspaceId: string, userId: string, platf
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       tokenExpiresAt: tokens.tokenExpiresAt,
+      platformUserId: tokens.platformUserId ?? null,
       accounts: fresh as unknown as Prisma.InputJsonValue,
       expiresAt: new Date(Date.now() + PENDING_MINUTES * 60_000),
     },
@@ -116,8 +119,8 @@ export async function acceptPending(workspaceId: string, id: string, picks: { ac
     created.push(
       await prisma.adAccount.upsert({
         where: { workspaceId_platform_accountId: { workspaceId, platform: p.platform, accountId: a.accountId } },
-        create: { workspaceId, platform: p.platform, accountId: a.accountId, accountName: a.accountName, currency: a.currency, timezone: a.timezone, isActive: a.isActive, accessToken: p.accessToken, refreshToken: p.refreshToken, tokenExpiresAt: p.tokenExpiresAt, clientId: c.clientId },
-        update: { accountName: a.accountName, accessToken: p.accessToken, ...(p.refreshToken ? { refreshToken: p.refreshToken } : {}), tokenExpiresAt: p.tokenExpiresAt, isActive: a.isActive, clientId: c.clientId, archivedAt: null },
+        create: { workspaceId, platform: p.platform, accountId: a.accountId, accountName: a.accountName, currency: a.currency, timezone: a.timezone, isActive: a.isActive, accessToken: p.accessToken, refreshToken: p.refreshToken, tokenExpiresAt: p.tokenExpiresAt, platformUserId: p.platformUserId, clientId: c.clientId },
+        update: { accountName: a.accountName, accessToken: p.accessToken, ...(p.refreshToken ? { refreshToken: p.refreshToken } : {}), tokenExpiresAt: p.tokenExpiresAt, platformUserId: p.platformUserId, isActive: a.isActive, clientId: c.clientId, archivedAt: null },
       })
     );
   }
