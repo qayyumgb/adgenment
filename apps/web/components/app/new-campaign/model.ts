@@ -216,7 +216,11 @@ export function strength(d: Draft, minDailyBudget: number | null): { score: numb
     [ok(validateAudience(m).ok), 15, "Add a location or audience"],
     [ok(m.interests.length > 0 || m.customAudiences.length > 0 || m.savedAudiences.length > 0), 5, "Add interests or an audience (optional)"],
     [ok(m.pageId !== ""), 10, "Pick the Facebook Page"],
-    [ok(isCreativeReady(m)), 20, "Add the ad: media, text and link"],
+    [
+      ok(isCreativeReady(m)),
+      20,
+      (m.destination ?? "WEBSITE") === "WEBSITE" ? "Add the ad: media, text and link" : m.destination === "CALL" ? "Add the ad: media, text and phone number" : "Add the ad: media and text",
+    ],
     [ok(m.headline.trim().length > 0 && m.headline.length <= 40), 5, "Write a headline under 40 characters"],
     [ok(m.description.trim().length > 0), 5, "Add a description (optional)"],
   ];

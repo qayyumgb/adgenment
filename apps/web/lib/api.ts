@@ -2355,6 +2355,9 @@ export function useApiClient() {
      *  publishes to, not whichever was connected last. */
     getMetaPages: (adAccountId?: string | null) =>
       apiFetch<MetaPage[]>(`/meta/pages${buildQuery({ adAccountId: adAccountId ?? undefined })}`),
+    /** The Instagram account Instagram DM / profile ads from this Page run as (null: none linked). */
+    getMetaInstagramAccount: (pageId: string, adAccountId?: string | null) =>
+      apiFetch<{ id: string; username: string | null } | null>(`/meta/instagram-account${buildQuery({ pageId, adAccountId: adAccountId ?? undefined })}`),
     /** Full Meta connection health report (cached 5 min on the server). */
     getMetaHealth: (adAccountId: string) =>
       apiFetch<MetaHealthReport>(`/meta/health/${adAccountId}`),
@@ -2728,12 +2731,14 @@ export interface PublishCampaignPayload {
   pageId: string;
   targeting: MetaTargetingSpec;
   /** Where the ad sends people; WEBSITE (a link ad) when missing. */
-  destination?: "WEBSITE" | "WHATSAPP" | "PAGE_LIKES" | "ON_POST";
+  destination?: "WEBSITE" | "WHATSAPP" | "PAGE_LIKES" | "ON_POST" | "MESSENGER" | "INSTAGRAM_DIRECT" | "CALL" | "INSTAGRAM_PROFILE";
   creative: {
     message: string;
     headline?: string;
     description?: string;
     linkUrl: string;
+    /** Call ads: the number the Call now button dials ("+" and country code). */
+    phone?: string;
     callToAction?: MetaCallToAction;
     /** Image-ad inputs — choose ONE: imageUrl (public URL Meta will
      *  download) OR imageHash (pre-uploaded to Meta). */

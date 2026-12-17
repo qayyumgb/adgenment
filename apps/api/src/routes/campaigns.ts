@@ -9,7 +9,7 @@ import { requireAuth } from "../middleware/auth";
 import { prisma } from "../lib/prisma";
 import { requireWorkspace } from "../lib/workspace";
 import { campaignClientWhere, parseClientScope } from "../lib/clients";
-import { META_DESTINATIONS, destinationsFor, metaService, type MetaDestination, type MetaTargeting } from "../services/meta.service";
+import { META_DESTINATIONS, destinationsFor, metaService, needsInstagram, normalizePhone, type MetaDestination, type MetaTargeting } from "../services/meta.service";
 import { ensureImageOnAccount, resolveGeoOverlaps } from "../services/meta-publish.service";
 import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
 import { changeLog } from "../services/change-log.service";
@@ -850,6 +850,14 @@ router.post(
           "The destination URL isn't valid. It needs to be a full web address starting with https:// — for example https://yoursite.com/offer",
       });
     }
+    // A call ad dials this number ("+", country code, number).
+    const phone = destination === "CALL" ? normalizePhone(creative.phone) : null;
+    if (destination === "CALL" && !phone) {
+      return res.status(400).json({
+        error: "Add the phone number people should call, starting with + and the country code (for example +92 300 1234567).",
+        step: "ads",
+      });
+    }
     const hasCarouselCards = (creative.cards?.length ?? 0) >= 2;
     if (destination !== "WEBSITE" && hasCarouselCards) {
       return res.status(400).json({
@@ -957,6 +965,22 @@ router.post(
       // has never fired isn't installed, and Meta will barely deliver the ad.
       const live = pixels.find((p) => p.lastFiredTime !== null);
       promotedPixelId = (live ?? pixels[0]).id;
+    }
+
+    // Instagram DM / profile ads run as the Page's Instagram account: find it
+    // before anything is created on Meta.
+    let instagram: { id: string; username: string | null } | null = null;
+    if (needsInstagram(destination)) {
+      instagram = await metaService.getInstagramAccount(token, adAccountId, pageId);
+      const missing = !instagram || (destination === "INSTAGRAM_PROFILE" && !instagram.username);
+      if (missing) {
+        return res.status(400).json({
+          error: "Instagram message and profile ads run from your Instagram account, and Meta didn't return one linked to this Facebook Page. Link it in Meta Business Suite (Settings → Instagram accounts), then publish again.",
+          step: "goal",
+          title: "Link Instagram to this Page",
+          action: { label: "Open Business Suite settings", url: "https://business.facebook.com/latest/settings" },
+        });
+      }
     }
 
     // ── Rollback bookkeeping ────────────────────────────────────────────
@@ -1311,6 +1335,9 @@ router.post(
         linkUrl: creative.linkUrl ?? "",
         callToAction: creative.callToAction,
         destination,
+        phone: phone ?? undefined,
+        instagramUserId: instagram?.id,
+        instagramUsername: instagram?.username,
       };
       let adCreative: { id: string };
       try {
@@ -1566,6 +1593,8 @@ interface PublishPayload {
     headline?: string;
     description?: string;
     linkUrl?: string;
+    /** Call ads: the number the Call now button dials. */
+    phone?: string;
     callToAction?: import("../services/meta.service").MetaCallToActionType;
     // Image-ad inputs (one of these resolves to image_hash)
     imageHash?: string;

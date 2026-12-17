@@ -30,6 +30,8 @@ function observations(c: Campaign, t: Totals, days: Day[], currency: string | nu
           ? `${money(t.spend)} spent ${over} and no new Page likes yet. Make sure the ad shows the Page name and gives people a reason to follow.`
           : `${money(t.spend)} spent ${over} with no post engagement recorded. Try a stronger first line or image that invites a reaction or comment.`
       );
+    } else if (outcome === "call") {
+      out.push(`${money(t.spend)} spent ${over} and no calls yet. Check the number on the ad works, and set the Page's opening hours so Meta shows the ad when someone can answer.`);
     } else if (outcome === "conversation") {
       out.push(`${money(t.spend)} spent ${over} and no one started a conversation. Check the WhatsApp / Messenger button works and the ad says why to message.`);
     } else if (outcome === "purchase" || outcome === "lead") {

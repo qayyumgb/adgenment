@@ -55,7 +55,7 @@ export const dayLabel = (iso: string) => {
 /** % change, or null when there's no previous value to compare with. */
 export const pct = (c: number | null, p: number | null) => (c === null || p === null || p === 0 ? null : ((c - p) / p) * 100);
 
-export type Outcome = "purchase" | "lead" | "conversation" | "install" | "page_like" | "post_engagement";
+export type Outcome = "purchase" | "lead" | "conversation" | "install" | "call" | "page_like" | "post_engagement";
 
 /** Page likes and post engagements are counted in `engagements`, not `conversions`. */
 export const isEngagement = (o: Outcome | null): o is "page_like" | "post_engagement" => o === "page_like" || o === "post_engagement";
@@ -82,8 +82,9 @@ export function campaignOutcome(objective: string | null | undefined, goals: (st
     switch ((g ?? "").toUpperCase()) {
       case "LEAD_GENERATION":
       case "QUALITY_LEAD":
-      case "QUALITY_CALL":
         return "lead";
+      case "QUALITY_CALL":
+        return "call";
       case "CONVERSATIONS":
       case "REPLIES":
       case "MESSAGING_APPOINTMENT_CONVERSION":
@@ -117,6 +118,8 @@ export function outcomeLabels(o: Outcome | null): { label: string; cost: string;
       return { label: "Leads", cost: "Cost / lead", costShort: "Cost / lead" };
     case "install":
       return { label: "Installs", cost: "Cost / install", costShort: "Cost / install" };
+    case "call":
+      return { label: "Calls", cost: "Cost / call", costShort: "Cost / call" };
     case "page_like":
       return { label: "Page likes", cost: "Cost / like", costShort: "Cost / like" };
     case "post_engagement":

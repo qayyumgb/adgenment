@@ -423,19 +423,63 @@ export interface MetaPixel {
  *  - WHATSAPP: click to WhatsApp — the Page's linked WhatsApp Business number, no link
  *  - PAGE_LIKES: a "Like Page" / Follow ad, people like the Page from the ad
  *  - ON_POST: post engagement (likes, comments, shares), no link
+ *  - MESSENGER: click to Messenger, a chat with the Page
+ *  - INSTAGRAM_DIRECT: click to Instagram Direct, needs the Page's Instagram account
+ *  - CALL: a Call now button that phones the business (Facebook, mobile only)
+ *  - INSTAGRAM_PROFILE: Instagram profile visits (Traffic), needs the Page's Instagram account
  */
-export type MetaDestination = "WEBSITE" | "WHATSAPP" | "PAGE_LIKES" | "ON_POST";
-export const META_DESTINATIONS: readonly MetaDestination[] = ["WEBSITE", "WHATSAPP", "PAGE_LIKES", "ON_POST"];
+export type MetaDestination = "WEBSITE" | "WHATSAPP" | "PAGE_LIKES" | "ON_POST" | "MESSENGER" | "INSTAGRAM_DIRECT" | "CALL" | "INSTAGRAM_PROFILE";
+export const META_DESTINATIONS: readonly MetaDestination[] = ["WEBSITE", "WHATSAPP", "PAGE_LIKES", "ON_POST", "MESSENGER", "INSTAGRAM_DIRECT", "CALL", "INSTAGRAM_PROFILE"];
 
-/** The destinations Advertix publishes for each objective. */
+/**
+ * The destinations Advertix publishes for each objective. Every pair here was
+ * accepted by Meta on the test account (Dec 2026).
+ */
 export function destinationsFor(objective: MetaObjective): MetaDestination[] {
-  if (objective === "OUTCOME_ENGAGEMENT") return ["WEBSITE", "WHATSAPP", "PAGE_LIKES", "ON_POST"];
-  if (objective === "OUTCOME_SALES") return ["WEBSITE", "WHATSAPP"];
+  if (objective === "OUTCOME_ENGAGEMENT") return ["WEBSITE", "WHATSAPP", "MESSENGER", "INSTAGRAM_DIRECT", "CALL", "PAGE_LIKES", "ON_POST"];
+  if (objective === "OUTCOME_SALES") return ["WEBSITE", "WHATSAPP", "MESSENGER", "INSTAGRAM_DIRECT"];
+  if (objective === "OUTCOME_TRAFFIC") return ["WEBSITE", "MESSENGER", "CALL", "INSTAGRAM_PROFILE"];
+  if (objective === "OUTCOME_LEADS") return ["WEBSITE", "CALL"];
   return ["WEBSITE"];
+}
+
+/** Destinations whose ads run from the Page's Instagram account. */
+export const needsInstagram = (d: MetaDestination) => d === "INSTAGRAM_DIRECT" || d === "INSTAGRAM_PROFILE";
+
+/**
+ * A phone number for a Call now button: "+" then the country code and number,
+ * 8 to 15 digits (spaces, dashes, dots and brackets are dropped). Null when
+ * it isn't one.
+ */
+export function normalizePhone(raw: string | null | undefined): string | null {
+  const s = String(raw ?? "").replace(/[\s\-().]/g, "");
+  const intl = s.startsWith("00") ? `+${s.slice(2)}` : s;
+  return /^\+[1-9]\d{7,14}$/.test(intl) ? intl : null;
 }
 
 /** Meta's click-to-WhatsApp link: the number comes from the Page, not from here. */
 export const WHATSAPP_SEND_LINK = "https://api.whatsapp.com/send";
+/** Meta's link for click-to-Messenger ads (the chat is with the Page). */
+export const MESSENGER_LINK = "https://fb.com/messenger_doc/";
+
+/**
+ * Placements a destination can run on: a call ad only on Facebook on phones,
+ * an Instagram profile ad only on Instagram. Others keep the wizard's choice.
+ */
+export function placementsFor(destination: MetaDestination, t: MetaTargeting): MetaTargeting {
+  if (destination === "CALL") {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { instagram_positions, facebook_positions, ...rest } = t;
+    // Meta only runs call ads to people 18 and over.
+    return { ...rest, publisher_platforms: ["facebook"], device_platforms: ["mobile"], age_min: Math.max(rest.age_min ?? 18, 18) };
+  }
+  if (destination === "INSTAGRAM_PROFILE") {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { facebook_positions, ...rest } = t;
+    return { ...rest, publisher_platforms: ["instagram"] };
+  }
+  return t;
+}
 
 export interface MetaOptimizationSpec {
   optimizationGoal: string;
@@ -511,6 +555,8 @@ export interface MetaTargeting {
   /** Placement controls; omit for automatic placements (Meta's default
    *  recommendation). Set to e.g. `["facebook"]` for FB only. */
   publisher_platforms?: Array<"facebook" | "instagram" | "messenger" | "audience_network">;
+  /** Devices to deliver on; omit for all (call ads pin "mobile"). */
+  device_platforms?: Array<"mobile" | "desktop">;
   /** Per-platform position picks. Meta requires that every entry in
    *  `publisher_platforms` has a corresponding *_positions array. */
   facebook_positions?: Array<
@@ -1858,7 +1904,7 @@ class MetaAdsService {
     // audience the user assembled in the wizard is honoured exactly; letting
     // Meta expand past it would quietly make the targeting step decorative.
     const targeting: MetaTargeting = {
-      ...withoutRetiredPlacements(params.targeting),
+      ...placementsFor(params.destination ?? "WEBSITE", withoutRetiredPlacements(params.targeting)),
       targeting_automation: {
         advantage_audience:
           params.targeting.targeting_automation?.advantage_audience ?? 0,
@@ -1964,6 +2010,11 @@ class MetaAdsService {
       /** Page likes only: build it as a plain photo / video post with no button
        *  (the fallback when Meta refuses the Like Page button). */
       plain?: boolean;
+      /** Call ads: the number the Call now button dials, "+" and country code. */
+      phone?: string;
+      /** Instagram DM / profile ads: the Page's Instagram account (see getInstagramAccount). */
+      instagramUserId?: string;
+      instagramUsername?: string | null;
     }
   ): Promise<{ id: string }> {
     const hasCarousel = (params.cards?.length ?? 0) >= 2;
@@ -2062,38 +2113,114 @@ class MetaAdsService {
    *  - PAGE_LIKES: a "Like Page" button on the ad (link = the Page), or with
    *    `plain`, a photo / video post with no button.
    *  - ON_POST: a photo / video post (photo_data / video_data), no link.
+   *  - MESSENGER: a Send message button that opens a Messenger chat with the Page.
+   *  - INSTAGRAM_DIRECT: a Send Instagram message button (instagram_user_id set).
+   *  - CALL: a Call now button with the business's number (tel: link).
+   *  - INSTAGRAM_PROFILE: a View Instagram profile button to the account's profile.
    */
   private noLinkStorySpec(
-    params: { pageId: string; message: string; headline?: string; description?: string; imageHash?: string; videoId?: string; thumbnailUrl?: string; plain?: boolean },
+    params: {
+      pageId: string;
+      message: string;
+      headline?: string;
+      description?: string;
+      imageHash?: string;
+      videoId?: string;
+      thumbnailUrl?: string;
+      plain?: boolean;
+      phone?: string;
+      instagramUserId?: string;
+      instagramUsername?: string | null;
+    },
     destination: Exclude<MetaDestination, "WEBSITE">
   ): Record<string, unknown> {
-    const button =
-      destination === "WHATSAPP"
-        ? { type: "WHATSAPP_MESSAGE", value: { app_destination: "WHATSAPP" } }
-        : destination === "PAGE_LIKES" && !params.plain
-          ? { type: "LIKE_PAGE", value: { page: params.pageId } }
-          : null;
+    const profile = params.instagramUsername ? `https://www.instagram.com/${params.instagramUsername}` : null;
+    let button: Record<string, unknown> | null = null;
+    // The link_data link (the ad's tap target besides the button); none for Instagram Direct.
+    let link: string | null = `https://www.facebook.com/${params.pageId}`;
+    switch (destination) {
+      case "WHATSAPP":
+        button = { type: "WHATSAPP_MESSAGE", value: { app_destination: "WHATSAPP" } };
+        link = WHATSAPP_SEND_LINK;
+        break;
+      case "MESSENGER":
+        button = { type: "MESSAGE_PAGE", value: { app_destination: "MESSENGER" } };
+        link = MESSENGER_LINK;
+        break;
+      case "INSTAGRAM_DIRECT":
+        button = { type: "INSTAGRAM_MESSAGE", value: { app_destination: "INSTAGRAM_DIRECT" } };
+        link = null;
+        break;
+      case "CALL":
+        if (!params.phone) throw new Error("createAdCreative: a call ad needs a phone number");
+        button = { type: "CALL_NOW", value: { link: `tel:${params.phone}` } };
+        break;
+      case "INSTAGRAM_PROFILE":
+        if (!profile) throw new Error("createAdCreative: an Instagram profile ad needs the account's username");
+        button = { type: "VIEW_INSTAGRAM_PROFILE", value: { link: profile } };
+        link = profile;
+        break;
+      case "PAGE_LIKES":
+        if (!params.plain) button = { type: "LIKE_PAGE", value: { page: params.pageId } };
+        break;
+      case "ON_POST":
+        break;
+    }
+    if (needsInstagram(destination) && !params.instagramUserId) {
+      throw new Error("createAdCreative: this ad runs from an Instagram account; pass instagramUserId");
+    }
+    const owner: Record<string, unknown> = { page_id: params.pageId };
+    if (needsInstagram(destination)) owner.instagram_user_id = params.instagramUserId;
+
     if (params.videoId) {
       const videoData: Record<string, unknown> = { video_id: params.videoId, message: params.message };
       if (params.headline) videoData.title = params.headline;
       if (params.description && button) videoData.link_description = params.description;
       if (params.thumbnailUrl) videoData.image_url = params.thumbnailUrl;
       if (button) videoData.call_to_action = button;
-      return { page_id: params.pageId, video_data: videoData };
+      return { ...owner, video_data: videoData };
     }
     if (!button) {
       // A photo post: Meta shows it like any Page post, with likes, comments and shares.
-      return { page_id: params.pageId, photo_data: { image_hash: params.imageHash, caption: params.message } };
+      return { ...owner, photo_data: { image_hash: params.imageHash, caption: params.message } };
     }
     const linkData: Record<string, unknown> = {
       message: params.message,
       image_hash: params.imageHash,
-      link: destination === "WHATSAPP" ? WHATSAPP_SEND_LINK : `https://www.facebook.com/${params.pageId}`,
       call_to_action: button,
     };
+    if (link) linkData.link = link;
     if (params.headline) linkData.name = params.headline;
     if (params.description) linkData.description = params.description;
-    return { page_id: params.pageId, link_data: linkData };
+    return { ...owner, link_data: linkData };
+  }
+
+  /**
+   * The Instagram account ads from this Page run as (Instagram DM and profile
+   * ads need one): the Page's linked business account, else one the ad
+   * account can use. Null when there's none (or Meta won't say). Each lookup
+   * is tried on its own, so a field this token can't read doesn't hide the rest.
+   */
+  async getInstagramAccount(accessToken: string, adAccountId: string, pageId: string): Promise<{ id: string; username: string | null } | null> {
+    type Ig = { id?: string; username?: string };
+    const q = (o: Record<string, string>) => new URLSearchParams({ ...o, access_token: accessToken }).toString();
+    for (const field of ["instagram_business_account", "connected_instagram_account"]) {
+      try {
+        const page = await this.graphFetch<Record<string, Ig | undefined>>(`${GRAPH_BASE}/${encodeURIComponent(pageId)}?${q({ fields: `${field}{id,username}` })}`);
+        const ig = page[field];
+        if (ig?.id) return { id: ig.id, username: ig.username ?? null };
+      } catch {
+        /* not readable with this token: try the next */
+      }
+    }
+    try {
+      const list = await this.graphFetch<{ data?: Ig[] }>(`${GRAPH_BASE}/${this.accountPath(adAccountId)}/instagram_accounts?${q({ fields: "id,username" })}`);
+      const ig = list.data?.find((a) => a.id);
+      if (ig?.id) return { id: ig.id, username: ig.username ?? null };
+    } catch {
+      /* none */
+    }
+    return null;
   }
 
   /**
@@ -2205,6 +2332,23 @@ class MetaAdsService {
     }
     if (destination === "ON_POST") {
       return { optimizationGoal: "POST_ENGAGEMENT", billingEvent: "IMPRESSIONS", promotedObject: "page", destinationType: "ON_POST" };
+    }
+    if (destination === "MESSENGER") {
+      return { optimizationGoal: "CONVERSATIONS", billingEvent: "IMPRESSIONS", promotedObject: "page", destinationType: "MESSENGER" };
+    }
+    if (destination === "INSTAGRAM_DIRECT") {
+      return { optimizationGoal: "CONVERSATIONS", billingEvent: "IMPRESSIONS", promotedObject: "page", destinationType: "INSTAGRAM_DIRECT" };
+    }
+    if (destination === "CALL") {
+      return { optimizationGoal: "QUALITY_CALL", billingEvent: "IMPRESSIONS", promotedObject: "page", destinationType: "PHONE_CALL" };
+    }
+    if (destination === "INSTAGRAM_PROFILE") {
+      return {
+        optimizationGoal: objective === "OUTCOME_ENGAGEMENT" ? "PROFILE_AND_PAGE_ENGAGEMENT" : "PROFILE_VISIT",
+        billingEvent: "IMPRESSIONS",
+        promotedObject: "page",
+        destinationType: "INSTAGRAM_PROFILE",
+      };
     }
     switch (objective) {
       case "OUTCOME_SALES":

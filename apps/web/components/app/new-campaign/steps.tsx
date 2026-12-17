@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import toast from "react-hot-toast";
-import { AlertTriangle, CalendarRange, Check, ExternalLink, Globe, MessageCircle, ThumbsUp, Heart } from "lucide-react";
+import { AlertTriangle, AtSign, CalendarRange, Check, ExternalLink, Globe, Heart, MessageCircle, MessagesSquare, Phone, Send, ThumbsUp } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import type { AdAccount, Platform } from "@/lib/api";
@@ -13,7 +13,16 @@ import { currencySymbol } from "@/lib/money";
 import { Button, ButtonLink, Card, PlatformBadge, Segmented, Toggle, type PlatformKey } from "@/components/app/ui";
 import { DESTINATIONS, Step1Page, Step3Audience, Step5Creative, destinationsForGoal, type MetaDestination } from "@/components/app/new-campaign/metaSteps";
 
-const DESTINATION_ICON: Record<MetaDestination, LucideIcon> = { WEBSITE: Globe, WHATSAPP: MessageCircle, PAGE_LIKES: ThumbsUp, ON_POST: Heart };
+const DESTINATION_ICON: Record<MetaDestination, LucideIcon> = {
+  WEBSITE: Globe,
+  WHATSAPP: MessageCircle,
+  MESSENGER: MessagesSquare,
+  INSTAGRAM_DIRECT: Send,
+  CALL: Phone,
+  INSTAGRAM_PROFILE: AtSign,
+  PAGE_LIKES: ThumbsUp,
+  ON_POST: Heart,
+};
 import { GOALS, WIZARD_PLATFORMS, hasMeta, scheduleCheck, todayStr, type Draft } from "./model";
 
 export const fieldInput =
@@ -134,6 +143,20 @@ export function GoalStep({ draft, patch, metaConnected }: { draft: Draft; patch:
           {destination === "WHATSAPP" && (
             <p className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">
               The Facebook Page you pick needs a WhatsApp Business number linked to it (Meta Business Suite → Settings → WhatsApp accounts). Results count as conversations started.
+            </p>
+          )}
+          {destination === "MESSENGER" && (
+            <p className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">Chats go to your Facebook Page&apos;s inbox in Meta Business Suite. Results count as conversations started.</p>
+          )}
+          {(destination === "INSTAGRAM_DIRECT" || destination === "INSTAGRAM_PROFILE") && (
+            <p className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">
+              The Facebook Page you pick needs an Instagram account linked to it (Meta Business Suite → Settings → Instagram accounts). The Ads step shows which account the ad runs as.
+              {destination === "INSTAGRAM_DIRECT" ? " Results count as conversations started." : ""}
+            </p>
+          )}
+          {destination === "CALL" && (
+            <p className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">
+              You add the phone number in the Ads step; Meta needs it to be in the country you target. Call ads run on Facebook on phones, to people 18 and over. Results count as calls.
             </p>
           )}
         </div>

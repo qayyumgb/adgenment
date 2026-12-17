@@ -217,7 +217,7 @@ export function ReviewStep({
                     </span>
                     {m.headline && m.destination !== "ON_POST" && <span className="font-semibold">{m.headline}</span>}
                     <span className="line-clamp-2 text-ink-2">{m.message}</span>
-                    <span className="truncate text-xs text-ink-3">{(m.destination ?? "WEBSITE") === "WEBSITE" ? m.linkUrl : `Sends people to: ${DESTINATIONS[m.destination!].label}`}</span>
+                    <span className="truncate text-xs text-ink-3">{(m.destination ?? "WEBSITE") === "WEBSITE" ? m.linkUrl : m.destination === "CALL" && m.phone ? `Calls ${m.phone}` : `Sends people to: ${DESTINATIONS[m.destination!].label}`}</span>
                   </span>
                 }
               />

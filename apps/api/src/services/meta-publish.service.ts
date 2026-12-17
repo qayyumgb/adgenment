@@ -14,7 +14,7 @@
  */
 
 import { prisma } from "../lib/prisma";
-import { META_DESTINATIONS, destinationsFor, metaService, type MetaDestination, type MetaTargeting } from "./meta.service";
+import { META_DESTINATIONS, destinationsFor, metaService, needsInstagram, normalizePhone, type MetaDestination, type MetaTargeting } from "./meta.service";
 
 /** A destination from a request body (WEBSITE when missing or unknown). */
 export const parseDestination = (v: unknown): MetaDestination => (META_DESTINATIONS.includes(v as MetaDestination) ? (v as MetaDestination) : "WEBSITE");
@@ -151,6 +151,7 @@ type CreativeInput = {
   videoUrl?: string;
   cards?: Array<{ imageHash?: string; imageUrl?: string }>;
   libraryCreativeId?: string;
+  phone?: string;
 };
 
 /**
@@ -188,6 +189,8 @@ export async function metaPublishPreflight(opts: {
     issues.push({ step: "goal", message: "This goal can't send people there. Pick another goal, or send people to a website." });
   if (destination !== "WEBSITE" && (creative.cards?.length ?? 0) >= 2)
     issues.push({ step: "ads", message: "A carousel needs a website link for its cards. Pick an image or video for this ad." });
+  if (destination === "CALL" && !normalizePhone(creative.phone))
+    issues.push({ step: "ads", message: "Add the phone number people should call, starting with + and the country code." });
 
   const [geoResult, pages, customs, saved, pixels] = await Promise.all([
     resolveGeoOverlaps(token, targeting),
@@ -196,6 +199,11 @@ export async function metaPublishPreflight(opts: {
     savedIds.length ? metaService.getSavedAudiences(token, adAccountId).catch(() => null) : Promise.resolve(null),
     needsPixel ? metaService.getPixels(token, adAccountId).catch(() => null) : Promise.resolve(null),
   ]);
+  if (needsInstagram(destination) && opts.pageId) {
+    const ig = await metaService.getInstagramAccount(token, adAccountId, opts.pageId).catch(() => null);
+    if (!ig || (destination === "INSTAGRAM_PROFILE" && !ig.username))
+      issues.push({ step: "goal", message: "Meta didn't return an Instagram account linked to this Facebook Page. Link one in Business Suite (Settings → Instagram accounts), or pick another destination." });
+  }
 
   if (!opts.pageId) issues.push({ step: "ads", message: "Pick the Facebook Page the ad runs from." });
   else if (pages && !pages.some((p) => p.id === opts.pageId))

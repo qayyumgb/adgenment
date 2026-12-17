@@ -22,6 +22,7 @@ import {
   Link as LinkIcon,
   Sparkles,
   AlertCircle,
+  ExternalLink,
 } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import { useApiClient } from "@/lib/api";
@@ -74,6 +75,8 @@ export interface WizardState {
   // Step 5
   /** Where the ad sends people (set on the Goal step). Missing = WEBSITE (older drafts). */
   destination?: MetaDestination;
+  /** Call ads: the number the Call now button dials. */
+  phone?: string;
   creativeSource: "upload" | "library" | "url";
   /** Type of the chosen asset. Drives which fields downstream we use. */
   creativeType: "IMAGE" | "VIDEO" | "CAROUSEL";
@@ -284,17 +287,31 @@ export function countryName(code: string): string {
  * has a link; the others are built from the Page (mirrors the API's
  * destinationsFor / MetaDestination).
  */
-export type MetaDestination = "WEBSITE" | "WHATSAPP" | "PAGE_LIKES" | "ON_POST";
+export type MetaDestination = "WEBSITE" | "WHATSAPP" | "PAGE_LIKES" | "ON_POST" | "MESSENGER" | "INSTAGRAM_DIRECT" | "CALL" | "INSTAGRAM_PROFILE";
 export const DESTINATIONS: Record<MetaDestination, { label: string; desc: string; button: string | null }> = {
   WEBSITE: { label: "Website", desc: "A link to your site, shop or landing page.", button: null },
   WHATSAPP: { label: "WhatsApp", desc: "People tap the ad to chat with you on WhatsApp. No website needed.", button: "Send WhatsApp message" },
   PAGE_LIKES: { label: "Page likes and follows", desc: "People like or follow your Facebook Page right from the ad.", button: "Like Page" },
   ON_POST: { label: "Likes and comments", desc: "Runs as a Page post for people likely to react, comment and share. No link.", button: null },
+  MESSENGER: { label: "Messenger", desc: "People tap the ad to message your Facebook Page. No website needed.", button: "Send message" },
+  INSTAGRAM_DIRECT: { label: "Instagram messages", desc: "People tap the ad to send your Instagram account a message.", button: "Send Instagram message" },
+  CALL: { label: "Phone calls", desc: "A Call now button that rings your business. Runs on Facebook, on phones.", button: "Call now" },
+  INSTAGRAM_PROFILE: { label: "Instagram profile", desc: "Sends people to your Instagram profile to browse and follow. Runs on Instagram.", button: "View Instagram profile" },
 };
+/** Destinations whose ads run from the Page's Instagram account (mirrors the API). */
+export const needsInstagram = (d: MetaDestination) => d === "INSTAGRAM_DIRECT" || d === "INSTAGRAM_PROFILE";
+/** "+", country code and number, 8-15 digits (mirrors the API's normalizePhone); null if it isn't one. */
+export function normalizePhone(raw: string | null | undefined): string | null {
+  const s = String(raw ?? "").replace(/[\s\-().]/g, "");
+  const intl = s.startsWith("00") ? `+${s.slice(2)}` : s;
+  return /^\+[1-9]\d{7,14}$/.test(intl) ? intl : null;
+}
 /** The destinations each goal can use (wizard goal ids). */
 export function destinationsForGoal(goal: string | null | undefined): MetaDestination[] {
-  if (goal === "video") return ["WEBSITE", "WHATSAPP", "PAGE_LIKES", "ON_POST"];
-  if (goal === "conversions") return ["WEBSITE", "WHATSAPP"];
+  if (goal === "video") return ["WEBSITE", "WHATSAPP", "MESSENGER", "INSTAGRAM_DIRECT", "CALL", "PAGE_LIKES", "ON_POST"];
+  if (goal === "conversions") return ["WEBSITE", "WHATSAPP", "MESSENGER", "INSTAGRAM_DIRECT"];
+  if (goal === "traffic") return ["WEBSITE", "MESSENGER", "CALL", "INSTAGRAM_PROFILE"];
+  if (goal === "leads") return ["WEBSITE", "CALL"];
   return ["WEBSITE"];
 }
 
@@ -532,6 +549,42 @@ export function Step1Page({
           })}
         </div>
       )}
+      {state.pageId && needsInstagram(state.destination ?? "WEBSITE") && (
+        <InstagramAccountNote pageId={state.pageId} adAccountId={adAccountId} profile={state.destination === "INSTAGRAM_PROFILE"} />
+      )}
+    </div>
+  );
+}
+
+/** Which Instagram account Instagram DM / profile ads from this Page run as, or how to link one. */
+function InstagramAccountNote({ pageId, adAccountId, profile }: { pageId: string; adAccountId?: string | null; profile: boolean }) {
+  const q = useApi((c) => c.getMetaInstagramAccount(pageId, adAccountId), [pageId, adAccountId ?? ""], { key: "meta-instagram" });
+  if (q.loading) {
+    return (
+      <p className="mt-3 flex items-center gap-2 text-xs text-ink-2">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking this Page&apos;s Instagram account…
+      </p>
+    );
+  }
+  // Publishing checks again, so a failed lookup here only hides the note.
+  if (q.error) return null;
+  const ig = q.data;
+  if (ig && (ig.username || !profile)) {
+    return (
+      <p className="mt-3 flex items-center gap-2 text-xs text-ink-2">
+        <Check className="h-3.5 w-3.5 text-pos" strokeWidth={3} /> The ad runs as {ig.username ? <strong className="text-ink">@{ig.username}</strong> : "the Instagram account linked to this Page"} on Instagram.
+      </p>
+    );
+  }
+  return (
+    <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-warn/30 bg-warn-soft p-3 text-xs leading-relaxed text-warn">
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+      <div>
+        <strong>No Instagram account linked to this Page.</strong> Instagram message and profile ads run from your Instagram account. Link it in Meta Business Suite (Settings → Instagram accounts), or pick another destination on the Goal step.
+        <a href="https://business.facebook.com/latest/settings" target="_blank" rel="noopener noreferrer" className="mt-1.5 flex items-center gap-1 font-semibold underline underline-offset-2">
+          Open Business Suite settings <ExternalLink className="h-3 w-3" />
+        </a>
+      </div>
     </div>
   );
 }
@@ -898,6 +951,8 @@ export function Step5Creative({
   const toSite = destination === "WEBSITE";
   const urlValid = isValidDestinationUrl(state.linkUrl);
   const urlTouched = state.linkUrl.trim() !== "" && state.linkUrl.trim() !== "https://";
+  const phoneValid = normalizePhone(state.phone) !== null;
+  const phoneTouched = (state.phone ?? "").trim() !== "";
 
   const hasAsset = Boolean(
     state.imageHash ||
@@ -1376,7 +1431,15 @@ export function Step5Creative({
 
       {/* Placement picker — controls where the ad runs. Maps to Meta's
           publisher_platforms + positions arrays at submit time. */}
-      <PlacementPicker state={state} patch={patch} />
+      {destination === "CALL" || destination === "INSTAGRAM_PROFILE" ? (
+        <p className="rounded-xl border border-line-2 bg-surface-2 p-3 text-xs leading-relaxed text-ink-2">
+          {destination === "CALL"
+            ? "Call ads run on Facebook, on phones only, so people can tap to call. Meta shows them to people 18 and over."
+            : "Instagram profile ads run on Instagram only."}
+        </p>
+      ) : (
+        <PlacementPicker state={state} patch={patch} />
+      )}
 
       {/* Copy fields */}
       <div className="space-y-3 border-t border-line pt-4">
@@ -1510,6 +1573,22 @@ export function Step5Creative({
                   <strong className="text-ink">No link needed.</strong> The ad&apos;s button is{" "}
                   <strong>Send WhatsApp message</strong> and opens a chat with the WhatsApp Business number linked to your Facebook Page.
                 </>
+              ) : destination === "MESSENGER" ? (
+                <>
+                  <strong className="text-ink">No link needed.</strong> The ad&apos;s button is <strong>Send message</strong> and opens a Messenger chat with your Facebook Page.
+                </>
+              ) : destination === "INSTAGRAM_DIRECT" ? (
+                <>
+                  <strong className="text-ink">No link needed.</strong> The ad&apos;s button is <strong>Send Instagram message</strong> and opens a chat with your Instagram account.
+                </>
+              ) : destination === "CALL" ? (
+                <>
+                  <strong className="text-ink">No link needed.</strong> The ad&apos;s button is <strong>Call now</strong> and dials the number below.
+                </>
+              ) : destination === "INSTAGRAM_PROFILE" ? (
+                <>
+                  <strong className="text-ink">No link needed.</strong> The ad&apos;s button is <strong>View Instagram profile</strong> and opens your profile.
+                </>
               ) : destination === "PAGE_LIKES" ? (
                 <>
                   <strong className="text-ink">No link needed.</strong> The ad&apos;s button is <strong>Like Page</strong>, so people like or follow your Page without leaving the feed.
@@ -1521,6 +1600,34 @@ export function Step5Creative({
               )}{" "}
               To send people to a website instead, change it on the Goal step.
             </div>
+          </div>
+        )}
+        {destination === "CALL" && (
+          <div>
+            <label htmlFor="ad-phone" className="mb-1 block text-xs font-bold uppercase tracking-wider text-ink-2">
+              Phone number (required)
+            </label>
+            <input
+              id="ad-phone"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={state.phone ?? ""}
+              onChange={(e) => patch({ phone: e.target.value })}
+              aria-invalid={!phoneValid}
+              placeholder="+92 300 1234567"
+              className={clsx(
+                "h-11 w-full rounded-xl border px-3 text-sm transition focus:outline-none",
+                phoneTouched && !phoneValid ? "border-neg/30 focus:border-neg/30" : "border-line-2 focus:border-brand"
+              )}
+            />
+            {phoneTouched && !phoneValid ? (
+              <p className="mt-1 text-[11px] font-semibold text-neg">Start with + and the country code, for example +92 300 1234567.</p>
+            ) : (
+              <p className="mt-1 text-[11px] text-ink-2">
+                Meta needs a number in the country you&apos;re targeting. Set your Page&apos;s opening hours so calls come when someone can answer.
+              </p>
+            )}
           </div>
         )}
         {!toSite && state.creativeType === "CAROUSEL" && (
@@ -1627,7 +1734,17 @@ export function Step5Creative({
             message={state.message}
             headline={state.headline}
             description={state.description}
-            linkUrl={toSite ? state.linkUrl : destination === "WHATSAPP" ? "https://wa.me" : "https://facebook.com"}
+            linkUrl={
+              toSite
+                ? state.linkUrl
+                : destination === "WHATSAPP"
+                  ? "https://wa.me"
+                  : destination === "MESSENGER"
+                    ? "https://m.me"
+                    : needsInstagram(destination)
+                      ? "https://instagram.com"
+                      : "https://facebook.com"
+            }
             callToAction={
               toSite
                 ? CTA_OPTIONS.find((c) => c.value === state.callToAction)?.label ?? state.callToAction
@@ -2231,6 +2348,7 @@ export function isCreativeReady(s: WizardState): boolean {
   // Only a website ad has a link, and only it can be a carousel (each card links somewhere).
   if (destination === "WEBSITE" && !isValidDestinationUrl(s.linkUrl)) return false;
   if (destination !== "WEBSITE" && s.creativeType === "CAROUSEL") return false;
+  if (destination === "CALL" && !normalizePhone(s.phone)) return false;
   return Boolean(s.imageHash || s.imageUrl || s.videoId || s.videoUrl || s.carouselCards.length >= 2);
 }
 
@@ -2295,6 +2413,7 @@ export function buildPublishPayload(state: WizardState): PublishCampaignPayload 
       description: destination === "ON_POST" ? undefined : state.description || undefined,
       linkUrl: destination === "WEBSITE" ? state.linkUrl : "",
       callToAction: state.callToAction,
+      ...(destination === "CALL" ? { phone: normalizePhone(state.phone) ?? (state.phone ?? "").trim() } : {}),
       ...assetFields,
     },
   };

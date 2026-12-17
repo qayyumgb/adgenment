@@ -109,10 +109,12 @@ const OUTCOMES = {
   conversation: ["onsite_conversion.messaging_conversation_started_7d"],
   registration: ["complete_registration", "offsite_conversion.fb_pixel_complete_registration"],
   install: ["mobile_app_install", "omni_app_install", "app_install"],
+  // Call ads (QUALITY_CALL): 20-second calls first, the goal Meta optimizes for.
+  call: ["click_to_call_native_20s_call_connect", "click_to_call_native_call_placed", "click_to_call_call_confirm"],
 } as const;
 export type Outcome = keyof typeof OUTCOMES;
 
-const DEFAULT_ORDER: Outcome[] = ["purchase", "lead", "conversation", "registration", "install"];
+const DEFAULT_ORDER: Outcome[] = ["purchase", "lead", "conversation", "registration", "install", "call"];
 
 /**
  * Engagement results, for ad sets that optimize for them. Stored in their own
@@ -143,8 +145,9 @@ export function outcomeFor(goal: string | null | undefined, objective?: string |
   switch ((goal ?? "").toUpperCase()) {
     case "LEAD_GENERATION":
     case "QUALITY_LEAD":
-    case "QUALITY_CALL":
       return "lead";
+    case "QUALITY_CALL":
+      return "call";
     case "CONVERSATIONS":
     case "REPLIES":
     case "MESSAGING_APPOINTMENT_CONVERSION":

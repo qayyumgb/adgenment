@@ -421,6 +421,27 @@ router.get(
 );
 
 /**
+ * GET /meta/instagram-account?pageId=…&adAccountId=… — the Instagram account
+ * Instagram DM / profile ads from this Page would run as, or null. The wizard
+ * shows it (or how to link one) when one of those destinations is picked.
+ */
+router.get(
+  "/instagram-account",
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const pageId = typeof req.query.pageId === "string" ? req.query.pageId.trim() : "";
+      if (!/^\d+$/.test(pageId)) return res.status(400).json({ error: "pageId is required" });
+      const ctx = await resolveMetaContext(req);
+      if ("error" in ctx) return res.status(ctx.status).json({ error: ctx.error });
+      res.json(await metaService.getInstagramAccount(ctx.token, ctx.accountId, pageId));
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
  * GET /meta/pixels — Meta Pixels on the connected ad account.
  *
  * The publish wizard calls this on the objective step so a user picking Sales
