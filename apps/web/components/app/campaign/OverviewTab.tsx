@@ -12,7 +12,7 @@ import { useAccess } from "@/components/app/team/access";
 import type { CampaignStructureState } from "./structure";
 import { OverviewStructure } from "./StructureViews";
 import { DailyMetricChart, type ChartMarker } from "./DailyMetricChart";
-import { campaignOutcome, cpa, ctr, dayLabel, outcomeLabels, pct, roas, sum, type Day, type Outcome, type Totals } from "./metrics";
+import { campaignOutcome, costPerResult, ctr, dayLabel, isEngagement, outcomeLabels, pct, results, roas, sum, type Day, type Outcome, type Totals } from "./metrics";
 
 /**
  * Plain observations from the campaign's own numbers (carried over from the
@@ -23,8 +23,14 @@ function observations(c: Campaign, t: Totals, days: Day[], currency: string | nu
   const money = (n: number) => fmtMoney(n, currency);
   const withData = days.filter((d) => d.spend > 0).length;
   const over = `over ${withData} day${withData === 1 ? "" : "s"}`;
-  if (t.spend > 0 && t.conversions === 0) {
-    if (outcome === "conversation") {
+  if (t.spend > 0 && results(t, outcome) === 0) {
+    if (isEngagement(outcome)) {
+      out.push(
+        outcome === "page_like"
+          ? `${money(t.spend)} spent ${over} and no new Page likes yet. Make sure the ad shows the Page name and gives people a reason to follow.`
+          : `${money(t.spend)} spent ${over} with no post engagement recorded. Try a stronger first line or image that invites a reaction or comment.`
+      );
+    } else if (outcome === "conversation") {
       out.push(`${money(t.spend)} spent ${over} and no one started a conversation. Check the WhatsApp / Messenger button works and the ad says why to message.`);
     } else if (outcome === "purchase" || outcome === "lead") {
       out.push(
@@ -130,6 +136,7 @@ export function OverviewTab({
   // What this campaign counts as a result (conversations for WhatsApp ads, …).
   const outcome = campaignOutcome(c.objective, (structure.data?.adSets ?? []).map((s) => s.optimizationGoal));
   const lbl = outcomeLabels(outcome);
+  const cpr = (x: Totals) => costPerResult(x, outcome);
   const notes = hasData ? observations(c, t, current, currency, outcome) : [];
   // Budget / status / publish events from the change log, as chart markers.
   const log = useApi((a) => a.getChangeLog({ campaignId: c.id, limit: 30 }), [c.id], { key: "change-log" });
@@ -154,8 +161,8 @@ export function OverviewTab({
     { id: "spend", label: "Spend", width: 100, align: "right", sortValue: (x) => x.spend, render: (x) => fmtMoney(x.spend, currency), footer: fmtMoney(t.spend, currency) },
     { id: "revenue", label: "Revenue", width: 100, align: "right", sortValue: (x) => x.revenue, render: (x) => (x.revenue ? fmtMoney(x.revenue, currency) : "—"), footer: t.revenue ? fmtMoney(t.revenue, currency) : "—" },
     { id: "roas", label: "ROAS", width: 76, align: "right", sortValue: (x) => roas(x), render: (x) => (roas(x) === null ? "—" : `${roas(x)!.toFixed(2)}x`), footer: roas(t) === null ? "—" : `${roas(t)!.toFixed(2)}x` },
-    { id: "conv", label: lbl.label, width: 96, align: "right", sortValue: (x) => x.conversions, render: (x) => x.conversions.toLocaleString("en-US"), footer: t.conversions.toLocaleString("en-US") },
-    { id: "cpa", label: lbl.costShort, width: 100, align: "right", sortValue: (x) => cpa(x), render: (x) => (cpa(x) === null ? "—" : fmtMoney(cpa(x)!, currency)), footer: cpa(t) === null ? "—" : fmtMoney(cpa(t)!, currency) },
+    { id: "conv", label: lbl.label, width: 96, align: "right", sortValue: (x) => results(x, outcome), render: (x) => results(x, outcome).toLocaleString("en-US"), footer: results(t, outcome).toLocaleString("en-US") },
+    { id: "cpa", label: lbl.costShort, width: 100, align: "right", sortValue: (x) => cpr(x), render: (x) => (cpr(x) === null ? "—" : fmtMoney(cpr(x)!, currency)), footer: cpr(t) === null ? "—" : fmtMoney(cpr(t)!, currency) },
     { id: "ctr", label: "CTR", width: 72, align: "right", sortValue: (x) => ctr(x), render: (x) => (ctr(x) === null ? "—" : `${ctr(x)!.toFixed(2)}%`), footer: ctr(t) === null ? "—" : `${ctr(t)!.toFixed(2)}%` },
     { id: "clicks", label: "Clicks", width: 80, align: "right", defaultHidden: true, sortValue: (x) => x.clicks, render: (x) => x.clicks.toLocaleString("en-US"), footer: t.clicks.toLocaleString("en-US") },
     { id: "impr", label: "Impressions", width: 104, align: "right", defaultHidden: true, sortValue: (x) => x.impressions, render: (x) => x.impressions.toLocaleString("en-US"), footer: t.impressions.toLocaleString("en-US") },
@@ -173,8 +180,8 @@ export function OverviewTab({
           delta={!hadData ? undefined : roas(t) !== null && roas(p) !== null ? roas(t)! - roas(p)! : null}
           deltaFormat={(v) => Math.abs(v).toFixed(2)}
         />
-        <KpiCard label={lbl.label} loading={loading} value={hasData ? t.conversions.toLocaleString("en-US") : "—"} delta={d(t.conversions, p.conversions)} />
-        <KpiCard label={lbl.cost} loading={loading} value={cpa(t) === null ? "—" : fmtMoney(cpa(t)!, currency)} delta={d(cpa(t), cpa(p))} higherIsBetter={false} />
+        <KpiCard label={lbl.label} loading={loading} value={hasData ? results(t, outcome).toLocaleString("en-US") : "—"} delta={d(results(t, outcome), results(p, outcome))} />
+        <KpiCard label={lbl.cost} loading={loading} value={cpr(t) === null ? "—" : fmtMoney(cpr(t)!, currency)} delta={d(cpr(t), cpr(p))} higherIsBetter={false} />
         <KpiCard
           label="CTR"
           loading={loading}

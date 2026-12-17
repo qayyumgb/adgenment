@@ -1,10 +1,10 @@
 import type { CampaignMetric } from "@/lib/api";
 
 /** One day of campaign numbers (zeros on days without a metric row). */
-export type Day = { date: string; spend: number; revenue: number; impressions: number; clicks: number; conversions: number };
+export type Day = { date: string; spend: number; revenue: number; impressions: number; clicks: number; conversions: number; engagements: number };
 export type Totals = Omit<Day, "date">;
 
-export const ZERO: Totals = { spend: 0, revenue: 0, impressions: 0, clicks: 0, conversions: 0 };
+export const ZERO: Totals = { spend: 0, revenue: 0, impressions: 0, clicks: 0, conversions: 0, engagements: 0 };
 
 export function sum(days: Day[]): Totals {
   return days.reduce(
@@ -14,6 +14,7 @@ export function sum(days: Day[]): Totals {
       impressions: a.impressions + d.impressions,
       clicks: a.clicks + d.clicks,
       conversions: a.conversions + d.conversions,
+      engagements: a.engagements + d.engagements,
     }),
     ZERO
   );
@@ -38,6 +39,7 @@ export function dailySeries(rows: CampaignMetric[], n: number, endOffset = 0): D
       impressions: m?.impressions ?? 0,
       clicks: m?.clicks ?? 0,
       conversions: m?.conversions ?? 0,
+      engagements: m?.engagements ?? 0,
     });
   }
   return out;
@@ -53,13 +55,26 @@ export const dayLabel = (iso: string) => {
 /** % change, or null when there's no previous value to compare with. */
 export const pct = (c: number | null, p: number | null) => (c === null || p === null || p === 0 ? null : ((c - p) / p) * 100);
 
-export type Outcome = "purchase" | "lead" | "conversation" | "install";
+export type Outcome = "purchase" | "lead" | "conversation" | "install" | "page_like" | "post_engagement";
+
+/** Page likes and post engagements are counted in `engagements`, not `conversions`. */
+export const isEngagement = (o: Outcome | null): o is "page_like" | "post_engagement" => o === "page_like" || o === "post_engagement";
+
+/** The campaign's result count for an outcome: engagements for Page-likes / post ads, else conversions. */
+export const results = (t: Totals, o: Outcome | null) => (isEngagement(o) ? t.engagements : t.conversions);
+
+/** Spend per result (null with no results). */
+export const costPerResult = (t: Totals, o: Outcome | null) => {
+  const n = results(t, o);
+  return n > 0 ? t.spend / n : null;
+};
 
 /**
  * What a campaign counts as a conversion, like Meta's "Results" (mirrors the
  * API's `outcomeFor`): from its ad sets' optimization goal, else its
- * objective. Null: the campaign optimizes for reach, clicks or engagement,
- * not a conversion.
+ * objective. Page likes and post engagement come from the API's
+ * `engagementFor`. Null: the campaign optimizes for reach, clicks or other
+ * engagement, not a counted result.
  */
 export function campaignOutcome(objective: string | null | undefined, goals: (string | null | undefined)[]): Outcome | null {
   for (const g of goals) {
@@ -78,6 +93,10 @@ export function campaignOutcome(objective: string | null | undefined, goals: (st
       case "APP_INSTALLS":
       case "APP_INSTALLS_AND_OFFSITE_CONVERSIONS":
         return "install";
+      case "PAGE_LIKES":
+        return "page_like";
+      case "POST_ENGAGEMENT":
+        return "post_engagement";
     }
   }
   const o = (objective ?? "").toUpperCase();
@@ -97,6 +116,10 @@ export function outcomeLabels(o: Outcome | null): { label: string; cost: string;
       return { label: "Leads", cost: "Cost / lead", costShort: "Cost / lead" };
     case "install":
       return { label: "Installs", cost: "Cost / install", costShort: "Cost / install" };
+    case "page_like":
+      return { label: "Page likes", cost: "Cost / like", costShort: "Cost / like" };
+    case "post_engagement":
+      return { label: "Post engagements", cost: "Cost / engagement", costShort: "Cost / eng." };
     default:
       return { label: "Conversions", cost: "Cost / conversion", costShort: "Cost / conv." };
   }

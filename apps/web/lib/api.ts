@@ -1010,6 +1010,8 @@ export interface CampaignMetric {
   clicks: number;
   spend: string | number;
   conversions: number;
+  /** Page likes or post engagements, for engagement ad sets (0 otherwise). */
+  engagements?: number;
   revenue: string | number;
   ctr: number;
   cpc: number;

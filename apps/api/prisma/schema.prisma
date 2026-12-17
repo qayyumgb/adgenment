@@ -466,6 +466,10 @@ model CampaignMetrics {
   clicks      Int      @default(0)
   spend       Decimal  @default(0) @db.Decimal(12, 2)
   conversions Int      @default(0)
+  /// Engagement results (Page likes for a Page-likes ad set, post engagements
+  /// for a post-engagement one). Kept out of `conversions` so the allocator,
+  /// CPA alerts and reports never treat a like as a sale or lead.
+  engagements Int      @default(0)
   revenue     Decimal  @default(0) @db.Decimal(12, 2)
   ctr         Float    @default(0)
   cpc         Float    @default(0)
@@ -560,6 +564,8 @@ model AdMetrics {
   clicks           Int      @default(0)
   spend            Decimal  @default(0) @db.Decimal(12, 2)
   conversions      Int      @default(0)
+  /// Page likes / post engagements (see CampaignMetrics.engagements).
+  engagements      Int      @default(0)
   revenue          Decimal  @default(0) @db.Decimal(12, 2)
   landingPageViews Int      @default(0)
   addToCart        Int      @default(0)

@@ -114,6 +114,30 @@ export type Outcome = keyof typeof OUTCOMES;
 
 const DEFAULT_ORDER: Outcome[] = ["purchase", "lead", "conversation", "registration", "install"];
 
+/**
+ * Engagement results, for ad sets that optimize for them. Stored in their own
+ * `engagements` column, never as conversions: a campaign gets thousands of
+ * post engagements, and counting them as conversions would make it look like
+ * the cheapest result in the account to the allocator and the CPA alerts.
+ */
+const ENGAGEMENTS = {
+  page_like: ["like"],
+  post_engagement: ["post_engagement"],
+} as const;
+export type Engagement = keyof typeof ENGAGEMENTS;
+
+/** The engagement an ad set's optimization goal aims for, or null. */
+export function engagementFor(goal: string | null | undefined): Engagement | null {
+  switch ((goal ?? "").toUpperCase()) {
+    case "PAGE_LIKES":
+      return "page_like";
+    case "POST_ENGAGEMENT":
+      return "post_engagement";
+    default:
+      return null;
+  }
+}
+
 /** The outcome an ad set's optimization goal (or, unknown, the campaign objective) aims for. */
 export function outcomeFor(goal: string | null | undefined, objective?: string | null): Outcome | null {
   switch ((goal ?? "").toUpperCase()) {
@@ -166,7 +190,9 @@ export function metaResults(
     purchase_roas?: MetaActions;
   },
   /** The outcome the campaign optimizes for, from `outcomeFor`. */
-  prefer: Outcome | null = null
+  prefer: Outcome | null = null,
+  /** The engagement it optimizes for, from `engagementFor` (else none is counted). */
+  engagement: Engagement | null = null
 ) {
   const spend = parseFloat(row.spend || "0");
   const impressions = parseInt(row.impressions || "0", 10) || 0;
@@ -179,7 +205,8 @@ export function metaResults(
   const roasEntry = row.purchase_roas?.[0];
   const roas = roasEntry ? parseFloat(roasEntry.value) || 0 : 0;
   const revenue = purchaseValue ? parseFloat(purchaseValue.value) || 0 : roas * spend;
-  return { spend, impressions, clicks, conversions, revenue, roas, outcome };
+  const engagements = engagement ? firstActionValue(row.actions, [...ENGAGEMENTS[engagement]]) : 0;
+  return { spend, impressions, clicks, conversions, revenue, roas, outcome, engagements };
 }
 
 /** Carousel card hashes in a creative (Meta gives card images as hashes only). */
@@ -487,9 +514,12 @@ class SyncService {
     const objectiveOf = new Map(metaCampaigns.map((mc) => [mc.id, mc.objective ?? null]));
     const goalRows = await prisma.adSet.findMany({ where: { campaignId: { in: Object.values(idMap) } }, select: { campaignId: true, optimizationGoal: true } });
     const preferOf = new Map<string, Outcome>();
+    const engagementOf = new Map<string, Engagement>();
     for (const g of goalRows) {
       const o = outcomeFor(g.optimizationGoal);
       if (o && !preferOf.has(g.campaignId)) preferOf.set(g.campaignId, o);
+      const e = engagementFor(g.optimizationGoal);
+      if (e && !engagementOf.has(g.campaignId)) engagementOf.set(g.campaignId, e);
     }
 
     for (const insight of insights) {
@@ -497,7 +527,7 @@ class SyncService {
       if (!ourCampaignId) continue;
 
       const prefer = preferOf.get(ourCampaignId) ?? outcomeFor(null, objectiveOf.get(insight.campaign_id));
-      const { spend, impressions, clicks, conversions, revenue, roas } = metaResults(insight, prefer);
+      const { spend, impressions, clicks, conversions, revenue, roas, engagements } = metaResults(insight, prefer, engagementOf.get(ourCampaignId) ?? null);
 
       const ctr = impressions > 0 ? clicks / impressions : 0;
       const cpc = clicks > 0 ? spend / clicks : 0;
@@ -516,6 +546,7 @@ class SyncService {
           clicks,
           spend: new Prisma.Decimal(spend.toFixed(2)),
           conversions: Math.round(conversions),
+          engagements: Math.round(engagements),
           revenue: new Prisma.Decimal(revenue.toFixed(2)),
           ctr,
           cpc,
@@ -527,6 +558,7 @@ class SyncService {
           clicks,
           spend: new Prisma.Decimal(spend.toFixed(2)),
           conversions: Math.round(conversions),
+          engagements: Math.round(engagements),
           revenue: new Prisma.Decimal(revenue.toFixed(2)),
           ctr,
           cpc,
@@ -640,6 +672,7 @@ class SyncService {
     const metaAdSets = await metaService.getAdSets(token, accountId, onlyCampaign);
     const adSetMap: Record<string, string> = {}; // Meta ad set id → our id
     const adSetOutcome: Record<string, Outcome | null> = {}; // what each ad set counts as a conversion
+    const adSetEngagement: Record<string, Engagement | null> = {}; // and as an engagement result
     for (const s of metaAdSets) {
       const campaignId = idMap[s.campaign_id];
       if (!campaignId) continue;
@@ -662,6 +695,7 @@ class SyncService {
       });
       adSetMap[s.id] = row.id;
       adSetOutcome[s.id] = outcomeFor(s.optimization_goal);
+      adSetEngagement[s.id] = engagementFor(s.optimization_goal);
     }
     await this.linkPublishedAdSets(ourCampaignIds);
 
@@ -716,13 +750,14 @@ class SyncService {
       for (const r of rows) {
         const adId = adMap[r.ad_id];
         if (!adId) continue;
-        const { spend, impressions, clicks, conversions, revenue } = metaResults(r, adSetOutcome[r.adset_id] ?? null);
+        const { spend, impressions, clicks, conversions, revenue, engagements } = metaResults(r, adSetOutcome[r.adset_id] ?? null, adSetEngagement[r.adset_id] ?? null);
         const values = {
           impressions,
           reach: parseInt(r.reach || "0", 10) || 0,
           clicks,
           spend: new Prisma.Decimal(spend.toFixed(2)),
           conversions: Math.round(conversions),
+          engagements: Math.round(engagements),
           revenue: new Prisma.Decimal(revenue.toFixed(2)),
           landingPageViews: Math.round(firstActionValue(r.actions, ["landing_page_view"])),
           addToCart: Math.round(firstActionValue(r.actions, ADD_TO_CART_TYPES)),
