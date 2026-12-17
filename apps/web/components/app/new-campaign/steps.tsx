@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
+import toast from "react-hot-toast";
 import { AlertTriangle, CalendarRange, Check, ExternalLink } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import type { AdAccount, Platform } from "@/lib/api";
@@ -46,7 +47,9 @@ function Field({ label, error, hint, children }: { label: string; error?: string
 export function GoalStep({ draft, patch, metaConnected }: { draft: Draft; patch: Patch; metaConnected: boolean }) {
   const goal = GOALS.find((g) => g.id === draft.goal);
   // Conversion goals need a Meta Pixel; warn here, not at publish.
-  const pixels = useApi((c) => (metaConnected && goal?.needsPixel ? c.getMetaPixels() : Promise.resolve([])), [metaConnected, goal?.needsPixel], {
+  // The account may not be chosen yet on this step; the server then checks the newest one.
+  const metaAccountId = draft.accountIds.META ?? null;
+  const pixels = useApi((c) => (metaConnected && goal?.needsPixel ? c.getMetaPixels(metaAccountId) : Promise.resolve([])), [metaConnected, goal?.needsPixel, metaAccountId ?? ""], {
     key: "meta-pixels",
   });
   const list = pixels.data ?? [];
@@ -170,6 +173,20 @@ export function PlatformsStep({
     patch({ platforms, accountIds });
   };
 
+  // Custom and saved audiences live in one Meta ad account; picked under
+  // another, they'd fail at publish. The Page is re-checked in the Ads step
+  // and the image is copied across at publish.
+  const pickAccount = (p: Platform, id: string) => {
+    const switching = p === "META" && draft.accountIds.META && draft.accountIds.META !== id;
+    const m = draft.meta;
+    const dropped = m.customAudiences.length + m.excludedCustomAudiences.length + m.savedAudiences.length;
+    patch({
+      accountIds: { ...draft.accountIds, [p]: id },
+      ...(switching && dropped > 0 ? { meta: { ...m, customAudiences: [], excludedCustomAudiences: [], savedAudiences: [] } } : {}),
+    });
+    if (switching && dropped > 0) toast(`Cleared the custom/saved audiences — they belong to the other ad account. Pick this account's in the Audience step.`);
+  };
+
   return (
     <div className="flex flex-col gap-4">
       <StepCard title="Where should it run?" sub="Meta campaigns publish from Advertix. Other platforms are saved as drafts until publishing comes to them.">
@@ -223,7 +240,7 @@ export function PlatformsStep({
                         aria-label={`${p.name} ad account`}
                         value={draft.accountIds[p.id] ?? ""}
                         disabled={!!lockedPlatform}
-                        onChange={(e) => patch({ accountIds: { ...draft.accountIds, [p.id]: e.target.value } })}
+                        onChange={(e) => pickAccount(p.id, e.target.value)}
                         className={cn(fieldInput, "h-9 text-[13px]")}
                       >
                         {list.map((a) => (
@@ -407,7 +424,7 @@ export function AudienceStep({ draft, patchMeta }: { draft: Draft; patchMeta: Pa
   if (!hasMeta(draft)) return <NotMetaNote what="Audience" />;
   return (
     <Card className="p-6">
-      <Step3Audience state={draft.meta} patch={patchMeta} />
+      <Step3Audience state={draft.meta} patch={patchMeta} adAccountId={draft.accountIds.META} />
     </Card>
   );
 }
@@ -419,10 +436,10 @@ export function AdsStep({ draft, patchMeta: metaPatch }: { draft: Draft; patchMe
   return (
     <div className="flex flex-col gap-4">
       <Card className="p-6">
-        <Step1Page state={draft.meta} patch={metaPatch} />
+        <Step1Page state={draft.meta} patch={metaPatch} adAccountId={draft.accountIds.META} />
       </Card>
       <Card className="p-6">
-        <Step5Creative state={draft.meta} patch={metaPatch} pageName={draft.meta.pageName} />
+        <Step5Creative state={draft.meta} patch={metaPatch} pageName={draft.meta.pageName} adAccountId={draft.accountIds.META} />
       </Card>
     </div>
   );

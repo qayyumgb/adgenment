@@ -17,6 +17,7 @@ export default function MetaErrorCard({
   step,
   onRetry,
   onReconnect,
+  fix,
 }: {
   code?: number;
   message: string;
@@ -26,6 +27,8 @@ export default function MetaErrorCard({
   step?: string;
   onRetry?: () => void;
   onReconnect?: () => void;
+  /** Where the user fixes it, e.g. { label: "Fix in Audience", onClick }: the main action when given. */
+  fix?: { label: string; onClick: () => void };
 }) {
   const t = translateMetaError(code, message);
   const isReconnect = t.actionUrl?.includes("/connections");
@@ -40,7 +43,11 @@ export default function MetaErrorCard({
 
           <div className="mt-3 flex flex-wrap items-center gap-3">
             {/* Primary action — prefer explicit handlers, else the mapped URL */}
-            {onReconnect ? (
+            {fix && !onReconnect && !isReconnect ? (
+              <Button variant="primary" size="sm" onClick={fix.onClick}>
+                {fix.label}
+              </Button>
+            ) : onReconnect ? (
               <Button variant="primary" size="sm" icon={<Plug size={14} />} onClick={onReconnect}>
                 {t.action}
               </Button>

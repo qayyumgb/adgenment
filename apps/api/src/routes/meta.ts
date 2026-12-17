@@ -9,6 +9,7 @@ import { handleMetaDeauthorize, healthForAdAccount, type MetaHealthReport } from
 import { syncService } from "../services/sync.service";
 import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
 import { stageConnection } from "../services/connections.service";
+import { metaPublishPreflight } from "../services/meta-publish.service";
 import { verifyOAuthState } from "../lib/oauth-state";
 
 const router = Router();
@@ -568,14 +569,79 @@ router.post(
 );
 
 /**
+ * POST /meta/publish-check — the Review step's check, before anything is
+ * created on Meta: Page, audiences, pixel and image against the ad account the
+ * campaign runs on, and overlapping locations (merged, not an error). Each
+ * issue names the wizard step that fixes it.
+ * Body: { adAccountId, objective, pageId, targeting, creative }.
+ */
+router.post(
+  "/publish-check",
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const workspace = await requireWorkspace(req.dbUserId!);
+      const { adAccountId, objective, pageId, targeting, creative } = (req.body ?? {}) as {
+        adAccountId?: unknown;
+        objective?: unknown;
+        pageId?: unknown;
+        targeting?: unknown;
+        creative?: unknown;
+      };
+      if (typeof adAccountId !== "string" || !targeting || typeof targeting !== "object" || !creative || typeof creative !== "object") {
+        return res.status(400).json({ error: "adAccountId, targeting and creative are required" });
+      }
+      const account = await prisma.adAccount.findFirst({ where: { id: adAccountId, workspaceId: workspace.id, platform: "META" } });
+      if (!account) return res.status(404).json({ error: "That Meta ad account isn't connected to this workspace" });
+      const result = await metaPublishPreflight({
+        workspaceId: workspace.id,
+        token: metaService.decryptToken(account.accessToken),
+        adAccountId: account.accountId,
+        accountName: account.accountName,
+        objective: typeof objective === "string" ? objective : null,
+        pageId: typeof pageId === "string" ? pageId : "",
+        targeting: targeting as Parameters<typeof metaPublishPreflight>[0]["targeting"],
+        creative: creative as Parameters<typeof metaPublishPreflight>[0]["creative"],
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * GET /meta/geo?cities=k1,k2&regions=k3 — name and country of location keys,
+ * so the Audience step can show city names (AI and saved audiences store only
+ * keys) and spot a city inside a selected country.
+ */
+router.get(
+  "/geo",
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const ctx = await resolveMetaContext(req);
+      if ("error" in ctx) return res.status(ctx.status).json({ error: ctx.error });
+      const list = (v: unknown) => (typeof v === "string" ? v.split(",").map((s) => s.trim()).filter((s) => /^\d+$/.test(s)).slice(0, 50) : []);
+      const meta = await metaService.getGeoMeta(ctx.token, { cities: list(req.query.cities), regions: list(req.query.regions) });
+      res.json({ cities: Object.fromEntries(meta.cities), regions: Object.fromEntries(meta.regions) });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
  * POST /meta/upload-image — multipart upload from the publish wizard.
  *
  * Body: multipart/form-data with field `image` containing the file.
  * Returns: `{ hash, url }` — the Meta `image_hash` to use in the publish
  * payload + the Meta-hosted URL (useful for previews).
  *
- * Note: the workspace's first active Meta ad account is the upload target.
- * Meta keys images per ad account, so the hash is only valid for that account.
+ * Meta keys images per ad account, so the hash is only valid for the account
+ * it's uploaded to: the wizard passes the campaign's account as
+ * `?adAccountId=` (without it, the newest Meta account is used). Publishing
+ * copies an image into the right account if it landed elsewhere.
  */
 router.post(
   "/upload-image",

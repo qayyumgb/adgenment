@@ -19,16 +19,20 @@ export class ApiError extends Error {
   readonly detail?: string;
   /** Which server-side step failed, e.g. "create ad set". */
   readonly step?: string;
+  /** The campaign wizard step where the problem gets fixed ("audience",
+   *  "ads", "budget", "goal"), when the server can tell. */
+  readonly fixStep?: string;
 
   constructor(
     message: string,
-    opts: { status: number; detail?: string; step?: string }
+    opts: { status: number; detail?: string; step?: string; fixStep?: string }
   ) {
     super(message);
     this.name = "ApiError";
     this.status = opts.status;
     this.detail = opts.detail;
     this.step = opts.step;
+    this.fixStep = opts.fixStep;
   }
 }
 
@@ -1874,6 +1878,7 @@ export function useApiClient() {
           status: res.status,
           detail: typeof err.detail === "string" ? err.detail : undefined,
           step: typeof err.step === "string" ? err.step : undefined,
+          fixStep: typeof err.fixStep === "string" ? err.fixStep : undefined,
         });
       }
       if ((options.method ?? "GET") !== "GET" && AI_ACTION.test(path)) window.dispatchEvent(new Event(CREDITS_CHANGED_EVENT));
@@ -2298,7 +2303,11 @@ export function useApiClient() {
     /* ───────────────────────────────── */
     /* Phase 1A — Meta publish wizard    */
     /* ───────────────────────────────── */
-    getMetaPages: () => apiFetch<MetaPage[]>("/meta/pages"),
+    /** The Meta helpers take the wizard's chosen ad account (our id): with
+     *  two Meta accounts connected they must read the account the campaign
+     *  publishes to, not whichever was connected last. */
+    getMetaPages: (adAccountId?: string | null) =>
+      apiFetch<MetaPage[]>(`/meta/pages${buildQuery({ adAccountId: adAccountId ?? undefined })}`),
     /** Full Meta connection health report (cached 5 min on the server). */
     getMetaHealth: (adAccountId: string) =>
       apiFetch<MetaHealthReport>(`/meta/health/${adAccountId}`),
@@ -2321,7 +2330,8 @@ export function useApiClient() {
       }>("/meta/sync", { method: "POST" }),
     /** Meta Pixels on the connected ad account. Empty = conversion objectives
      *  (Sales / Leads) can't be published yet. */
-    getMetaPixels: () => apiFetch<MetaPixel[]>("/meta/pixels"),
+    getMetaPixels: (adAccountId?: string | null) =>
+      apiFetch<MetaPixel[]>(`/meta/pixels${buildQuery({ adAccountId: adAccountId ?? undefined })}`),
     /**
      * Talk to Alex, the AI media buyer. Send the WHOLE transcript every turn —
      * that's what lets the reply reference what the user said earlier.
@@ -2333,10 +2343,32 @@ export function useApiClient() {
         method: "POST",
         body: JSON.stringify(data),
       }),
-    getMetaCustomAudiences: () =>
-      apiFetch<MetaCustomAudience[]>("/meta/custom-audiences"),
-    getMetaSavedAudiences: () =>
-      apiFetch<MetaSavedAudience[]>("/meta/saved-audiences"),
+    getMetaCustomAudiences: (adAccountId?: string | null) =>
+      apiFetch<MetaCustomAudience[]>(`/meta/custom-audiences${buildQuery({ adAccountId: adAccountId ?? undefined })}`),
+    getMetaSavedAudiences: (adAccountId?: string | null) =>
+      apiFetch<MetaSavedAudience[]>(`/meta/saved-audiences${buildQuery({ adAccountId: adAccountId ?? undefined })}`),
+    /** Names + countries for location keys (audiences saved with keys only). */
+    getMetaGeo: (keys: { cities?: string[]; regions?: string[] }, adAccountId?: string | null) =>
+      apiFetch<MetaGeoMeta>(
+        `/meta/geo${buildQuery({
+          cities: keys.cities?.length ? keys.cities.join(",") : undefined,
+          regions: keys.regions?.length ? keys.regions.join(",") : undefined,
+          adAccountId: adAccountId ?? undefined,
+        })}`
+      ),
+    /** Checks a Meta campaign against the chosen ad account before publish:
+     *  Page, audiences, pixel, image and overlapping locations. */
+    metaPublishCheck: (data: {
+      adAccountId: string;
+      objective: string;
+      pageId?: string | null;
+      targeting: unknown;
+      creative: unknown;
+    }) =>
+      apiFetch<MetaPublishCheck>("/meta/publish-check", {
+        method: "POST",
+        body: JSON.stringify(data),
+      }),
     searchMetaInterests: (q: string) =>
       apiFetch<MetaTargetingSuggestion[]>(
         `/meta/interests${buildQuery({ q })}`
@@ -2372,11 +2404,11 @@ export function useApiClient() {
      * Upload an image file to Meta (forwarded to /adimages by our API).
      * Bypasses apiFetch because that's JSON-only — multipart needs FormData.
      */
-    uploadMetaImage: async (file: File): Promise<{ hash: string; url: string }> => {
+    uploadMetaImage: async (file: File, adAccountId?: string | null): Promise<{ hash: string; url: string }> => {
       const token = await getToken();
       const form = new FormData();
       form.append("image", file);
-      const res = await fetch(`${API_BASE}/api/meta/upload-image`, {
+      const res = await fetch(`${API_BASE}/api/meta/upload-image${buildQuery({ adAccountId: adAccountId ?? undefined })}`, {
         method: "POST",
         headers: {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -2572,6 +2604,20 @@ export interface MetaGeoLocation {
   region?: string;
 }
 
+/** GET /meta/geo: location details by key. */
+export interface MetaGeoMeta {
+  cities: Record<string, { name: string; countryCode?: string; regionId?: string; region?: string }>;
+  regions: Record<string, { name: string; countryCode?: string }>;
+}
+
+/** POST /meta/publish-check. `step` is the wizard step that fixes the issue. */
+export interface MetaPublishCheck {
+  issues: Array<{ step: "goal" | "audience" | "ads"; message: string }>;
+  /** Locations that sat inside another selected one and get folded in at
+   *  publish (no audience change: Meta ORs locations together). */
+  merged: string[];
+}
+
 export type MetaCallToAction =
   | "LEARN_MORE"
   | "SIGN_UP"
@@ -2592,7 +2638,7 @@ export interface MetaTargetingSpec {
   geo_locations?: {
     countries?: string[];
     regions?: Array<{ key: string }>;
-    cities?: Array<{ key: string; name?: string; radius?: number; distance_unit?: "mile" | "kilometer" }>;
+    cities?: Array<{ key: string; name?: string; country_code?: string; radius?: number; distance_unit?: "mile" | "kilometer" }>;
     zips?: Array<{ key: string }>;
   };
   excluded_geo_locations?: MetaTargetingSpec["geo_locations"];

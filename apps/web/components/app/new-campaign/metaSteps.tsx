@@ -7,7 +7,7 @@
  * create + publish flow. Behaviour is unchanged; styling uses the app tokens.
  */
 
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import toast from "react-hot-toast";
 import {
@@ -29,6 +29,7 @@ import { MetaAdPreview } from "./MetaAdPreview";
 import type {
   Audience,
   MetaPage,
+  MetaGeoMeta,
   MetaCallToAction,
   MetaTargetingSpec,
   PublishCampaignPayload,
@@ -244,7 +245,35 @@ export function validateAudience(s: WizardState): { ok: boolean; reason: string 
         "Meta needs to know where to show your ad. Add at least one country or city — or pick a saved/custom audience, which brings its own targeting.",
     };
   }
+  if (locationOverlaps(s).length > 0) {
+    return { ok: false, reason: "Some cities are inside a country you also picked. Choose which to keep above." };
+  }
   return { ok: true, reason: null };
+}
+
+/** Cities that sit inside a selected country, grouped by that country. Meta
+ *  refuses an ad set that names both ("locations overlap"). Cities whose
+ *  country isn't known yet aren't counted; the server merges those at publish. */
+export function locationOverlaps(s: Pick<WizardState, "countries" | "cities">): Array<{ country: string; cities: SelectedCity[] }> {
+  return s.countries
+    .map((country) => ({ country, cities: s.cities.filter((c) => c.countryCode === country) }))
+    .filter((o) => o.cities.length > 0);
+}
+
+/** ["A","B","C"] → "A, B and C". */
+function joinNames(names: string[]): string {
+  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+let regionNames: Intl.DisplayNames | null = null;
+/** "PK" → "Pakistan" (falls back to the code). */
+export function countryName(code: string): string {
+  try {
+    regionNames ??= new Intl.DisplayNames(["en"], { type: "region" });
+    return regionNames.of(code) ?? code;
+  } catch {
+    return code;
+  }
 }
 
 export const CTA_OPTIONS: { value: MetaCallToAction; label: string }[] = [
@@ -375,11 +404,29 @@ export function initialState(defaults: { headline?: string } = {}): WizardState 
 export function Step1Page({
   state,
   patch,
+  adAccountId,
 }: {
   state: WizardState;
   patch: (u: Partial<WizardState>) => void;
+  /** The ad account (our id) the campaign publishes to. */
+  adAccountId?: string | null;
 }) {
-  const pagesQ = useApi<MetaPage[]>((c) => c.getMetaPages(), []);
+  const pagesQ = useApi<MetaPage[]>((c) => c.getMetaPages(adAccountId), [adAccountId ?? ""], { key: "meta-pages" });
+  const pages = pagesQ.data;
+
+  // One Page: nothing to choose, so pick it. A Page this account can't
+  // advertise from (picked under another account, or an old draft) is dropped
+  // here rather than failing at publish.
+  useEffect(() => {
+    if (!pages) return;
+    const current = pages.find((p) => p.id === state.pageId);
+    if (current) {
+      if (current.name !== state.pageName) patch({ pageName: current.name });
+      return;
+    }
+    if (pages.length === 1) patch({ pageId: pages[0].id, pageName: pages[0].name });
+    else if (state.pageId) patch({ pageId: "", pageName: "" });
+  }, [pages, state.pageId, state.pageName, patch]);
 
   return (
     <div>
@@ -480,7 +527,12 @@ export function targetingToState(t: Partial<Audience["targeting"]> | null | unde
     ageMax: t.age_max ?? 65,
     genders: t.genders ?? [],
     countries: t.geo_locations?.countries ?? [],
-    cities: (t.geo_locations?.cities ?? []).map((c) => ({ key: c.key, name: c.name ?? c.key })),
+    // A name equal to the key means "unknown": Step3Audience looks it up.
+    cities: (t.geo_locations?.cities ?? []).map((c) => ({
+      key: c.key,
+      name: c.name ?? c.key,
+      ...(c.country_code ? { countryCode: c.country_code } : {}),
+    })),
     interests: (t.interests ?? []).map((i) => ({ id: i.id, name: i.name ?? i.id })),
     customAudiences: (t.custom_audiences ?? []).map((c) => ({ id: c.id, name: c.name ?? c.id })),
   };
@@ -531,17 +583,93 @@ function LoadSavedAudience({
   );
 }
 
+/**
+ * Cities saved without a name or country (older AI audiences, resumed drafts)
+ * get both from Meta, so chips read "Lahore" instead of a number and overlaps
+ * with a selected country can be spotted here instead of at publish.
+ */
+function useCityDetails(
+  state: WizardState,
+  patch: (u: Partial<WizardState>) => void,
+  adAccountId?: string | null
+) {
+  const api = useApiClient();
+  // key → what Meta said (null: looked up, nothing known).
+  const [looked, setLooked] = useState<Record<string, MetaGeoMeta["cities"][string] | null>>({});
+  const missingKey = [
+    ...new Set(
+      [...state.cities, ...state.excludedCities]
+        .filter((c) => !c.countryCode && !(c.key in looked))
+        .map((c) => c.key)
+    ),
+  ]
+    .sort()
+    .join(",");
+
+  useEffect(() => {
+    if (!missingKey) return;
+    const keys = missingKey.split(",");
+    let live = true;
+    const record = (res: MetaGeoMeta["cities"]) => {
+      if (live) setLooked((l) => ({ ...l, ...Object.fromEntries(keys.map((k) => [k, res[k] ?? null])) }));
+    };
+    api
+      .getMetaGeo({ cities: keys }, adAccountId)
+      .then((res) => record(res.cities))
+      .catch(() => record({}));
+    return () => {
+      live = false;
+    };
+  }, [missingKey, api, adAccountId]);
+
+  // Apply what came back to the current lists (the user may have added or
+  // removed cities while the lookup ran). Patches only on a real change.
+  useEffect(() => {
+    const fill = (list: SelectedCity[]) => {
+      let changed = false;
+      const out = list.map((c) => {
+        const m = looked[c.key];
+        if (!m) return c;
+        const name = c.name && c.name !== c.key ? c.name : m.region ? `${m.name}, ${m.region}` : m.name;
+        const countryCode = c.countryCode ?? m.countryCode;
+        if (name === c.name && countryCode === c.countryCode) return c;
+        changed = true;
+        return { ...c, name, ...(countryCode ? { countryCode } : {}) };
+      });
+      return changed ? out : list;
+    };
+    const cities = fill(state.cities);
+    const excludedCities = fill(state.excludedCities);
+    if (cities !== state.cities || excludedCities !== state.excludedCities) patch({ cities, excludedCities });
+  }, [looked, state.cities, state.excludedCities, patch]);
+}
+
 export function Step3Audience({
   state,
   patch,
+  adAccountId,
 }: {
   state: WizardState;
   patch: (u: Partial<WizardState>) => void;
+  /** The ad account (our id) the campaign publishes to. Custom and saved
+   *  audiences belong to one account, so the pickers list that one's. */
+  adAccountId?: string | null;
 }) {
   const audience = validateAudience(state);
   const hasLocation = state.countries.length > 0 || state.cities.length > 0;
   const coveredByAudience =
     state.customAudiences.length > 0 || state.savedAudiences.length > 0;
+  useCityDetails(state, patch, adAccountId);
+  const overlaps = locationOverlaps(state);
+  const overlapCities = overlaps.flatMap((o) => o.cities);
+  const keepCountries = () => {
+    const drop = new Set(overlapCities.map((c) => c.key));
+    patch({ cities: state.cities.filter((c) => !drop.has(c.key)) });
+  };
+  const keepCities = () => {
+    const drop = new Set(overlaps.map((o) => o.country));
+    patch({ countries: state.countries.filter((c) => !drop.has(c)) });
+  };
 
   return (
     <div className="space-y-5">
@@ -558,7 +686,7 @@ export function Step3Audience({
       {/* The one rule Meta enforces here. Shown as guidance up front, and only
           turns amber once it's actually unmet, so a fresh step doesn't open
           looking like an error. */}
-      {!audience.ok && audience.reason && (
+      {!audience.ok && audience.reason && overlaps.length === 0 && (
         <div className="flex items-start gap-2.5 rounded-xl border border-warn/30 bg-warn-soft p-3.5">
           <AlertCircle
             className="mt-0.5 h-4 w-4 shrink-0 text-warn"
@@ -583,6 +711,37 @@ export function Step3Audience({
             Your saved/custom audience already defines who to reach, so a
             location isn&apos;t required. Add one to narrow it further.
           </p>
+        )}
+        {/* Meta refuses a city inside a country that's also picked. Ask which
+            one the user meant, here, with one click to fix it. */}
+        {overlaps.length > 0 && (
+          <div role="alert" className="rounded-xl border border-warn/30 bg-warn-soft p-3.5">
+            <p className="flex items-start gap-2 text-xs leading-relaxed text-warn">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={2.25} />
+              <span>
+                {overlaps
+                  .map((o) => `${joinNames(o.cities.map((c) => c.name.split(",")[0]))} ${o.cities.length === 1 ? "is" : "are"} in ${countryName(o.country)}`)
+                  .join("; ")}
+                , which you also picked. Meta won&apos;t run an ad that names both, so choose one:
+              </span>
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-2 pl-6">
+              <button
+                type="button"
+                onClick={keepCountries}
+                className="rounded-lg border border-line-2 bg-surface px-3 py-1.5 text-xs font-bold text-ink transition hover:border-brand hover:text-brand"
+              >
+                All of {joinNames(overlaps.map((o) => countryName(o.country)))}
+              </button>
+              <button
+                type="button"
+                onClick={keepCities}
+                className="rounded-lg border border-line-2 bg-surface px-3 py-1.5 text-xs font-bold text-ink transition hover:border-brand hover:text-brand"
+              >
+                Only {joinNames(overlapCities.map((c) => c.name.split(",")[0]))}
+              </button>
+            </div>
+          </div>
         )}
         <CountryPicker
           values={state.countries}
@@ -669,11 +828,13 @@ export function Step3Audience({
           label="Include"
           values={state.customAudiences}
           onChange={(v) => patch({ customAudiences: v })}
+          adAccountId={adAccountId}
         />
         <CustomAudiencePicker
           label="Exclude"
           values={state.excludedCustomAudiences}
           onChange={(v) => patch({ excludedCustomAudiences: v })}
+          adAccountId={adAccountId}
         />
       </Section>
 
@@ -681,6 +842,7 @@ export function Step3Audience({
         <SavedAudiencePicker
           values={state.savedAudiences}
           onChange={(v) => patch({ savedAudiences: v })}
+          adAccountId={adAccountId}
         />
       </Section>
     </div>
@@ -695,11 +857,14 @@ export function Step5Creative({
   state,
   patch,
   pageName,
+  adAccountId,
 }: {
   state: WizardState;
   patch: (u: Partial<WizardState>) => void;
   /** For the live preview's sender identity. */
   pageName: string;
+  /** The ad account (our id) the campaign publishes to: uploads go there. */
+  adAccountId?: string | null;
 }) {
   const api = useApiClient();
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -748,10 +913,16 @@ export function Step5Creative({
   async function handleUpload(file: File) {
     patch({ uploading: true, uploadFile: file });
     try {
-      const result = await api.uploadMetaImage(file);
+      // Meta keeps images per ad account: upload to the one this campaign uses.
+      const result = await api.uploadMetaImage(file, adAccountId);
       patch({
         imageHash: result.hash,
         imageUrl: result.url,
+        creativeType: "IMAGE",
+        carouselCards: [],
+        videoId: null,
+        videoUrl: null,
+        thumbnailUrl: null,
         libraryCreativeId: null,
         libraryCreativeName: null,
       });
@@ -1938,7 +2109,9 @@ export function buildPublishPayload(state: WizardState): PublishCampaignPayload 
       };
     }
     if (state.videoId) return { videoId: state.videoId, ...(state.thumbnailUrl ? { thumbnailUrl: state.thumbnailUrl } : {}) };
-    if (state.imageHash) return { imageHash: state.imageHash };
+    // The URL rides along: Meta keeps images per ad account, and the server
+    // re-uploads from it if the hash isn't in the account being published to.
+    if (state.imageHash) return { imageHash: state.imageHash, ...(state.imageUrl ? { imageUrl: state.imageUrl } : {}) };
     if (state.videoUrl) return { videoUrl: state.videoUrl };
     if (state.imageUrl) return { imageUrl: state.imageUrl };
     if (state.libraryCreativeId) return { libraryCreativeId: state.libraryCreativeId };

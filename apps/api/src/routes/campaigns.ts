@@ -10,6 +10,7 @@ import { prisma } from "../lib/prisma";
 import { requireWorkspace } from "../lib/workspace";
 import { campaignClientWhere, parseClientScope } from "../lib/clients";
 import { metaService, type MetaTargeting } from "../services/meta.service";
+import { ensureImageOnAccount, resolveGeoOverlaps } from "../services/meta-publish.service";
 import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
 import { changeLog } from "../services/change-log.service";
 import { syncService } from "../services/sync.service";
@@ -1146,25 +1147,30 @@ router.post(
 
       // Resolve to image_hash for image ads.
       if (!videoId && !imageHash && imageUrlForResolution) {
-        // Meta will not re-ingest its own CDN assets: scontent.*.fbcdn.net URLs
-        // are signed, referrer-protected and short-lived, and /adimages rejects
-        // them (observed as a bare code 3, which reads like a permissions
-        // problem and sent us down the wrong path entirely). If we've reached
-        // here with one, the creative's stored image_hash went missing upstream
-        // — say that, rather than making a call that cannot succeed.
-        if (/(^|\.)fbcdn\.net|scontent[-.]/i.test(imageUrlForResolution)) {
+        // We download the bytes ourselves and upload them (never hand Meta a
+        // URL), so even a Meta-hosted (fbcdn) link works while it's fresh;
+        // an expired one gets a message saying what to do.
+        try {
+          const uploaded = await metaService.uploadImageFromUrl(token, adAccountId, imageUrlForResolution);
+          imageHash = uploaded.hash;
+        } catch (err) {
           return res.status(400).json({
-            error:
-              "This image is already hosted on Meta but its image reference is missing, so it can't be re-uploaded. Re-select the image in the Creative step (or upload it again) and publish once more.",
-            step: "preparing",
+            error: `Couldn't get the ad image into ${campaign.adAccount.accountName}: ${err instanceof Error ? err.message.replace(/^Meta API: /, "") : "download failed"} Upload the image again in the Ads step and publish once more.`,
+            step: "ads",
           });
         }
-        const uploaded = await metaService.uploadImageFromUrl(
-          token,
-          adAccountId,
-          imageUrlForResolution
-        );
-        imageHash = uploaded.hash;
+      } else if (!videoId && imageHash) {
+        // Meta keeps images per ad account. One uploaded to (or saved in the
+        // library from) another connected account is copied over here, or
+        // uploaded again from its URL, instead of failing at "create ad".
+        const usable = await ensureImageOnAccount(token, workspace.id, adAccountId, imageHash, creative.imageUrl ?? imageUrlForResolution ?? null);
+        if (!usable) {
+          return res.status(400).json({
+            error: `The ad image was uploaded to a different Meta ad account and couldn't be copied to ${campaign.adAccount.accountName}. Upload the image again in the Ads step (it goes to the right account now) and publish once more.`,
+            step: "ads",
+          });
+        }
+        imageHash = usable;
       }
 
       // Resolve each carousel card → image_hash. Cards that already carry
@@ -1180,7 +1186,10 @@ router.post(
         }> = [];
         for (const card of creative.cards) {
           let hash = card.imageHash;
-          if (!hash && card.imageUrl) {
+          if (hash) {
+            // Same per-account rule as single images.
+            hash = (await ensureImageOnAccount(token, workspace.id, adAccountId, hash, card.imageUrl ?? null)) ?? undefined;
+          } else if (card.imageUrl) {
             const uploaded = await metaService.uploadImageFromUrl(
               token,
               adAccountId,
@@ -1190,7 +1199,8 @@ router.post(
           }
           if (!hash) {
             return res.status(400).json({
-              error: "Each carousel card needs imageUrl or imageHash",
+              error: `A carousel image isn't in ${campaign.adAccount.accountName} and couldn't be copied there. Re-save the carousel from Creatives, then pick it again in the Ads step.`,
+              step: "ads",
             });
           }
           out.push({
@@ -1217,6 +1227,12 @@ router.post(
       const lifetimeBudget =
         campaign.budgetType === "LIFETIME" ? budgetNumber : undefined;
 
+      // A city inside a selected country (or region) is merged into it: Meta
+      // rejects overlapping locations, and selected locations add up, so the
+      // ad reaches exactly the same people.
+      publishStep = "check locations";
+      const finalTargeting = (await resolveGeoOverlaps(token, targeting as MetaTargeting)).targeting;
+
       publishStep = "create campaign";
       const metaCampaign = await metaService.createCampaign(
         token,
@@ -1238,7 +1254,7 @@ router.post(
         name: `${campaign.name} — Ad Set`,
         campaignId: metaCampaign.id,
         objective,
-        targeting: targeting as MetaTargeting,
+        targeting: finalTargeting,
         status: "PAUSED",
         dailyBudget,
         lifetimeBudget,
@@ -1296,7 +1312,7 @@ router.post(
           externalPageId: pageId,
           publishedAt: new Date(),
           publishError: null,
-          targeting: targeting as Prisma.InputJsonValue,
+          targeting: finalTargeting as unknown as Prisma.InputJsonValue,
         },
       });
       await changeLog.record({
@@ -1355,10 +1371,22 @@ router.post(
       );
       // `detail` + `step` let the UI show exactly what Meta said and which of
       // the five publish calls failed, without the user digging in server logs.
+      // `fixStep`: the wizard step where this gets fixed, so the error card can take the user straight there.
+      const said = `${friendly.message} ${friendly.detail ?? ""}`.toLowerCase();
+      const fixStep = /location|geo|countr|city|region|audience|targeting|age|gender|interest/.test(said)
+        ? "audience"
+        : /image|video|creative|thumbnail|page|link|url|call to action|headline|message/.test(said)
+          ? "ads"
+          : /budget|bid|schedule|start time|end time|spend/.test(said)
+            ? "budget"
+            : publishStep === "create ad creative" || publishStep === "create ad"
+              ? "ads"
+              : null;
       return res.status(friendly.status).json({
         error: friendly.message,
         detail: friendly.detail,
         step: publishStep,
+        fixStep,
       });
     }
     void next; // satisfies lint when no fall-through next() is used

@@ -1498,6 +1498,52 @@ class MetaAdsService {
   }
 
   /**
+   * Is this image in the ad account's library? Meta keeps images per ad
+   * account: a hash uploaded to one account doesn't exist in another, and an
+   * ad that uses it fails with "image not found".
+   */
+  async hasImage(accessToken: string, adAccountId: string, hash: string): Promise<boolean> {
+    const params = new URLSearchParams({ hashes: JSON.stringify([hash]), fields: "hash", access_token: accessToken });
+    const data = await this.graphFetch<{ data?: Array<{ hash?: string }> }>(`${GRAPH_BASE}/${this.accountPath(adAccountId)}/adimages?${params.toString()}`);
+    return (data.data ?? []).some((i) => i.hash === hash);
+  }
+
+  /** Copy an image from another ad account the same login can use (Meta's `copy_from`). */
+  async copyImage(accessToken: string, toAdAccountId: string, fromAdAccountId: string, hash: string): Promise<{ hash: string; url: string }> {
+    const source = fromAdAccountId.startsWith("act_") ? fromAdAccountId.slice(4) : fromAdAccountId;
+    const body = new URLSearchParams({ copy_from: JSON.stringify({ source_account_id: source, hash }), access_token: accessToken });
+    const data = await this.graphFetch<{ images?: Record<string, { hash: string; url: string }> }>(`${GRAPH_BASE}/${this.accountPath(toAdAccountId)}/adimages`, { method: "POST", body });
+    const entry = Object.values(data.images ?? {})[0];
+    if (!entry?.hash) throw new Error("Meta API: image copy returned no image");
+    return { hash: entry.hash, url: entry.url };
+  }
+
+  /**
+   * Where cities and regions are, by key (Meta's adgeolocationmeta): their
+   * name, country and (for cities) region. Used to find locations that sit
+   * inside another selected location, which Meta rejects as overlapping.
+   */
+  async getGeoMeta(
+    accessToken: string,
+    keys: { cities?: string[]; regions?: string[] }
+  ): Promise<{ cities: Map<string, { name: string; countryCode: string | null; regionId: string | null; region: string | null }>; regions: Map<string, { name: string; countryCode: string | null }> }> {
+    const cities = new Map<string, { name: string; countryCode: string | null; regionId: string | null; region: string | null }>();
+    const regions = new Map<string, { name: string; countryCode: string | null }>();
+    if (!keys.cities?.length && !keys.regions?.length) return { cities, regions };
+    const params = new URLSearchParams({ type: "adgeolocationmeta", access_token: accessToken });
+    if (keys.cities?.length) params.set("cities", JSON.stringify(keys.cities));
+    if (keys.regions?.length) params.set("regions", JSON.stringify(keys.regions));
+    type Row = { key?: string | number; name?: string; country_code?: string; region?: string; region_id?: string | number };
+    const data = await this.graphFetch<{ data?: { cities?: Record<string, Row> | Row[]; regions?: Record<string, Row> | Row[] } }>(`${GRAPH_BASE}/search?${params.toString()}`);
+    const rows = (v: Record<string, Row> | Row[] | undefined): Array<[string, Row]> =>
+      !v ? [] : Array.isArray(v) ? v.filter((r) => r.key !== undefined).map((r) => [String(r.key), r]) : Object.entries(v).map(([k, r]) => [String(r?.key ?? k), r]);
+    for (const [k, r] of rows(data.data?.cities))
+      cities.set(k, { name: r.name ?? k, countryCode: r.country_code ?? null, regionId: r.region_id !== undefined ? String(r.region_id) : null, region: r.region ?? null });
+    for (const [k, r] of rows(data.data?.regions)) regions.set(k, { name: r.name ?? k, countryCode: r.country_code ?? null });
+    return { cities, regions };
+  }
+
+  /**
    * Upload a video by URL. Meta fetches the asset itself and returns a
    * `video_id` — the handle we pass into the ad creative spec later.
    *

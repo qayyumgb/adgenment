@@ -561,13 +561,19 @@ router.post(
       const interests = interestRes
         .filter((i): i is NonNullable<typeof i> => i !== null)
         .map((i) => ({ id: i.id, name: i.name }));
+      const foundCities = cityRes
+        .filter((c): c is NonNullable<typeof c> => c !== null)
+        .filter((c, i, all) => all.findIndex((x) => x?.key === c.key) === i);
+      // A city inside a country that's also picked overlaps it, and Meta refuses
+      // overlapping locations at publish. Naming cities ("Lahore and Karachi,
+      // Pakistan") means those cities, so the country they're in is left out;
+      // countries with no city named stay. Names are kept for the wizard.
+      const cityCountries = new Set(foundCities.map((c) => c.countryCode).filter((c): c is string => !!c));
       const countries = countryRes
         .filter((c): c is NonNullable<typeof c> => c !== null)
         .map((c) => c.countryCode)
-        .filter((c): c is string => typeof c === "string");
-      const cities = cityRes
-        .filter((c): c is NonNullable<typeof c> => c !== null)
-        .map((c) => ({ key: c.key }));
+        .filter((c): c is string => typeof c === "string" && !cityCountries.has(c));
+      const cities = foundCities.map((c) => ({ key: c.key, name: c.name, ...(c.countryCode ? { country_code: c.countryCode } : {}) }));
 
       // 3. Assemble the MetaTargeting spec.
       const ageMin = clampAge(proposal.age_min, 18);

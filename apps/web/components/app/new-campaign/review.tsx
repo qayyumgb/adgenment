@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { Check, CircleDashed, ExternalLink, Sparkles } from "lucide-react";
-import type { AdAccount, AnalyticsOverview } from "@/lib/api";
+import { AlertCircle, Check, CircleDashed, ExternalLink, Info, Loader2, Sparkles } from "lucide-react";
+import { useApi } from "@/hooks/useApi";
+import type { AdAccount, AnalyticsOverview, MetaPublishCheck } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { AiMark, ButtonLink, Card, PlatformBadge, type PlatformKey } from "@/components/app/ui";
-import { CTA_OPTIONS } from "@/components/app/new-campaign/metaSteps";
+import { CTA_OPTIONS, buildPublishPayload } from "@/components/app/new-campaign/metaSteps";
 import { GOALS, WIZARD_PLATFORMS, forecast, hasMeta, scheduleCheck, strength, todayStr, type Draft, type LaunchMode } from "./model";
 import { StepCard, fieldInput } from "./steps";
 import { autoPauseSummary } from "@/components/app/campaign/AutoPauseFields";
@@ -27,6 +28,77 @@ function Row({ label, value, step, onEdit }: { label: string; value: ReactNode; 
   );
 }
 
+/** Wizard step that fixes a problem, by the name the server uses. */
+export const FIX_STEP: Record<string, number> = { goal: 1, budget: 2, audience: 3, ads: 4 };
+const STEP_NAME: Record<number, string> = { 1: "Goal", 2: "Budget", 3: "Audience", 4: "Ads" };
+export const fixLabel = (n: number) => `Fix in ${STEP_NAME[n] ?? "the wizard"}`;
+
+export type Preflight = { checking: boolean; result: MetaPublishCheck | null };
+
+/**
+ * The Review step asks the server what publishing would hit on the chosen ad
+ * account (Page, audiences, pixel, image, overlapping locations), so a problem
+ * shows with a Fix button before Publish instead of as a failure after it.
+ * A check that can't run never blocks: publish reports the same problems.
+ */
+export function useMetaPreflight(draft: Draft, enabled: boolean): Preflight {
+  const goal = GOALS.find((g) => g.id === draft.goal);
+  const accountId = draft.accountIds.META;
+  let body: string | null = null;
+  if (enabled && accountId && goal) {
+    const p = buildPublishPayload(draft.meta);
+    body = JSON.stringify({ adAccountId: accountId, objective: goal.value, pageId: p.pageId || null, targeting: p.targeting, creative: p.creative });
+  }
+  const q = useApi((c) => (body ? c.metaPublishCheck(JSON.parse(body)) : Promise.resolve(null)), [body ?? ""], { key: "meta-publish-check" });
+  return { checking: !!body && q.loading, result: body && !q.error ? q.data : null };
+}
+
+function PreflightPanel({ preflight, onEdit }: { preflight: Preflight; onEdit: (s: number) => void }) {
+  const { checking, result } = preflight;
+  if (checking) {
+    return (
+      <p className="flex items-center gap-2 text-[13px] text-ink-2">
+        <Loader2 size={14} className="animate-spin" aria-hidden="true" /> Checking everything with Meta…
+      </p>
+    );
+  }
+  if (!result) return null;
+  const n = result.merged.length;
+  return (
+    <>
+      {result.issues.length > 0 && (
+        <div role="alert" className="rounded-card border border-l-4 border-warn/30 border-l-warn bg-warn-soft p-4">
+          <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+            <AlertCircle size={18} className="flex-none text-warn" aria-hidden="true" />
+            {result.issues.length === 1 ? "One thing to fix before publishing" : `${result.issues.length} things to fix before publishing`}
+          </p>
+          <ul className="mt-2 flex flex-col gap-2 pl-[26px]">
+            {result.issues.map((i, k) => {
+              const to = FIX_STEP[i.step] ?? 4;
+              return (
+                <li key={k} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
+                  <span className="min-w-0 flex-1">{i.message}</span>
+                  <button type="button" onClick={() => onEdit(to)} className="flex-none font-semibold text-brand hover:text-brand-hover">
+                    {fixLabel(to)}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {n > 0 && (
+        <p className="flex items-start gap-2 rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">
+          <Info size={15} className="mt-0.5 flex-none" aria-hidden="true" />
+          <span>
+            {result.merged.join(", ")} {n === 1 ? "is" : "are"} already covered by a wider location you picked, so {n === 1 ? "it's" : "they're"} left out at publish. Same people, and Meta accepts it.
+          </span>
+        </p>
+      )}
+    </>
+  );
+}
+
 /* ── 5 · Review & launch ────────────────────────────────────────────────── */
 
 export function ReviewStep({
@@ -36,6 +108,7 @@ export function ReviewStep({
   accounts,
   minDailyBudget,
   currency,
+  preflight,
 }: {
   draft: Draft;
   patch: (p: Partial<Draft>) => void;
@@ -43,6 +116,8 @@ export function ReviewStep({
   accounts: AdAccount[];
   minDailyBudget: number | null;
   currency: string | null;
+  /** The server's pre-publish check (Meta, not draft). */
+  preflight: Preflight;
 }) {
   const s = scheduleCheck(draft, minDailyBudget);
   const goal = GOALS.find((g) => g.id === draft.goal);
@@ -68,6 +143,7 @@ export function ReviewStep({
 
   return (
     <div className="flex flex-col gap-4">
+      {meta && draft.launch !== "draft" && <PreflightPanel preflight={preflight} onEdit={onEdit} />}
       <StepCard title="Review and launch" sub="Check everything once more. You can change budget and status any time after publishing.">
         <div>
           <Row label="Goal" step={1} onEdit={onEdit} value={goal?.name ?? "—"} />

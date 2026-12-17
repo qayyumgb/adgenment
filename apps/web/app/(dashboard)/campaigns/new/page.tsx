@@ -18,7 +18,7 @@ import { audienceToState, buildPublishPayload, initialState, targetingToState } 
 import { AUTOSAVE_KEY, GOALS, WIZARD_PLATFORMS, budgetOf, emptyDraft, hasMeta, stepValid, todayStr, type Draft } from "@/components/app/new-campaign/model";
 import { autoPauseFromCampaign, isAutoPauseOn, toAutoPause } from "@/components/app/campaign/AutoPauseFields";
 import { AdsStep, AudienceStep, GoalStep, PlatformsStep } from "@/components/app/new-campaign/steps";
-import { DoneScreen, ReviewStep, SidePanel, type LaunchResult } from "@/components/app/new-campaign/review";
+import { DoneScreen, FIX_STEP, ReviewStep, SidePanel, fixLabel, useMetaPreflight, type LaunchResult } from "@/components/app/new-campaign/review";
 
 /**
  * New campaign (guide §5.4, plan A7): Goal → Platforms & budget → Audience →
@@ -65,7 +65,7 @@ export default function NewCampaignPage() {
   const [audienceLoaded, setAudienceLoaded] = useState<string | null>(null);
   const [step, setStep] = useState(1);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<{ message: string; detail?: string; step?: string } | null>(null);
+  const [error, setError] = useState<{ message: string; detail?: string; step?: string; fixStep?: number } | null>(null);
   const [done, setDone] = useState<LaunchResult | null>(null);
   const topRef = useRef<HTMLDivElement>(null);
 
@@ -80,7 +80,10 @@ export default function NewCampaignPage() {
     if (fromAudience && !fromId) {
       // Keep an unfinished draft, but put this audience on it (Meta targeting).
       const base = saved ?? emptyDraft();
-      const meta = accounts.find((a) => a.platform === "META");
+      // A client's audience runs on that client's ad account when there is one.
+      const meta =
+        (fromAudience.clientId ? accounts.find((a) => a.platform === "META" && a.clientId === fromAudience.clientId) : undefined) ??
+        accounts.find((a) => a.platform === "META");
       setDraft({
         ...base,
         platforms: meta && !base.platforms.includes("META") ? [...base.platforms, "META"] : base.platforms,
@@ -175,6 +178,8 @@ export default function NewCampaignPage() {
   };
   const firstInvalid = [1, 2, 3, 4].find((n) => !stepValid(draft, n, minDailyBudget)) ?? 5;
   const valid = stepValid(draft, step, minDailyBudget);
+  const preflight = useMetaPreflight(draft, step === 5 && firstInvalid === 5 && hasMeta(draft) && draft.launch !== "draft" && !submitting && !done);
+  const preflightBlocked = (preflight.result?.issues.length ?? 0) > 0;
 
   const startOver = () => {
     try {
@@ -252,6 +257,8 @@ export default function NewCampaignPage() {
         message: err instanceof Error ? err.message : "Publishing failed. Nothing was created on Meta — try again.",
         detail: err instanceof ApiError ? err.detail : undefined,
         step: err instanceof ApiError ? err.step : undefined,
+        // The step where it gets fixed: from the server, or a step name it sent as `step`.
+        fixStep: err instanceof ApiError ? FIX_STEP[err.fixStep ?? err.step ?? ""] : undefined,
       });
     } finally {
       setSubmitting(false);
@@ -376,10 +383,17 @@ export default function NewCampaignPage() {
             ) : step === 4 ? (
               <AdsStep draft={draft} patchMeta={patchMeta} />
             ) : (
-              <ReviewStep draft={draft} patch={patch} onEdit={go} accounts={accounts} minDailyBudget={minDailyBudget} currency={currency} />
+              <ReviewStep draft={draft} patch={patch} onEdit={go} accounts={accounts} minDailyBudget={minDailyBudget} currency={currency} preflight={preflight} />
             )}
 
-            {error && <MetaErrorCard message={error.message} detail={error.detail} step={error.step} />}
+            {error && (
+              <MetaErrorCard
+                message={error.message}
+                detail={error.detail}
+                step={error.step}
+                fix={error.fixStep ? { label: fixLabel(error.fixStep), onClick: () => go(error.fixStep!) } : undefined}
+              />
+            )}
 
             <div className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-surface px-[18px] py-3.5">
               {step > 1 && (
@@ -388,14 +402,22 @@ export default function NewCampaignPage() {
                 </Button>
               )}
               <span className={cn("min-w-[160px] flex-1 text-[13px]", valid ? "text-ink-2" : "text-warn")}>
-                {!valid ? hints[step] : step < 5 ? "" : meta && draft.launch !== "draft" ? "Creates the campaign, ad set and ad on Meta." : "Saved in Advertix only."}
+                {!valid
+                  ? hints[step]
+                  : step < 5
+                    ? ""
+                    : meta && draft.launch !== "draft"
+                      ? preflightBlocked
+                        ? "Fix the items above to publish"
+                        : "Creates the campaign, ad set and ad on Meta."
+                      : "Saved in Advertix only."}
               </span>
               {step < 5 ? (
                 <Button variant="primary" disabled={!valid} onClick={() => go(step + 1)}>
                   Continue to {STEPS[step].toLowerCase()} <ChevronRight size={16} />
                 </Button>
               ) : (
-                <Button variant="primary" loading={submitting} disabled={firstInvalid < 5 || !valid} onClick={() => void launch()}>
+                <Button variant="primary" loading={submitting} disabled={firstInvalid < 5 || !valid || (preflightBlocked && meta && draft.launch !== "draft")} onClick={() => void launch()}>
                   {submitting ? (meta && draft.launch !== "draft" ? "Publishing to Meta…" : "Saving…") : launchLabel}
                 </Button>
               )}

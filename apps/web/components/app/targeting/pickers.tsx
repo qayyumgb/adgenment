@@ -21,7 +21,9 @@ import type {
   MetaGeoLocation,
 } from "@/lib/api";
 
-export type SelectedCity = { key: string; name: string };
+/** `countryCode` lets the wizard spot a city inside a selected country
+ *  (Meta refuses overlapping locations). */
+export type SelectedCity = { key: string; name: string; countryCode?: string };
 /** `audienceSize` is Meta's reach estimate for the interest, captured at
  *  selection time so callers can show an approximate audience size without a
  *  second lookup. Optional — older callers (e.g. the publish wizard) ignore it. */
@@ -196,7 +198,7 @@ export function CityPicker({
                 type="button"
                 onClick={() => {
                   if (!values.find((v) => v.key === r.key)) {
-                    onChange([...values, { key: r.key, name: r.name }]);
+                    onChange([...values, { key: r.key, name: r.name, ...(r.countryCode ? { countryCode: r.countryCode } : {}) }]);
                   }
                   setQ("");
                   setResults([]);
@@ -307,14 +309,17 @@ export function CustomAudiencePicker({
   label,
   values,
   onChange,
+  adAccountId,
 }: {
   label: string;
   values: SelectedAudience[];
   onChange: (v: SelectedAudience[]) => void;
+  /** The ad account (our id) to list from. Audiences belong to one account. */
+  adAccountId?: string | null;
 }) {
   const audiencesQ = useApi<MetaCustomAudience[]>(
-    (c) => c.getMetaCustomAudiences(),
-    []
+    (c) => c.getMetaCustomAudiences(adAccountId),
+    [adAccountId ?? ""]
   );
 
   return (
@@ -372,13 +377,15 @@ export function CustomAudiencePicker({
 export function SavedAudiencePicker({
   values,
   onChange,
+  adAccountId,
 }: {
   values: SelectedAudience[];
   onChange: (v: SelectedAudience[]) => void;
+  adAccountId?: string | null;
 }) {
   const audiencesQ = useApi<MetaSavedAudience[]>(
-    (c) => c.getMetaSavedAudiences(),
-    []
+    (c) => c.getMetaSavedAudiences(adAccountId),
+    [adAccountId ?? ""]
   );
   if (audiencesQ.loading)
     return <div className="text-xs text-ink-2">Loading…</div>;
