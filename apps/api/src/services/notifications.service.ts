@@ -1,9 +1,10 @@
 import type { Prisma, WorkspaceRole } from "@prisma/client";
 import { prisma } from "../lib/prisma";
+import { converter, type Convert } from "../lib/fx";
 import { lockedWorkspaceIds } from "../lib/plans";
 import { normalizeRole, type Role } from "../lib/access";
 import { emailConfigured, emailLayout, escapeHtml, sendEmail } from "../lib/email";
-import { computePacing } from "./pacing.service";
+import { computePacing, convertedNote } from "./pacing.service";
 import { changeLog } from "./change-log.service";
 
 /**
@@ -149,11 +150,46 @@ async function pacingItems(workspaceId: string, now: Date): Promise<Item[]> {
       key: `${c.clientId}:${p.month}:${c.status}`,
       clientId: c.clientId,
       line:
-        c.status === "AHEAD"
-          ? `${escapeHtml(c.name)}: on pace to spend ${money(c.projected, c.currency)} of ${money(c.monthlyBudget!, c.currency)}${c.runOutDay ? `, running out around day ${c.runOutDay}` : ""}`
-          : `${escapeHtml(c.name)}: on pace to spend ${money(c.projected, c.currency)} of ${money(c.monthlyBudget!, c.currency)}, leaving ${money(c.unspentProjected ?? 0, c.currency)} unspent`,
+        (c.overBudget
+          ? `${escapeHtml(c.name)}: over the monthly budget, ${money(c.spent, c.currency)} spent of ${money(c.monthlyBudget!, c.currency)}`
+          : c.status === "AHEAD"
+            ? `${escapeHtml(c.name)}: on pace to spend ${money(c.projected, c.currency)} of ${money(c.monthlyBudget!, c.currency)}${c.runOutDay ? `, running out around day ${c.runOutDay}` : ""}`
+            : `${escapeHtml(c.name)}: on pace to spend ${money(c.projected, c.currency)} of ${money(c.monthlyBudget!, c.currency)}, leaving ${money(c.unspentProjected ?? 0, c.currency)} unspent`) +
+        (convertedNote(c) ? ` (${escapeHtml(convertedNote(c).trim().replace(/\.$/, ""))})` : ""),
     }));
 }
+
+type ClientWithAccounts = { currency: string | null; adAccounts: { id: string; currency: string | null }[] };
+
+/** The currency a client's totals are shown in: its own, else its first account's. */
+const reportCurrency = (c: ClientWithAccounts) => c.currency ?? c.adAccounts[0]?.currency ?? null;
+
+/**
+ * Spend, revenue and results over a client's accounts in `reportCurrency`,
+ * converting other account currencies at today's rate. `ok` is false when a
+ * rate is missing: the caller leaves the client out rather than add PKR to USD.
+ */
+async function clientTotals(c: ClientWithAccounts, date: { gte: Date; lt: Date }, fx: Convert) {
+  const to = reportCurrency(c);
+  let spend = 0;
+  let revenue = 0;
+  let results = 0;
+  let ok = true;
+  for (const a of c.adAccounts) {
+    const s = await prisma.campaignMetrics.aggregate({ where: { campaign: { adAccountId: a.id }, date }, _sum: { spend: true, revenue: true, conversions: true } });
+    const sp = fx(Number(s._sum.spend ?? 0), a.currency, to);
+    const rv = fx(Number(s._sum.revenue ?? 0), a.currency, to);
+    if (sp == null || rv == null) ok = false;
+    else {
+      spend += sp;
+      revenue += rv;
+    }
+    results += s._sum.conversions ?? 0;
+  }
+  return { spend, revenue, results, ok, currency: to };
+}
+
+const fxFor = (clients: ClientWithAccounts[]) => converter(clients.flatMap((c) => [c.currency, ...c.adAccounts.map((a) => a.currency)]));
 
 /** Last 7 days vs the 7 before, per client. Key = the local date of this week's first day. */
 async function weeklyItems(workspaceId: string, now: Date, tz: string | null, weekStartsOn: number): Promise<{ key: string; rows: { clientId: string | null; name: string; spend: number; value: number; prevSpend: number; prevValue: number; revenue: boolean; currency: string | null }[] } | null> {
@@ -162,25 +198,23 @@ async function weeklyItems(workspaceId: string, now: Date, tz: string | null, we
   const today = new Date(`${local.date}T00:00:00Z`);
   const clients = await prisma.client.findMany({ where: { workspaceId }, select: { id: true, name: true, currency: true, adAccounts: { where: { archivedAt: null }, select: { id: true, currency: true } } } });
   const rows = [];
+  const fx = await fxFor(clients);
   for (const c of clients) {
-    const ids = c.adAccounts.map((a) => a.id);
-    if (!ids.length) continue;
-    const sum = async (from: number, to: number) =>
-      prisma.campaignMetrics.aggregate({ where: { campaign: { adAccountId: { in: ids } }, date: { gte: new Date(today.getTime() - from * DAY), lt: new Date(today.getTime() - to * DAY) } }, _sum: { spend: true, revenue: true, conversions: true } });
-    const [cur, prev] = await Promise.all([sum(7, 0), sum(14, 7)]);
-    const spend = Number(cur._sum.spend ?? 0);
-    const prevSpend = Number(prev._sum.spend ?? 0);
-    if (!spend && !prevSpend) continue;
-    const revenue = Number(cur._sum.revenue ?? 0) > 0 || Number(prev._sum.revenue ?? 0) > 0;
+    if (!c.adAccounts.length) continue;
+    const range = (from: number, to: number) => ({ gte: new Date(today.getTime() - from * DAY), lt: new Date(today.getTime() - to * DAY) });
+    const [cur, prev] = await Promise.all([clientTotals(c, range(7, 0), fx), clientTotals(c, range(14, 7), fx)]);
+    if (!cur.ok || !prev.ok) continue; // accounts in currencies we can't convert today
+    if (!cur.spend && !prev.spend) continue;
+    const revenue = cur.revenue > 0 || prev.revenue > 0;
     rows.push({
       clientId: c.id,
       name: c.name,
-      spend,
-      prevSpend,
-      value: revenue ? Number(cur._sum.revenue ?? 0) : cur._sum.conversions ?? 0,
-      prevValue: revenue ? Number(prev._sum.revenue ?? 0) : prev._sum.conversions ?? 0,
+      spend: cur.spend,
+      prevSpend: prev.spend,
+      value: revenue ? cur.revenue : cur.results,
+      prevValue: revenue ? prev.revenue : prev.results,
       revenue,
-      currency: c.currency ?? c.adAccounts[0]?.currency ?? null,
+      currency: cur.currency,
     });
   }
   return rows.length ? { key: local.date, rows } : null;
@@ -329,12 +363,11 @@ async function briefingData(workspaceId: string, now: Date, date: string): Promi
     .map((e) => ({ clientId: e.clientId, line: `<strong>${escapeHtml(e.campaignName)}</strong>: ${escapeHtml(e.summary)} · ${who(e)}` }));
 
   const spend = [];
+  const fx = await fxFor(clients);
   for (const c of clients) {
-    const ids = c.adAccounts.map((a) => a.id);
-    if (!ids.length) continue;
-    const s = await prisma.campaignMetrics.aggregate({ where: { campaign: { adAccountId: { in: ids } }, date: { gte: new Date(today.getTime() - DAY), lt: today } }, _sum: { spend: true, revenue: true, conversions: true } });
-    const amount = Number(s._sum.spend ?? 0);
-    if (amount > 0) spend.push({ clientId: c.id, name: c.name, spend: amount, revenue: Number(s._sum.revenue ?? 0), results: s._sum.conversions ?? 0, currency: c.currency ?? c.adAccounts[0]?.currency ?? null });
+    if (!c.adAccounts.length) continue;
+    const t = await clientTotals(c, { gte: new Date(today.getTime() - DAY), lt: today }, fx);
+    if (t.ok && t.spend > 0) spend.push({ clientId: c.id, name: c.name, spend: t.spend, revenue: t.revenue, results: t.results, currency: t.currency });
   }
   spend.sort((a, b) => b.spend - a.spend);
 

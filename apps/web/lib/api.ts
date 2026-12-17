@@ -738,7 +738,8 @@ export interface ClientInput {
   currency?: string | null;
 }
 
-export type PacingStatus = "ON_TRACK" | "AHEAD" | "BEHIND" | "NO_BUDGET" | "NO_SPEND";
+/** CURRENCY: spend is in a currency that couldn't be converted to the budget's today. */
+export type PacingStatus = "ON_TRACK" | "AHEAD" | "BEHIND" | "NO_BUDGET" | "NO_SPEND" | "CURRENCY";
 
 export interface ClientPacing {
   clientId: string;
@@ -746,13 +747,21 @@ export interface ClientPacing {
   short: string;
   monthlyBudget: number | null;
   currency: string | null;
-  /** The client's accounts use more than one currency (spend is a raw sum). */
+  /** The client's accounts use more than one currency. */
   mixedCurrency: boolean;
+  /** Currencies of the client's ad accounts. */
+  accountCurrencies: string[];
+  /** Some spend was converted into `currency` at today's rate. */
+  converted: boolean;
+  /** Spend per account currency, before conversion. */
+  spentNative: Array<{ currency: string | null; amount: number }>;
   spent: number;
   spentPct: number | null;
   projected: number;
   projectedPct: number | null;
   status: PacingStatus;
+  /** Already spent past the monthly budget. */
+  overBudget: boolean;
   /** Day of month the budget runs out at the current rate (AHEAD only). */
   runOutDay: number | null;
   /** Budget projected to go unspent (BEHIND only). */

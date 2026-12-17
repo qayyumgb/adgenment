@@ -3,6 +3,7 @@ import { prisma } from "../lib/prisma";
 import { decryptToken, encryptToken } from "../lib/crypto";
 import { assertClientAccess, type Access } from "../lib/access";
 import { computePacing } from "./pacing.service";
+import { converter } from "../lib/fx";
 import { BILLING_SELECT, hasFeature } from "../lib/plans";
 
 /**
@@ -123,14 +124,28 @@ export async function clientReport(opts: { workspaceId: string; clientId: string
   const ids = accounts.map((a) => a.id);
   const [rows, campaigns] = await Promise.all([
     ids.length ? prisma.campaignMetrics.findMany({ where: { campaign: { adAccountId: { in: ids } }, date: { gte: prevStart, lt: new Date(today.getTime() + DAY) } }, select: { campaignId: true, date: true, spend: true, impressions: true, clicks: true, conversions: true, revenue: true } }) : [],
-    ids.length ? prisma.campaign.findMany({ where: { adAccountId: { in: ids } }, select: { id: true, name: true, platform: true, status: true } }) : [],
+    ids.length ? prisma.campaign.findMany({ where: { adAccountId: { in: ids } }, select: { id: true, name: true, platform: true, status: true, adAccountId: true } }) : [],
   ]);
+
+  // One currency for the report: the client's, else its accounts' only one,
+  // else the first. Spend from accounts in another currency is converted at
+  // today's rate; with no rate it is left out rather than added as if equal.
+  const currencies = [...new Set(accounts.map((a) => a.currency).filter((c): c is string => !!c))];
+  const currency = client.currency ?? currencies[0] ?? null;
+  const fx = await converter([currency, ...currencies]);
+  const accountCurrency = new Map(accounts.map((a) => [a.id, a.currency]));
+  const campaignCurrency = new Map(campaigns.map((c) => [c.id, accountCurrency.get(c.adAccountId) ?? null]));
+  const inCurrency = (r: (typeof rows)[number]) => {
+    const from = campaignCurrency.get(r.campaignId) ?? null;
+    return { ...r, spend: fx(Number(r.spend), from, currency) ?? 0, revenue: fx(Number(r.revenue), from, currency) ?? 0 };
+  };
 
   const cur = zero();
   const prev = zero();
   const byDay = new Map<string, Sum>();
   const byCampaign = new Map<string, Sum>();
-  for (const r of rows) {
+  for (const raw of rows) {
+    const r = inCurrency(raw);
     if (r.date >= start) {
       add(cur, r);
       const k = r.date.toISOString().slice(0, 10);
@@ -173,12 +188,11 @@ export async function clientReport(opts: { workspaceId: string; clientId: string
     if (p?.monthlyBudget) pacing = { month: month.month, monthlyBudget: p.monthlyBudget, spent: p.spent, projected: p.projected, status: p.status };
   }
 
-  const currencies = [...new Set(accounts.map((a) => a.currency).filter(Boolean))];
   const synced = accounts.map((a) => a.lastSyncedAt?.getTime() ?? 0).filter(Boolean);
   return {
     agency: workspace.name,
     client: client.name,
-    currency: client.currency ?? (currencies.length === 1 ? currencies[0] : null),
+    currency,
     days,
     from: start.toISOString().slice(0, 10),
     to: today.toISOString().slice(0, 10),

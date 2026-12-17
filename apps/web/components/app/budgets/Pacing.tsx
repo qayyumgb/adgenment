@@ -23,19 +23,34 @@ const STATUS: Record<PacingStatus, { label: string; tone: PillTone }> = {
   BEHIND: { label: "Behind", tone: "warn" },
   NO_BUDGET: { label: "No budget", tone: "neutral" },
   NO_SPEND: { label: "No spend", tone: "neutral" },
+  CURRENCY: { label: "Can't compare", tone: "neutral" },
 };
+
+/** "Includes PKR 1,077, converted to USD at today's rate" when spend was converted. */
+function convertedLabel(r: ClientPacing): string | undefined {
+  if (!r.converted || !r.currency) return undefined;
+  const other = r.spentNative.filter((n) => n.currency && n.currency !== r.currency);
+  if (!other.length) return undefined;
+  return `Includes ${other.map((n) => `${n.currency} ${Math.round(n.amount).toLocaleString("en-US")}`).join(" + ")}, converted to ${r.currency} at today’s rate`;
+}
 
 function BudgetDialog({ row, onClose, onSaved }: { row: ClientPacing | null; onClose: () => void; onSaved: () => void }) {
   const api = useApiClient();
   const [value, setValue] = useState("");
+  const [currency, setCurrency] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => setValue(row?.monthlyBudget ? String(row.monthlyBudget) : ""), [row]);
+  useEffect(() => {
+    setValue(row?.monthlyBudget ? String(row.monthlyBudget) : "");
+    setCurrency(row?.currency ?? row?.accountCurrencies[0] ?? "USD");
+  }, [row]);
+  // The budget's currency: the client's now, or any of its ad accounts'.
+  const choices = [...new Set([row?.currency, ...(row?.accountCurrencies ?? [])].filter((c): c is string => !!c))];
   const n = Number(value);
   const save = async (clear = false) => {
     if (!row) return;
     setBusy(true);
     try {
-      await api.updateClient(row.clientId, { monthlyBudget: clear ? null : Math.round(n * 100) / 100 });
+      await api.updateClient(row.clientId, { monthlyBudget: clear ? null : Math.round(n * 100) / 100, ...(!clear && currency && currency !== row.currency ? { currency } : {}) });
       toast.success(clear ? "Monthly budget removed" : "Monthly budget saved");
       onSaved();
       onClose();
@@ -72,9 +87,23 @@ function BudgetDialog({ row, onClose, onSaved }: { row: ClientPacing | null; onC
         Spend cap for each calendar month
         <span className="flex h-10 items-center gap-2 rounded-ctl border border-line-2 bg-surface px-3 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft">
           <input type="number" inputMode="decimal" min={1} value={value} onChange={(e) => setValue(e.target.value)} className="min-w-0 flex-1 border-0 bg-transparent tabular-nums outline-none" autoFocus />
-          <span className="text-ink-3">{row?.currency ?? ""} / month</span>
+          {choices.length > 1 ? (
+            <select aria-label="Budget currency" value={currency} onChange={(e) => setCurrency(e.target.value)} className="border-0 bg-transparent text-ink-2 outline-none">
+              {choices.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-ink-3">{currency}</span>
+          )}
+          <span className="text-ink-3">/ month</span>
         </span>
-        <span className="text-xs font-normal text-ink-2">Used for pacing and “fit to the monthly budget”. It doesn’t change anything on the platforms by itself.</span>
+        <span className="text-xs font-normal text-ink-2">
+          Used for pacing and “fit to the monthly budget”. It doesn’t change anything on the platforms by itself.
+          {choices.length > 1 ? " Spend in other currencies is converted at today’s rate." : ""}
+        </span>
       </label>
     </Dialog>
   );
@@ -85,10 +114,14 @@ export function PacingGrid({ data, loading, onPlan, onChanged }: { data: PacingR
   const [editing, setEditing] = useState<ClientPacing | null>(null);
   const canSetBudget = access.can("clients");
   const monthName = data ? new Date(`${data.month}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" }) : "";
-  const money = (n: number, c: string | null) => fmtMoney(n, c, { whole: true });
+  const money = (n: number, c: string | null) => fmtMoney(n, c, { whole: Math.abs(n) >= 100 });
   const note = (r: ClientPacing) =>
-    r.status === "AHEAD" && r.runOutDay
+    r.overBudget && r.monthlyBudget != null
+      ? `Over budget by ${money(r.spent - r.monthlyBudget, r.currency)}`
+      : r.status === "AHEAD" && r.runOutDay
       ? `Runs out ${r.runOutDay} ${monthName.slice(0, 3)} at today’s rate`
+      : r.status === "CURRENCY"
+        ? "Exchange rate unavailable right now, so spend can’t be compared. Try again later."
       : r.status === "BEHIND" && r.unspentProjected
         ? `${money(r.unspentProjected, r.currency)} would go unspent`
         : r.status === "ON_TRACK"
@@ -98,7 +131,7 @@ export function PacingGrid({ data, loading, onPlan, onChanged }: { data: PacingR
             : "No spend yet this month";
 
   const columns: GridColumn<ClientPacing>[] = [
-    { id: "name", label: "Client", width: 200, grow: 1, sortValue: (r) => r.name, render: (r) => <CellText strong sub={r.mixedCurrency ? "Accounts in different currencies (raw sum)" : undefined}>{r.name}</CellText> },
+    { id: "name", label: "Client", width: 200, grow: 1, sortValue: (r) => r.name, render: (r) => <CellText strong sub={convertedLabel(r)}>{r.name}</CellText> },
     {
       id: "budget",
       label: `${monthName} budget`,

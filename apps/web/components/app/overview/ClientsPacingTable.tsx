@@ -31,14 +31,18 @@ const STATUS_LABEL: Record<ClientPacing["status"], string> = {
   BEHIND: "Behind",
   NO_BUDGET: "No monthly budget",
   NO_SPEND: "No spend yet",
+  CURRENCY: "Can't compare currencies",
 };
 
 function note(p: ClientPacing | null, monthShort: string, currency: string | null): { text: string; dot: string } {
   if (!p) return { text: "Assign these ad accounts to a client", dot: "bg-warn" };
-  const mixed = p.mixedCurrency ? " · mixed currencies" : "";
+  const mixed = p.converted ? " · converted at today's rate" : "";
   switch (p.status) {
     case "AHEAD":
+      if (p.overBudget) return { text: `Over the monthly budget${mixed}`, dot: "bg-neg" };
       return { text: `Budget runs out ${p.runOutDay ?? "early"} ${monthShort}${mixed}`, dot: "bg-neg" };
+    case "CURRENCY":
+      return { text: "Exchange rate unavailable right now", dot: "bg-ink-3" };
     case "BEHIND":
       return { text: `Underspending by ${fmtMoney(p.unspentProjected ?? 0, p.currency ?? currency, { whole: true })} this month${mixed}`, dot: "bg-warn" };
     case "ON_TRACK":

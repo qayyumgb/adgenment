@@ -3,7 +3,7 @@ import { prisma } from "../lib/prisma";
 import { lockedWorkspaceIds } from "../lib/plans";
 import type { Access } from "../lib/access";
 import { accountStatus } from "./connections.service";
-import { computePacing } from "./pacing.service";
+import { computePacing, convertedNote } from "./pacing.service";
 import { changeLog } from "./change-log.service";
 import { localParts } from "./notifications.service";
 import { trialReminders } from "./billing.service";
@@ -104,10 +104,13 @@ async function pacingAlerts(workspaceId: string, now: Date): Promise<Found[]> {
         dedupeKey: `pacing:${c.clientId}:${p.month}:${c.status}`,
         kind: "PACING",
         severity: ahead ? "WARNING" : "INFO",
-        title: ahead ? `On pace to overspend${c.runOutDay ? `, running out around day ${c.runOutDay}` : ""}` : "On pace to underspend",
-        detail: ahead
-          ? `Projected ${money(c.projected, c.currency)} of the ${money(c.monthlyBudget!, c.currency)} monthly budget (${money(c.spent, c.currency)} spent so far).`
-          : `Projected ${money(c.projected, c.currency)} of ${money(c.monthlyBudget!, c.currency)}, leaving ${money(c.unspentProjected ?? 0, c.currency)} unspent.`,
+        title: c.overBudget ? "Over the monthly budget" : ahead ? `On pace to overspend${c.runOutDay ? `, running out around day ${c.runOutDay}` : ""}` : "On pace to underspend",
+        detail:
+          (c.overBudget
+            ? `${money(c.spent, c.currency)} spent of the ${money(c.monthlyBudget!, c.currency)} monthly budget, on pace for ${money(c.projected, c.currency)}.`
+            : ahead
+              ? `Projected ${money(c.projected, c.currency)} of the ${money(c.monthlyBudget!, c.currency)} monthly budget (${money(c.spent, c.currency)} spent so far).`
+              : `Projected ${money(c.projected, c.currency)} of ${money(c.monthlyBudget!, c.currency)}, leaving ${money(c.unspentProjected ?? 0, c.currency)} unspent.`) + convertedNote(c),
         groupLabel: c.name,
         clientId: c.clientId,
         actions: [{ type: "link", label: "Open Budgets", href: "/budgets" }, ...(ahead && !capOn ? [{ type: "link" as const, label: "Turn on the cap rule", href: "/settings?tab=ai#automation" }] : [])],
