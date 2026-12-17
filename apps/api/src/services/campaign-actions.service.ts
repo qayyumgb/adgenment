@@ -12,6 +12,7 @@ import { Prisma, type Ad, type AdAccount, type AdSet, type Campaign } from "@pri
 import { prisma } from "../lib/prisma";
 import { metaService, type MetaScheduleBlock } from "./meta.service";
 import { friendlyMetaError, isMetaError } from "../lib/meta-errors";
+import { noteMetaWrite } from "./meta-security.service";
 
 export type CampaignWithAccount = Campaign & { adAccount: AdAccount };
 
@@ -79,9 +80,12 @@ export async function setDailyBudget(c: CampaignWithAccount, amount: number): Pr
     }
   } catch (err) {
     const e = platformError(err);
+    await noteMetaWrite(c.adAccount, err);
     console.error(`[campaign-actions] budget ${c.id} → ${amount} failed: ${e.detail ?? e.message}`);
     throw e;
   }
+  // A write that worked clears an earlier Meta security-check flag.
+  await noteMetaWrite(c.adAccount, null);
 
   await prisma.campaign.update({
     where: { id: c.id },
@@ -121,9 +125,12 @@ export async function setAdSchedule(c: CampaignWithAccount, schedule: MetaSchedu
     await metaService.updateAdSet(metaService.decryptToken(c.adAccount.accessToken), c.externalAdSetId!, { schedule });
   } catch (err) {
     const e = platformError(err);
+    await noteMetaWrite(c.adAccount, err);
     console.error(`[campaign-actions] schedule ${c.id} failed: ${e.detail ?? e.message}`);
     throw e;
   }
+  // A write that worked clears an earlier Meta security-check flag.
+  await noteMetaWrite(c.adAccount, null);
 }
 
 /** Rename on Meta (campaign + our single ad set, as PUT /campaigns/:id does), then locally. */
@@ -136,9 +143,12 @@ export async function setName(c: CampaignWithAccount, name: string): Promise<voi
     if (c.externalAdSetId) await metaService.updateAdSet(token, c.externalAdSetId, { name: `${name} — Ad Set` });
   } catch (err) {
     const e = platformError(err);
+    await noteMetaWrite(c.adAccount, err);
     console.error(`[campaign-actions] rename ${c.id} failed: ${e.detail ?? e.message}`);
     throw e;
   }
+  // A write that worked clears an earlier Meta security-check flag.
+  await noteMetaWrite(c.adAccount, null);
   await prisma.campaign.update({ where: { id: c.id }, data: { name } });
 }
 
@@ -153,9 +163,12 @@ export async function setStatus(c: CampaignWithAccount, status: "ACTIVE" | "PAUS
     if (c.externalAdSetId) await metaService.updateAdSet(token, c.externalAdSetId, { status });
   } catch (err) {
     const e = platformError(err);
+    await noteMetaWrite(c.adAccount, err);
     console.error(`[campaign-actions] status ${c.id} → ${status} failed: ${e.detail ?? e.message}`);
     throw e;
   }
+  // A write that worked clears an earlier Meta security-check flag.
+  await noteMetaWrite(c.adAccount, null);
 
   await prisma.campaign.update({ where: { id: c.id }, data: { status } });
   if (c.externalAdSetId) {
@@ -205,9 +218,12 @@ export async function setAdSetStatus(c: CampaignWithAccount, s: AdSet, status: "
     await metaService.updateAdSet(token, s.externalId, { status });
   } catch (err) {
     const e = platformError(err);
+    await noteMetaWrite(c.adAccount, err);
     console.error(`[campaign-actions] ad set ${s.id} → ${status} failed: ${e.detail ?? e.message}`);
     throw e;
   }
+  // A write that worked clears an earlier Meta security-check flag.
+  await noteMetaWrite(c.adAccount, null);
   // A resumed ad set still doesn't deliver while its campaign is paused.
   const effectiveStatus = status === "ACTIVE" && c.status !== "ACTIVE" ? "CAMPAIGN_PAUSED" : status;
   await prisma.adSet.update({ where: { id: s.id }, data: { status: effectiveStatus === status ? status : "PAUSED", effectiveStatus } });
@@ -224,9 +240,12 @@ export async function setAdSetDailyBudget(c: CampaignWithAccount, s: AdSet, amou
     await metaService.updateAdSet(token, s.externalId, { dailyBudget: amount });
   } catch (err) {
     const e = platformError(err);
+    await noteMetaWrite(c.adAccount, err);
     console.error(`[campaign-actions] ad set budget ${s.id} → ${amount} failed: ${e.detail ?? e.message}`);
     throw e;
   }
+  // A write that worked clears an earlier Meta security-check flag.
+  await noteMetaWrite(c.adAccount, null);
   const value = new Prisma.Decimal(amount.toFixed(2));
   await prisma.adSet.update({ where: { id: s.id }, data: { dailyBudget: value } });
   // Advertix publishes one ad set per campaign and shows its budget as the campaign's.
@@ -241,9 +260,12 @@ export async function setAdStatus(c: CampaignWithAccount, ad: Ad, status: "ACTIV
     await metaService.updateAdStatus(token, ad.externalId, status);
   } catch (err) {
     const e = platformError(err);
+    await noteMetaWrite(c.adAccount, err);
     console.error(`[campaign-actions] ad ${ad.id} → ${status} failed: ${e.detail ?? e.message}`);
     throw e;
   }
+  // A write that worked clears an earlier Meta security-check flag.
+  await noteMetaWrite(c.adAccount, null);
   // A resumed ad still doesn't deliver while its ad set or campaign is off.
   const parent = await prisma.adSet.findUnique({ where: { id: ad.adSetId }, select: { status: true, effectiveStatus: true } });
   const effectiveStatus =

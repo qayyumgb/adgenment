@@ -13,6 +13,7 @@ import { metaService, type MetaTargeting } from "../services/meta.service";
 import { ensureImageOnAccount, resolveGeoOverlaps } from "../services/meta-publish.service";
 import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
 import { changeLog } from "../services/change-log.service";
+import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
 import { metaEndTime, metaStartTime } from "../lib/schedule-time";
 
@@ -482,6 +483,7 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
               message: "Couldn't save this change on Meta — nothing was changed.",
               detail: err instanceof Error ? err.message : String(err),
             };
+        await noteMetaWrite(existing.adAccount, err);
         console.error(`[campaigns/update] Meta update failed: ${friendly.detail}`);
         return res
           .status(friendly.status)
@@ -1334,6 +1336,7 @@ router.post(
           .catch((err) => console.error("[campaigns/publish] linking library creative failed (non-fatal):", err));
       }
       refreshStructure(campaign.id);
+      await noteMetaWrite(campaign.adAccount, null);
 
       return res.status(201).json({
         success: true,
@@ -1351,6 +1354,8 @@ router.post(
       const stepRaw = `[${publishStep}] ${raw}`;
       // Roll back any Meta-side objects we already created
       await rollback();
+      // Meta's security lock: flag the account (Connections, alerts, email).
+      await noteMetaWrite(campaign.adAccount, err);
       // …but show the user a plain, actionable message.
       const friendly = isMetaError(err)
         ? friendlyMetaError(err)
@@ -1474,6 +1479,7 @@ router.post(
             .updateCampaignStatus(token, id, previous)
             .catch(() => undefined);
         }
+        await noteMetaWrite(campaign.adAccount, err);
         const friendly = isMetaError(err)
           ? friendlyMetaError(err)
           : {
@@ -1505,6 +1511,7 @@ router.post(
         });
       }
       refreshStructure(campaign.id);
+      await noteMetaWrite(campaign.adAccount, null);
       res.json({ success: true, campaign: updated });
     } catch (err) {
       next(err);

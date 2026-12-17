@@ -6,6 +6,7 @@ import { parseClientScope } from "../lib/clients";
 import { getAccess } from "../lib/access";
 import { prisma } from "../lib/prisma";
 import { acceptPending, connectionsOverview, ConnectionError, CONNECTABLE, disconnectPlatform, discardPending, pendingView, recheckMetaHealth, setArchived, setAutoSync, syncAll } from "../services/connections.service";
+import { clearMetaSecurityCheck } from "../services/meta-security.service";
 
 /**
  * Connections (plan A13): platforms, ad accounts with a status each, the
@@ -89,6 +90,22 @@ router.post("/accounts/:id/sync", async (req: Request, res: Response, next: Next
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : "Sync failed" });
     }
+  } catch (err) {
+    fail(res, err, next);
+  }
+});
+
+/**
+ * POST /connections/accounts/:id/security-check/clear — "I've completed Meta's
+ * check". Meta can't be asked whether the lock is gone, so take the user's
+ * word; if it isn't, the next publish or edit fails and flags it again.
+ */
+router.post("/accounts/:id/security-check/clear", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const workspace = await requireWorkspace(req.dbUserId!);
+    const account = await prisma.adAccount.findFirst({ where: { id: req.params.id, workspaceId: workspace.id, platform: "META" }, select: { id: true } });
+    if (!account) return res.status(404).json({ error: "Ad account not found" });
+    res.json({ cleared: await clearMetaSecurityCheck(account.id) });
   } catch (err) {
     fail(res, err, next);
   }

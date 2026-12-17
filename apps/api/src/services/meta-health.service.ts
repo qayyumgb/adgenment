@@ -397,6 +397,54 @@ export const metaHealthService = new MetaHealthService();
 const HEALTH_CACHE_MS = 5 * 60 * 1000;
 const healthCache = new Map<string, { report: MetaHealthReport; expires: number }>();
 
+/** Drop an account's cached report, so the next read reflects what was just stored. */
+export function forgetHealth(accountDbId: string): void {
+  healthCache.delete(accountDbId);
+}
+
+/* ── Meta security check ("Please authenticate your account") ────────────── */
+// Meta locks creating and editing ads on an account when it suspects someone
+// else got in (code 31 / subcode 3858385). Nothing in the Graph API reports
+// the lock, so Advertix only learns of it when a write fails. That failure is
+// saved as `securityCheck` in the account's metadata, next to the stored
+// report, and shown as a check of its own until a write on the account works
+// again or the user says they've completed Meta's step.
+
+export const SECURITY_CHECK_CODE = "META_SECURITY_CHECK";
+export type SecurityFlag = { at: string };
+
+/** The saved security-check flag on an account's metadata, or null. */
+export function securityFlag(metadata: unknown): SecurityFlag | null {
+  const f = (metadata as { securityCheck?: unknown } | null)?.securityCheck;
+  return f && typeof f === "object" && typeof (f as SecurityFlag).at === "string" ? (f as SecurityFlag) : null;
+}
+
+/** Meta Ads Manager on this ad account ("act_123" or "123"). */
+export function adsManagerUrl(adAccountId: string): string {
+  return `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${encodeURIComponent(adAccountId.replace(/^act_/, ""))}`;
+}
+
+function securityCheckItem(adAccountId: string): HealthCheck {
+  return {
+    status: "error",
+    code: SECURITY_CHECK_CODE,
+    title: "Meta security check: confirm it's you",
+    message:
+      "Meta has locked creating and editing ads on this account until someone confirms it's really them. The person who connected it should open it in Ads Manager and complete \"Authenticate your account\" (usually a login code or ID check). Ads already running keep running, and syncing still works.",
+    action: "Open Ads Manager",
+    actionUrl: adsManagerUrl(adAccountId),
+    // Reads still work, so this doesn't stop syncing; it stops publishing.
+    blocking: false,
+  };
+}
+
+/** The report with the security check added (first) when the account is flagged. */
+export function withSecurityFlag(report: MetaHealthReport, flag: SecurityFlag | null, adAccountId: string): MetaHealthReport & { securityCheck?: SecurityFlag } {
+  const rest = report.checks.filter((c) => c.code !== SECURITY_CHECK_CODE);
+  if (!flag) return { ...report, checks: rest };
+  return { ...report, overall: "blocked", canPublish: false, checks: [securityCheckItem(adAccountId), ...rest], securityCheck: flag };
+}
+
 /**
  * Run (or reuse a cached) health report for one of the workspace's AdAccounts,
  * persisting the latest report on the row. `force` bypasses the cache.
@@ -415,7 +463,8 @@ export async function healthForAdAccount(
   }
 
   const token = metaService.decryptToken(account.accessToken);
-  const report = await metaHealthService.runAllChecks(token, account.accountId);
+  // A fresh check can't see Meta's security lock, so keep the saved one.
+  const report = withSecurityFlag(await metaHealthService.runAllChecks(token, account.accountId), securityFlag(account.metadata), account.accountId);
 
   healthCache.set(accountDbId, {
     report,

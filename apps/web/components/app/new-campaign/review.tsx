@@ -66,6 +66,20 @@ function PreflightPanel({ preflight, onEdit }: { preflight: Preflight; onEdit: (
   const n = result.merged.length;
   return (
     <>
+      {result.securityCheck && (
+        <div role="alert" className="rounded-card border border-l-4 border-neg/30 border-l-neg bg-neg-soft p-4">
+          <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+            <AlertCircle size={18} className="flex-none text-neg" aria-hidden="true" />
+            Meta asked for a security check on this ad account
+          </p>
+          <p className="mt-1.5 pl-[26px] text-[13px] text-ink-2">
+            Since {new Date(result.securityCheck.since).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, Meta has refused new ads here until the person who connected the account confirms it&apos;s them in Ads Manager (&ldquo;Authenticate your account&rdquo;). If that&apos;s done, publish as usual; if not, publishing will fail.
+          </p>
+          <a href={result.securityCheck.url} target="_blank" rel="noopener noreferrer" className="mt-2 ml-[26px] inline-flex items-center gap-1 text-[13px] font-semibold text-brand no-underline hover:text-brand-hover">
+            Open Ads Manager <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        </div>
+      )}
       {result.issues.length > 0 && (
         <div role="alert" className="rounded-card border border-l-4 border-warn/30 border-l-warn bg-warn-soft p-4">
           <p className="flex items-center gap-2 text-sm font-semibold text-ink">

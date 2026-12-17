@@ -5,7 +5,7 @@ import { requireAuth } from "../middleware/auth";
 import { prisma } from "../lib/prisma";
 import { getUserWorkspace, requireWorkspace } from "../lib/workspace";
 import { metaService, parseSignedRequest } from "../services/meta.service";
-import { handleMetaDeauthorize, healthForAdAccount, type MetaHealthReport } from "../services/meta-health.service";
+import { adsManagerUrl, handleMetaDeauthorize, healthForAdAccount, securityFlag, type MetaHealthReport } from "../services/meta-health.service";
 import { syncService } from "../services/sync.service";
 import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
 import { recheckMetaHealth, stageConnection } from "../services/connections.service";
@@ -608,7 +608,10 @@ router.post(
         targeting: targeting as Parameters<typeof metaPublishPreflight>[0]["targeting"],
         creative: creative as Parameters<typeof metaPublishPreflight>[0]["creative"],
       });
-      res.json(result);
+      // Meta's security lock from an earlier failure. Not an issue that blocks the
+      // button: once the check is done in Ads Manager, publishing is how we find out.
+      const flag = securityFlag(account.metadata);
+      res.json(flag ? { ...result, securityCheck: { since: flag.at, url: adsManagerUrl(account.accountId) } } : result);
     } catch (err) {
       next(err);
     }

@@ -3,6 +3,7 @@ import { prisma } from "../lib/prisma";
 import { lockedWorkspaceIds } from "../lib/plans";
 import type { Access } from "../lib/access";
 import { accountStatus } from "./connections.service";
+import { adsManagerUrl, securityFlag } from "./meta-health.service";
 import { computePacing, convertedNote } from "./pacing.service";
 import { changeLog } from "./change-log.service";
 import { localParts } from "./notifications.service";
@@ -79,6 +80,9 @@ async function accountAlerts(workspaceId: string, now: Date): Promise<Found[]> {
       out.push({ ...base, dedupeKey: `access:${a.id}:expired`, kind: "ACCESS", severity: "CRITICAL", title: s.detail === "Removed on Facebook" ? "Access removed" : "Access expired", detail: `${s.detail ?? "Access expired"}. Spend and results stopped syncing; reconnect to resume.`, actions: [{ type: "link", label: "Reconnect", href: "/connections?filter=attention" }] });
     } else if (s.status === "TOKEN_EXPIRING") {
       out.push({ ...base, dedupeKey: `access:${a.id}:soon`, kind: "ACCESS", severity: "WARNING", title: s.detail ?? "Access expires soon", detail: "Reconnect before it expires so syncing doesn't stop.", actions: [{ type: "link", label: "Reconnect", href: "/connections?filter=attention" }] });
+    } else if (s.status === "BLOCKED" && securityFlag(a.metadata)) {
+      // Meta's security lock: someone has to act in Ads Manager, not in Advertix.
+      out.push({ ...base, dedupeKey: `account:${a.id}:security`, kind: "ACCOUNT", severity: "CRITICAL", title: "Meta security check: confirm it's you", detail: "Meta has locked creating and editing ads on this account until the person who connected it confirms it's them in Ads Manager (\"Authenticate your account\"). Ads already running keep running.", actions: [{ type: "link", label: "Open Ads Manager", href: adsManagerUrl(a.accountId) }, CONNECTIONS] });
     } else if (s.status === "BLOCKED") {
       out.push({ ...base, dedupeKey: `account:${a.id}:blocked`, kind: "ACCOUNT", severity: "CRITICAL", title: s.detail ?? "Account needs attention", detail: "The ad platform reports a problem that can stop delivery. Connections shows what to fix.", actions: [CONNECTIONS] });
     } else if (s.status === "PIXEL_ISSUE") {

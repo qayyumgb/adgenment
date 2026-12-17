@@ -2111,6 +2111,7 @@ export function useApiClient() {
     discardPendingConnection: (id: string) => apiFetch<{ success: boolean }>(`/connections/pending/${id}`, { method: "DELETE" }),
     syncConnections: (data: { platform?: Platform; clientId?: string | null } = {}) =>
       apiFetch<ConnectionSyncResult>(`/connections/sync${buildQuery({ clientId: data.clientId ?? undefined })}`, { method: "POST", body: JSON.stringify({ platform: data.platform }) }),
+    clearMetaSecurityCheck: (id: string) => apiFetch<{ cleared: boolean }>(`/connections/accounts/${id}/security-check/clear`, { method: "POST" }),
     syncAdAccount: (id: string) => apiFetch<{ ok: boolean; campaigns: number; metrics: number }>(`/connections/accounts/${id}/sync`, { method: "POST" }),
     archiveAdAccount: (id: string) => apiFetch<{ id: string; archivedAt: string | null }>(`/connections/accounts/${id}/archive`, { method: "POST" }),
     restoreAdAccount: (id: string) => apiFetch<{ id: string; archivedAt: string | null }>(`/connections/accounts/${id}/restore`, { method: "POST" }),
@@ -2637,6 +2638,8 @@ export interface MetaPublishCheck {
   /** Locations that sat inside another selected one and get folded in at
    *  publish (no audience change: Meta ORs locations together). */
   merged: string[];
+  /** Meta locked changes on the ad account after an earlier failure ("Authenticate your account"). Not blocking: publishing after the check is done clears it. */
+  securityCheck?: { since: string; url: string };
 }
 
 export type MetaCallToAction =

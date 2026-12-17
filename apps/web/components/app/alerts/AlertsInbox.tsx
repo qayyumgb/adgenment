@@ -66,6 +66,11 @@ function Inbox({ open, onClose, onChanged }: { open: boolean; onClose: () => voi
 
   const run = async (a: AppAlert, x: AlertAction) => {
     if (x.type === "link") {
+      // Outside pages (Meta Ads Manager) open in a new tab and keep the inbox open.
+      if (/^https?:\/\//.test(x.href)) {
+        window.open(x.href, "_blank", "noopener,noreferrer");
+        return;
+      }
       onClose();
       router.push(x.href);
       return;

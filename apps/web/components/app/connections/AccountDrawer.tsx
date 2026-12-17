@@ -68,6 +68,22 @@ function HealthReport({ accountId, status, focusPixel, onRefreshed }: { accountI
       setBusy(false);
     }
   };
+  // "I've completed Meta's check": Meta can't be asked, so this takes the user's word;
+  // if the lock is still on, the next publish flags it again.
+  const clearSecurity = async () => {
+    setBusy(true);
+    try {
+      await api.clearMetaSecurityCheck(accountId);
+      setReport(await api.getMetaHealth(accountId));
+      setError(null);
+      onRefreshed();
+      toast.success("Marked as done. Publishing on this account is back on.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't check this account.");
+    } finally {
+      setBusy(false);
+    }
+  };
   const problems = (report?.checks ?? []).filter((c) => c.status !== "ok").sort((a, b) => Number(focusPixel && /PIXEL/.test(b.code)) - Number(focusPixel && /PIXEL/.test(a.code)));
   return (
     <section className="flex flex-col gap-2.5" aria-label="Meta health">
@@ -102,6 +118,11 @@ function HealthReport({ accountId, status, focusPixel, onRefreshed }: { accountI
                 ) : (
                   <span className="text-ink-2">{c.action}</span>
                 ))}
+              {c.code === "META_SECURITY_CHECK" && (
+                <Button variant="secondary" size="sm" className="mt-1 self-start" onClick={() => void clearSecurity()} disabled={busy}>
+                  I&apos;ve completed Meta&apos;s check
+                </Button>
+              )}
             </li>
           ))}
         </ul>
