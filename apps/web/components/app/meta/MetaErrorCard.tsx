@@ -12,7 +12,9 @@ import { Button, ButtonLink } from "@/components/app/ui";
 
 export default function MetaErrorCard({
   code,
+  title,
   message,
+  link,
   detail,
   step,
   onRetry,
@@ -20,7 +22,11 @@ export default function MetaErrorCard({
   fix,
 }: {
   code?: number;
+  /** Overrides the heading derived from `code`. */
+  title?: string;
   message: string;
+  /** An outside page where the problem gets fixed, e.g. Meta Ads Manager; opens in a new tab. */
+  link?: { label: string; url: string };
   /** Meta's verbatim response, when the server passed it through. */
   detail?: string;
   /** Which server-side step failed, e.g. "create ad set". */
@@ -31,6 +37,7 @@ export default function MetaErrorCard({
   fix?: { label: string; onClick: () => void };
 }) {
   const t = translateMetaError(code, message);
+  const heading = title ?? t.title;
   const isReconnect = t.actionUrl?.includes("/connections");
 
   return (
@@ -38,12 +45,16 @@ export default function MetaErrorCard({
       <div className="flex items-start gap-3">
         <AlertCircle size={20} className="mt-0.5 flex-none text-neg" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-ink">{t.title}</p>
+          <p className="text-sm font-semibold text-ink">{heading}</p>
           <p className="mt-0.5 text-sm text-ink-2">{t.message}</p>
 
           <div className="mt-3 flex flex-wrap items-center gap-3">
             {/* Primary action — prefer explicit handlers, else the mapped URL */}
-            {fix && !onReconnect && !isReconnect ? (
+            {link ? (
+              <ButtonLink href={link.url} target="_blank" rel="noopener noreferrer" variant="primary" size="sm" className="hover:text-white">
+                {link.label} <ExternalLink size={14} aria-hidden="true" />
+              </ButtonLink>
+            ) : fix && !onReconnect && !isReconnect ? (
               <Button variant="primary" size="sm" onClick={fix.onClick}>
                 {fix.label}
               </Button>

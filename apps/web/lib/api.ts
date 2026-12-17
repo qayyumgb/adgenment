@@ -13,6 +13,10 @@ import toast from "react-hot-toast";
  * without them, a wrong guess is indistinguishable from a right one and the
  * only way to diagnose is to read server logs.
  */
+/** An external fix link from the server; only https links are followed. */
+const isAction = (v: unknown): v is { label: string; url: string } =>
+  typeof v === "object" && v !== null && typeof (v as { label?: unknown }).label === "string" && typeof (v as { url?: unknown }).url === "string" && (v as { url: string }).url.startsWith("https://");
+
 export class ApiError extends Error {
   readonly status: number;
   /** Verbatim upstream detail, e.g. "Meta code 3: (#3) Application does not…". */
@@ -22,10 +26,14 @@ export class ApiError extends Error {
   /** The campaign wizard step where the problem gets fixed ("audience",
    *  "ads", "budget", "goal"), when the server can tell. */
   readonly fixStep?: string;
+  /** A short heading for the error, when the server has a better one than "Meta error". */
+  readonly title?: string;
+  /** Where the problem gets fixed outside Advertix, e.g. Meta Ads Manager. */
+  readonly action?: { label: string; url: string };
 
   constructor(
     message: string,
-    opts: { status: number; detail?: string; step?: string; fixStep?: string }
+    opts: { status: number; detail?: string; step?: string; fixStep?: string; title?: string; action?: { label: string; url: string } }
   ) {
     super(message);
     this.name = "ApiError";
@@ -33,6 +41,8 @@ export class ApiError extends Error {
     this.detail = opts.detail;
     this.step = opts.step;
     this.fixStep = opts.fixStep;
+    this.title = opts.title;
+    this.action = opts.action;
   }
 }
 
@@ -1888,6 +1898,8 @@ export function useApiClient() {
           detail: typeof err.detail === "string" ? err.detail : undefined,
           step: typeof err.step === "string" ? err.step : undefined,
           fixStep: typeof err.fixStep === "string" ? err.fixStep : undefined,
+          title: typeof err.title === "string" ? err.title : undefined,
+          action: isAction(err.action) ? err.action : undefined,
         });
       }
       if ((options.method ?? "GET") !== "GET" && AI_ACTION.test(path)) window.dispatchEvent(new Event(CREDITS_CHANGED_EVENT));

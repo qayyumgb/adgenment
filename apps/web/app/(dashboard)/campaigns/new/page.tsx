@@ -65,7 +65,7 @@ export default function NewCampaignPage() {
   const [audienceLoaded, setAudienceLoaded] = useState<string | null>(null);
   const [step, setStep] = useState(1);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<{ message: string; detail?: string; step?: string; fixStep?: number } | null>(null);
+  const [error, setError] = useState<{ message: string; title?: string; action?: { label: string; url: string }; detail?: string; step?: string; fixStep?: number } | null>(null);
   const [done, setDone] = useState<LaunchResult | null>(null);
   const topRef = useRef<HTMLDivElement>(null);
 
@@ -255,6 +255,8 @@ export default function NewCampaignPage() {
     } catch (err) {
       setError({
         message: err instanceof Error ? err.message : "Publishing failed. Nothing was created on Meta — try again.",
+        title: err instanceof ApiError ? err.title : undefined,
+        action: err instanceof ApiError ? err.action : undefined,
         detail: err instanceof ApiError ? err.detail : undefined,
         step: err instanceof ApiError ? err.step : undefined,
         // The step where it gets fixed: from the server, or a step name it sent as `step`.
@@ -388,7 +390,9 @@ export default function NewCampaignPage() {
 
             {error && (
               <MetaErrorCard
+                title={error.title}
                 message={error.message}
+                link={error.action}
                 detail={error.detail}
                 step={error.step}
                 fix={error.fixStep ? { label: fixLabel(error.fixStep), onClick: () => go(error.fixStep!) } : undefined}

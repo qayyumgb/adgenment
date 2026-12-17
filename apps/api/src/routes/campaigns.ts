@@ -1372,21 +1372,39 @@ router.post(
       // `detail` + `step` let the UI show exactly what Meta said and which of
       // the five publish calls failed, without the user digging in server logs.
       // `fixStep`: the wizard step where this gets fixed, so the error card can take the user straight there.
+      // Whole words only: "age" must not match "Ads Manager", "page" must not match "message".
+      // Account-level problems (security check, permissions, access, payment) aren't fixed in
+      // any wizard step, so they get no "Fix in …" button.
       const said = `${friendly.message} ${friendly.detail ?? ""}`.toLowerCase();
-      const fixStep = /location|geo|countr|city|region|audience|targeting|age|gender|interest/.test(said)
-        ? "audience"
-        : /image|video|creative|thumbnail|page|link|url|call to action|headline|message/.test(said)
-          ? "ads"
-          : /budget|bid|schedule|start time|end time|spend/.test(said)
-            ? "budget"
-            : publishStep === "create ad creative" || publishStep === "create ad"
-              ? "ads"
-              : null;
+      const fixInAdsManager = "fixInAdsManager" in friendly && friendly.fixInAdsManager === true;
+      const accountLevel =
+        fixInAdsManager ||
+        (isMetaError(err) && [10, 31, 190, 200, 368, 2635].includes(err.metaCode)) ||
+        friendly.status === 401 ||
+        friendly.status === 402;
+      const fixStep = accountLevel
+        ? null
+        : /\b(locations?|geo\w*|countr(y|ies)|city|cities|regions?|audiences?|targeting|ages?|age_(min|max)|genders?|interests?)\b/.test(said)
+          ? "audience"
+          : /\b(images?|videos?|creatives?|thumbnails?|page|link|url|call to action|headline|message template|greeting)\b/.test(said)
+            ? "ads"
+            : /\b(budget|bid\w*|schedule|start time|end time|spend\w*)\b/.test(said)
+              ? "budget"
+              : publishStep === "create ad creative" || publishStep === "create ad"
+                ? "ads"
+                : null;
+      const act = campaign.adAccount.accountId.replace(/^act_/, "");
       return res.status(friendly.status).json({
         error: friendly.message,
         detail: friendly.detail,
         step: publishStep,
         fixStep,
+        ...(fixInAdsManager
+          ? {
+              title: "Meta needs to confirm it's you",
+              action: { label: "Open Ads Manager", url: `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${encodeURIComponent(act)}` },
+            }
+          : {}),
       });
     }
     void next; // satisfies lint when no fall-through next() is used

@@ -44,10 +44,24 @@ export const META_APP_REMOVED_MESSAGE = "Advertix was removed from this Facebook
  * used to) made those failures undiagnosable: the UI confidently stated one
  * cause while the real one stayed invisible. Always surface both.
  */
+/**
+ * Meta's security checkpoint on an ad account ("Please authenticate your
+ * account: We think someone may have tried to access your account…", code 31
+ * / subcode 3858385). Nothing Advertix sends can get past it: a person with
+ * access has to open Ads Manager and complete Meta's check. Until then every
+ * create or edit fails; ads already running keep running.
+ */
+export function isMetaAuthCheckpoint(err: unknown): boolean {
+  if (!isMetaError(err)) return false;
+  return err.metaSubcode === 3858385 || /authenticate your account/i.test(err.metaUserMessage ?? "");
+}
+
 export function friendlyMetaError(err: MetaError): {
   status: number;
   message: string;
   detail: string;
+  /** Set when the fix is in Meta Ads Manager, not in Advertix. */
+  fixInAdsManager?: true;
 } {
   const code = err.metaCode;
   const raw = err.metaUserMessage?.trim();
@@ -58,6 +72,16 @@ export function friendlyMetaError(err: MetaError): {
     message,
     detail,
   });
+
+  if (isMetaAuthCheckpoint(err)) {
+    return {
+      ...withDetail(
+        403,
+        "Meta has locked changes on this ad account until someone confirms it's really them (a security check, not a problem with this campaign). The person who connected the ad account should open it in Meta Ads Manager and complete the \"Authenticate your account\" step, usually a login code or ID confirmation. Ads already running keep running. Then publish again."
+      ),
+      fixInAdsManager: true,
+    };
+  }
 
   switch (code) {
     case 3:
