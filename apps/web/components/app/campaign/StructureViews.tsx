@@ -12,12 +12,12 @@ import { Button, Card, EmptyState, IconButton, Menu, MenuItem, Pill, PLATFORM_ME
 import { AdSetBudgetDialog } from "./AdSetBudgetDialog";
 import { AdTile } from "./AdTile";
 import { DELIVERY_TONE, adSetRead, ctrOf, deliveryLabel, roasOf, type CampaignStructureState } from "./structure";
-import { campaignOutcome, outcomeLabels } from "./metrics";
+import { campaignOutcome, isEngagement, outcomeLabels } from "./metrics";
 
 /** What an ad set counts as a result (its own goal, else the campaign's objective), and how many. */
 function resultOf(s: CampaignAdSet, objective: string | null | undefined) {
   const o = campaignOutcome(objective, [s.optimizationGoal]);
-  const n = o === "page_like" || o === "post_engagement" ? s.totals.engagements ?? 0 : s.totals.conversions;
+  const n = isEngagement(o) ? s.totals.engagements ?? 0 : s.totals.conversions;
   return { o, n, cost: n > 0 ? s.totals.spend / n : null };
 }
 

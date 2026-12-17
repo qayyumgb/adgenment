@@ -125,6 +125,8 @@ const DEFAULT_ORDER: Outcome[] = ["purchase", "lead", "conversation", "registrat
 const ENGAGEMENTS = {
   page_like: ["like"],
   post_engagement: ["post_engagement"],
+  // Read from the row's instagram_profile_visits field first (see metaResults).
+  profile_visit: ["instagram_profile_visits"],
 } as const;
 export type Engagement = keyof typeof ENGAGEMENTS;
 
@@ -135,6 +137,8 @@ export function engagementFor(goal: string | null | undefined): Engagement | nul
       return "page_like";
     case "POST_ENGAGEMENT":
       return "post_engagement";
+    case "PROFILE_VISIT":
+      return "profile_visit";
     default:
       return null;
   }
@@ -191,6 +195,7 @@ export function metaResults(
     actions?: MetaActions;
     action_values?: MetaActions;
     purchase_roas?: MetaActions;
+    instagram_profile_visits?: string | Array<{ action_type?: string; value: string }>;
   },
   /** The outcome the campaign optimizes for, from `outcomeFor`. */
   prefer: Outcome | null = null,
@@ -208,8 +213,23 @@ export function metaResults(
   const roasEntry = row.purchase_roas?.[0];
   const roas = roasEntry ? parseFloat(roasEntry.value) || 0 : 0;
   const revenue = purchaseValue ? parseFloat(purchaseValue.value) || 0 : roas * spend;
-  const engagements = engagement ? firstActionValue(row.actions, [...ENGAGEMENTS[engagement]]) : 0;
+  const engagements =
+    engagement === "profile_visit"
+      ? profileVisits(row.instagram_profile_visits) || firstActionValue(row.actions, [...ENGAGEMENTS.profile_visit])
+      : engagement
+        ? firstActionValue(row.actions, [...ENGAGEMENTS[engagement]])
+        : 0;
   return { spend, impressions, clicks, conversions, revenue, roas, outcome, engagements };
+}
+
+/**
+ * Meta's instagram_profile_visits: a number, or an action-style list. The
+ * largest entry is taken (entries can be aliases of one count, never summed).
+ */
+export function profileVisits(v: unknown): number {
+  if (typeof v === "string" || typeof v === "number") return Number(v) || 0;
+  if (Array.isArray(v)) return v.reduce((max: number, a) => Math.max(max, Number((a as { value?: unknown })?.value) || 0), 0);
+  return 0;
 }
 
 /** Carousel card hashes in a creative (Meta gives card images as hashes only). */

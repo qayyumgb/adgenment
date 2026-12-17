@@ -230,9 +230,9 @@ export default function OverviewPage() {
                 higherIsBetter={false}
                 spark={sparks.cpa}
               />
-              {/* Page likes + post engagements: their own number, never counted as conversions. */}
+              {/* Page likes, post engagements and Instagram profile visits: their own number, never counted as conversions. */}
               {o && showEngagements && (
-                <KpiCard label="Likes & engagements" loading={kpiLoading} value={(o.engagements ?? 0).toLocaleString("en-US")} delta={deltas?.engagements} spark={engTs.data?.length ? sparks.engagements : undefined} />
+                <KpiCard label="Engagements" loading={kpiLoading} value={(o.engagements ?? 0).toLocaleString("en-US")} delta={deltas?.engagements} spark={engTs.data?.length ? sparks.engagements : undefined} />
               )}
             </div>
             {overview.error && (

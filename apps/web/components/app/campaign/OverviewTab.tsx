@@ -28,7 +28,9 @@ function observations(c: Campaign, t: Totals, days: Day[], currency: string | nu
       out.push(
         outcome === "page_like"
           ? `${money(t.spend)} spent ${over} and no new Page likes yet. Make sure the ad shows the Page name and gives people a reason to follow.`
-          : `${money(t.spend)} spent ${over} with no post engagement recorded. Try a stronger first line or image that invites a reaction or comment.`
+          : outcome === "profile_visit"
+            ? `${money(t.spend)} spent ${over} and no Instagram profile visits recorded yet. Give people a reason to look: new products, offers or a look behind the scenes on the profile.`
+            : `${money(t.spend)} spent ${over} with no post engagement recorded. Try a stronger first line or image that invites a reaction or comment.`
       );
     } else if (outcome === "call") {
       out.push(`${money(t.spend)} spent ${over} and no calls yet. Check the number on the ad works, and set the Page's opening hours so Meta shows the ad when someone can answer.`);

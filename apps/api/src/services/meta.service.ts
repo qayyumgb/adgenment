@@ -241,6 +241,8 @@ export interface MetaInsight {
    *  (e.g. action_type "purchase" / "...fb_pixel_purchase"). */
   action_values?: Array<{ action_type: string; value: string }>;
   purchase_roas?: Array<{ action_type: string; value: string }>;
+  /** Instagram profile visits from the ad (a number, or Meta's action-style list). */
+  instagram_profile_visits?: string | Array<{ action_type?: string; value: string }>;
 }
 
 /** One hour of one day (account time zone) for one campaign (smart hours, C7). */
@@ -349,6 +351,7 @@ export interface MetaAdInsight {
   actions?: Array<{ action_type: string; value: string }>;
   action_values?: Array<{ action_type: string; value: string }>;
   purchase_roas?: Array<{ action_type: string; value: string }>;
+  instagram_profile_visits?: string | Array<{ action_type?: string; value: string }>;
 }
 
 interface MetaErrorResponse {
@@ -798,21 +801,35 @@ class MetaAdsService {
     datePreset: string = "last_30d"
   ): Promise<MetaInsight[]> {
     const accountPath = this.accountPath(adAccountId);
-    const params = new URLSearchParams({
-      fields:
-        "campaign_id,campaign_name,date_start,date_stop,impressions,clicks,spend,actions,action_values,purchase_roas",
-      date_preset: datePreset,
-      level: "campaign",
-      time_increment: "1",
-      // Daily breakdown over 30 days yields up to ~30 rows PER campaign — far
-      // past Meta's default 25-row page. Page through all of them, else
-      // metrics undercount badly on multi-campaign accounts.
-      limit: "500",
-      access_token: accessToken,
-    });
-    return this.graphFetchAll<MetaInsight>(
-      `${GRAPH_BASE}/${accountPath}/insights?${params.toString()}`
-    );
+    const url = (fields: string) =>
+      `${GRAPH_BASE}/${accountPath}/insights?${new URLSearchParams({
+        fields,
+        date_preset: datePreset,
+        level: "campaign",
+        time_increment: "1",
+        // Daily breakdown over 30 days yields up to ~30 rows PER campaign — far
+        // past Meta's default 25-row page. Page through all of them, else
+        // metrics undercount badly on multi-campaign accounts.
+        limit: "500",
+        access_token: accessToken,
+      }).toString()}`;
+    return this.withProfileVisits<MetaInsight>(url, "campaign_id,campaign_name,date_start,date_stop,impressions,clicks,spend,actions,action_values,purchase_roas");
+  }
+
+  /**
+   * Insights with Meta's instagram_profile_visits field added (Instagram
+   * profile ads count it as their result). Should an account refuse the
+   * field, the same request runs without it, so it can never break a sync.
+   */
+  private async withProfileVisits<T>(url: (fields: string) => string, fields: string): Promise<T[]> {
+    try {
+      return await this.graphFetchAll<T>(url(`${fields},instagram_profile_visits`));
+    } catch (err) {
+      const e = err as { message?: string; metaUserMessage?: string };
+      if (!/instagram_profile_visits/.test(`${e?.message ?? ""} ${e?.metaUserMessage ?? ""}`)) throw err;
+      console.warn("[meta] instagram_profile_visits refused; insights fetched without it");
+      return this.graphFetchAll<T>(url(fields));
+    }
   }
 
   /**
@@ -987,15 +1004,16 @@ class MetaAdsService {
 
   /** Daily ad-level insights, including landing-page views and add-to-cart (in `actions`). */
   async getAdInsights(accessToken: string, adAccountId: string, datePreset: string = "last_30d"): Promise<MetaAdInsight[]> {
-    const params = new URLSearchParams({
-      fields: "ad_id,adset_id,campaign_id,date_start,date_stop,impressions,reach,clicks,spend,actions,action_values,purchase_roas",
-      date_preset: datePreset,
-      level: "ad",
-      time_increment: "1",
-      limit: "500",
-      access_token: accessToken,
-    });
-    return this.graphFetchAll<MetaAdInsight>(`${GRAPH_BASE}/${this.accountPath(adAccountId)}/insights?${params.toString()}`);
+    const url = (fields: string) =>
+      `${GRAPH_BASE}/${this.accountPath(adAccountId)}/insights?${new URLSearchParams({
+        fields,
+        date_preset: datePreset,
+        level: "ad",
+        time_increment: "1",
+        limit: "500",
+        access_token: accessToken,
+      }).toString()}`;
+    return this.withProfileVisits<MetaAdInsight>(url, "ad_id,adset_id,campaign_id,date_start,date_stop,impressions,reach,clicks,spend,actions,action_values,purchase_roas");
   }
 
   /**

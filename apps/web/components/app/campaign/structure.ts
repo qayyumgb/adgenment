@@ -94,7 +94,7 @@ export function adSetRead(s: CampaignAdSet, all: CampaignAdSet[], currency: stri
       const o = campaignOutcome(null, [s.optimizationGoal]);
       const n = results(s.totals, o);
       if (isEngagement(o) && n > 0) {
-        const word = o === "page_like" ? "Page like" : "engagement";
+        const word = o === "page_like" ? "Page like" : o === "profile_visit" ? "profile visit" : "engagement";
         line += ` for ${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"} (${fmtMoney(s.totals.spend / n, currency)} each)`;
       }
     }

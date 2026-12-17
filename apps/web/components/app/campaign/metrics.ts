@@ -55,10 +55,11 @@ export const dayLabel = (iso: string) => {
 /** % change, or null when there's no previous value to compare with. */
 export const pct = (c: number | null, p: number | null) => (c === null || p === null || p === 0 ? null : ((c - p) / p) * 100);
 
-export type Outcome = "purchase" | "lead" | "conversation" | "install" | "call" | "page_like" | "post_engagement";
+export type Outcome = "purchase" | "lead" | "conversation" | "install" | "call" | "page_like" | "post_engagement" | "profile_visit";
 
-/** Page likes and post engagements are counted in `engagements`, not `conversions`. */
-export const isEngagement = (o: Outcome | null): o is "page_like" | "post_engagement" => o === "page_like" || o === "post_engagement";
+/** Page likes, post engagements and Instagram profile visits are counted in `engagements`, not `conversions`. */
+export const isEngagement = (o: Outcome | null): o is "page_like" | "post_engagement" | "profile_visit" =>
+  o === "page_like" || o === "post_engagement" || o === "profile_visit";
 
 /** The campaign's result count for an outcome: engagements for Page-likes / post ads, else conversions. */
 type ResultTotals = { spend: number; conversions: number; engagements?: number };
@@ -99,6 +100,8 @@ export function campaignOutcome(objective: string | null | undefined, goals: (st
         return "page_like";
       case "POST_ENGAGEMENT":
         return "post_engagement";
+      case "PROFILE_VISIT":
+        return "profile_visit";
     }
   }
   const o = (objective ?? "").toUpperCase();
@@ -124,6 +127,8 @@ export function outcomeLabels(o: Outcome | null): { label: string; cost: string;
       return { label: "Page likes", cost: "Cost / like", costShort: "Cost / like" };
     case "post_engagement":
       return { label: "Post engagements", cost: "Cost / engagement", costShort: "Cost / eng." };
+    case "profile_visit":
+      return { label: "Profile visits", cost: "Cost / profile visit", costShort: "Cost / visit" };
     default:
       return { label: "Conversions", cost: "Cost / conversion", costShort: "Cost / conv." };
   }
