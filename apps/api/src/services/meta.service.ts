@@ -824,6 +824,28 @@ class MetaAdsService {
     return r.object_story_spec?.page_id ?? r.actor_id ?? null;
   }
 
+  /**
+   * The reusable media handles behind an ad's creative: the image hash (ads
+   * made in Ads Manager carry it at the top level, ads made over the API in
+   * link_data, dynamic ones in asset_feed_spec) and the video id.
+   */
+  async getCreativeMedia(accessToken: string, creativeId: string): Promise<{ imageHash: string | null; videoId: string | null }> {
+    const params = new URLSearchParams({
+      fields: "image_hash,video_id,object_story_spec{link_data{image_hash},video_data{video_id,image_hash}},asset_feed_spec{images{hash},videos{video_id}}",
+      access_token: accessToken,
+    });
+    const r = await this.graphFetch<{
+      image_hash?: string;
+      video_id?: string;
+      object_story_spec?: { link_data?: { image_hash?: string }; video_data?: { video_id?: string; image_hash?: string } };
+      asset_feed_spec?: { images?: Array<{ hash?: string }>; videos?: Array<{ video_id?: string }> };
+    }>(`${GRAPH_BASE}/${creativeId}?${params.toString()}`);
+    return {
+      imageHash: r.image_hash ?? r.object_story_spec?.link_data?.image_hash ?? r.asset_feed_spec?.images?.find((i) => i.hash)?.hash ?? null,
+      videoId: r.video_id ?? r.object_story_spec?.video_data?.video_id ?? r.asset_feed_spec?.videos?.find((v) => v.video_id)?.video_id ?? null,
+    };
+  }
+
   /** The Business that owns an ad account, or null for a personal account. */
   async getAdAccountBusinessId(accessToken: string, adAccountId: string): Promise<string | null> {
     const params = new URLSearchParams({ fields: "business{id}", access_token: accessToken });

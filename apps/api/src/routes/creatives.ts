@@ -11,6 +11,7 @@ import { requireWorkspace } from "../lib/workspace";
 import { ownedOrSharedWhere, parseBodyClientId, parseClientScope } from "../lib/clients";
 import { refreshExpiredMetaMedia } from "../services/meta-media-refresh.service";
 import { creativeBoard } from "../services/creative-board.service";
+import { LibraryError, reusableMetaAds, saveAdToLibrary } from "../services/creative-from-ad.service";
 import { onCreativeDeleted, withAssetUrls } from "../services/designs.service";
 import { apiBase } from "../services/assets.service";
 
@@ -123,6 +124,37 @@ router.get("/board", async (req: Request, res: Response, next: NextFunction) => 
     const days = Math.min(90, Math.max(1, parseInt(String(req.query.days ?? "30"), 10) || 30));
     res.json(await creativeBoard(workspace.id, clientScope, days, apiBase(req)));
   } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /creatives/meta-ads?clientId= — ads synced from Meta that can be reused
+ * and aren't in the library yet (the publish wizard's "From your Meta ads").
+ */
+router.get("/meta-ads", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const workspace = await requireWorkspace(req.dbUserId!);
+    const clientScope = await parseClientScope(req, workspace.id);
+    res.json({ ads: await reusableMetaAds(workspace.id, clientScope) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /creatives/from-ad/:adId — save a synced Meta ad to the library, with
+ * its image hash / video id / cards, so it can be published again. Returns
+ * the existing creative when it was saved before (201 only when new).
+ */
+router.post("/from-ad/:adId", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const workspace = await requireWorkspace(req.dbUserId!);
+    const clientScope = await parseClientScope(req, workspace.id);
+    const { creative, created } = await saveAdToLibrary(workspace.id, clientScope, req.params.adId);
+    res.status(created ? 201 : 200).json(creative);
+  } catch (err) {
+    if (err instanceof LibraryError) return res.status(err.status).json({ error: err.message });
     next(err);
   }
 });

@@ -1044,6 +1044,20 @@ export interface CampaignsResponse {
   totalPages: number;
 }
 
+/** A synced Meta ad offered for reuse (GET /creatives/meta-ads). */
+export interface ReusableMetaAd {
+  adId: string;
+  name: string;
+  format: "IMAGE" | "VIDEO" | "CAROUSEL";
+  imageUrl: string | null;
+  headline: string | null;
+  body: string | null;
+  cardCount: number;
+  campaignName: string;
+  accountName: string;
+  createdAt: string;
+}
+
 export interface CreativesResponse {
   creatives: Creative[];
   total: number;
@@ -2224,6 +2238,10 @@ export function useApiClient() {
     /** Library creatives + synced Meta ads with results (A8). */
     getCreativeBoard: (days = 30, clientId?: string | null) =>
       apiFetch<CreativeBoard>(`/creatives/board${buildQuery({ days, clientId: clientId ?? undefined })}`),
+    /** Synced Meta ads that can be reused and aren't in the library yet. */
+    getReusableMetaAds: (clientId?: string | null) => apiFetch<{ ads: ReusableMetaAd[] }>(`/creatives/meta-ads${buildQuery({ clientId: clientId ?? undefined })}`),
+    /** Save a synced Meta ad to the library (returns the existing creative when saved before). */
+    saveAdToLibrary: (adId: string) => apiFetch<Creative>(`/creatives/from-ad/${encodeURIComponent(adId)}`, { method: "POST" }),
     /** AI copy variants. Carousel: `kind: "carousel"` with 2–5 cards. */
     generateCopy: (data: { brief: string; platform: string; objective: string; kind?: "carousel"; cardCount?: number }) =>
       apiFetch<{ success: boolean; copy: GeneratedCopy }>("/ai/generate-copy", { method: "POST", body: JSON.stringify(data) }),

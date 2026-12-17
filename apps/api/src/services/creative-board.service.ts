@@ -132,13 +132,17 @@ export async function creativeBoard(workspaceId: string, clientId: string | null
 
   // Library creative ↔ the ad Advertix published it as.
   const libraryByAdKey = new Map<string, string>();
+  // A Meta ad saved to the library (creative-from-ad) is shown on that library item.
+  const libraryBySourceAd = new Map<string, string>();
   for (const c of library) {
     if (c.campaignId && c.campaign?.externalCreativeId) libraryByAdKey.set(`${c.campaignId}:${c.campaign.externalCreativeId}`, c.id);
+    const sourceAdId = c.content && typeof c.content === "object" && !Array.isArray(c.content) ? str((c.content as Record<string, unknown>).sourceAdId) : null;
+    if (sourceAdId) libraryBySourceAd.set(sourceAdId, c.id);
   }
   const linked = new Map<string, AdRow[]>();
   const loose: AdRow[] = [];
   for (const ad of ads) {
-    const creativeId = ad.creativeExternalId ? libraryByAdKey.get(`${ad.campaignId}:${ad.creativeExternalId}`) : undefined;
+    const creativeId = (ad.creativeExternalId ? libraryByAdKey.get(`${ad.campaignId}:${ad.creativeExternalId}`) : undefined) ?? libraryBySourceAd.get(ad.id);
     if (creativeId) linked.set(creativeId, [...(linked.get(creativeId) ?? []), ad]);
     else loose.push(ad);
   }

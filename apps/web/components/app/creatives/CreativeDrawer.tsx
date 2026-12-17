@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import toast from "react-hot-toast";
-import { Archive, ArchiveRestore, Download, ExternalLink, MoreHorizontal, Pencil, PenTool, Sparkles, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, BookmarkPlus, Download, ExternalLink, MoreHorizontal, Pencil, PenTool, Sparkles, Trash2 } from "lucide-react";
 import { useApiClient, type CreativeBoardItem } from "@/lib/api";
 import { fmtMoney } from "@/lib/money";
 import { AiNote, Button, ButtonLink, Drawer, IconButton, Menu, MenuItem, MenuSeparator, Pill, PlatformBadge, Toggle, useConfirm, type PlatformKey } from "@/components/app/ui";
@@ -70,6 +70,10 @@ export function CreativeDrawer({
     if (!(await confirm({ title: `Delete “${item.name}”?`, body: "It's removed from the library. Ads already running on Meta aren't affected.", confirmLabel: "Delete", danger: true }))) return;
     void run(() => api.deleteCreative(item.creativeId!), "Creative deleted", true);
   };
+  // A synced Meta ad → a library creative (with its image hash / video id), so it can be
+  // picked in the publish wizard. The board then lists it once, as the library item.
+  const saveToLibrary = () =>
+    run(() => api.saveAdToLibrary(item.adId!), "Saved to your library. Pick it in a new campaign's Ads step.", true);
   const toggleAd = () =>
     run(
       () => api.setAdStatus(item.campaignId!, item.adId!, item.switchOn ? "PAUSED" : "ACTIVE"),
@@ -163,6 +167,11 @@ export function CreativeDrawer({
           {canEdit && (
             <Button variant="primary" icon={<Sparkles size={16} />} onClick={() => onVariants(item)}>
               Create variants
+            </Button>
+          )}
+          {item.source === "meta" && item.adId && canEdit && item.format !== "TEXT" && (
+            <Button variant="secondary" icon={<BookmarkPlus size={16} />} onClick={() => void saveToLibrary()} loading={busy} disabled={busy}>
+              Save to library
             </Button>
           )}
           {library && (

@@ -35,6 +35,7 @@ import type {
   PublishCampaignPayload,
   Creative,
   CreativesResponse,
+  ReusableMetaAd,
 } from "@/lib/api";
 import {
   CountryPicker,
@@ -910,6 +911,93 @@ export function Step5Creative({
     );
   }, [imagesQ.data, videosQ.data, carouselsQ.data]);
 
+  // Fill the form from a library creative: its asset and its copy (a single
+  // click behaves like "fill the form from this preset").
+  function pickCreative(c: Creative) {
+    const copyPatch = extractCopyFields(c);
+    // The link it ran with, unless the user already typed one.
+    const link = extractLinkUrl(c);
+    const linkPatch = link && (state.linkUrl.trim() === "" || state.linkUrl.trim() === "https://") ? { linkUrl: link } : {};
+    if (c.type === "CAROUSEL") {
+      patch({
+        libraryCreativeId: c.id,
+        libraryCreativeName: c.name,
+        creativeType: "CAROUSEL",
+        carouselCards: extractCarouselCards(c),
+        // Clear other-asset fields so the submit handler takes the carousel branch unambiguously.
+        imageHash: null,
+        imageUrl: null,
+        videoId: null,
+        videoUrl: null,
+        thumbnailUrl: null,
+        videoWidth: null,
+        videoHeight: null,
+        ...copyPatch,
+        ...linkPatch,
+      });
+    } else if (c.type === "VIDEO") {
+      const v = extractVideoFields(c);
+      patch({
+        libraryCreativeId: c.id,
+        libraryCreativeName: c.name,
+        creativeType: "VIDEO",
+        carouselCards: [],
+        videoId: v.videoId,
+        videoUrl: v.videoUrl,
+        thumbnailUrl: v.thumbnailUrl,
+        videoWidth: v.videoWidth,
+        videoHeight: v.videoHeight,
+        imageHash: null,
+        imageUrl: null,
+        ...copyPatch,
+        ...linkPatch,
+      });
+    } else {
+      patch({
+        libraryCreativeId: c.id,
+        libraryCreativeName: c.name,
+        creativeType: "IMAGE",
+        carouselCards: [],
+        imageUrl: extractImageUrl(c),
+        // Carry the stored Meta image_hash through. Without it we send only the
+        // preview URL, and for anything already on Meta that URL is a signed,
+        // expiring scontent.fbcdn.net link — publish then asks Meta to
+        // re-download its own CDN asset, which it refuses.
+        imageHash: extractImageHash(c),
+        videoId: null,
+        videoUrl: null,
+        thumbnailUrl: null,
+        videoWidth: null,
+        videoHeight: null,
+        ...copyPatch,
+        ...linkPatch,
+      });
+    }
+  }
+
+  // Ads synced from Meta that aren't in the library yet. Picking one saves it
+  // there (with its image hash / video id) and fills the form from it.
+  const pickingFromLibrary = state.creativeSource === "library";
+  const metaAdsQ = useApi(
+    (c) => (pickingFromLibrary ? c.getReusableMetaAds() : Promise.resolve({ ads: [] as ReusableMetaAd[] })),
+    [pickingFromLibrary]
+  );
+  const metaAds = metaAdsQ.data?.ads ?? [];
+  const [savingAd, setSavingAd] = useState<string | null>(null);
+  async function pickMetaAd(ad: ReusableMetaAd) {
+    setSavingAd(ad.adId);
+    try {
+      const c = await api.saveAdToLibrary(ad.adId);
+      pickCreative(c);
+      toast.success("Saved to your library and added to this ad");
+      void Promise.all([imagesQ.refetch(), videosQ.refetch(), carouselsQ.refetch(), metaAdsQ.refetch()]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't use that ad. Try again.");
+    } finally {
+      setSavingAd(null);
+    }
+  }
+
   async function handleUpload(file: File) {
     patch({ uploading: true, uploadFile: file });
     try {
@@ -1010,8 +1098,11 @@ export function Step5Creative({
           )}
           {!creativesLoading && allCreatives.length === 0 && (
             <div className="rounded-xl border border-dashed border-line-2 bg-surface-2 p-4 text-center text-sm text-ink-2">
-              No image or video creatives in your library yet. Generate one
-              in the Creatives tab, or use Upload/URL instead.
+              {metaAds.length > 0
+                ? "Nothing saved to your library yet. Pick one of your Meta ads below, or use Upload new or Paste URL above."
+                : metaAdsQ.loading
+                  ? "Nothing saved to your library yet. Looking for your Meta ads…"
+                  : "Nothing saved to your library yet. Make one in Creatives (Creative studio or Upload), or use Upload new or Paste URL above."}
             </div>
           )}
           {allCreatives.length > 0 && (
@@ -1021,74 +1112,11 @@ export function Step5Creative({
                 const isVideo = c.type === "VIDEO";
                 const isCarousel = c.type === "CAROUSEL";
                 const previewUrl = extractImageUrl(c);
-                // Auto-populate copy fields from the library creative's AI-
-                // generated content. Previously we only pulled the image and
-                // left headline/body/CTA whatever the user had typed — making
-                // the library effectively useless for any creative that had
-                // copy attached. Now picking a library creative behaves like
-                // a single-click "fill the form from this preset".
-                const copyPatch = extractCopyFields(c);
                 return (
                   <button
                     key={c.id}
                     type="button"
-                    onClick={() => {
-                      if (isCarousel) {
-                        const cards = extractCarouselCards(c);
-                        patch({
-                          libraryCreativeId: c.id,
-                          libraryCreativeName: c.name,
-                          creativeType: "CAROUSEL",
-                          carouselCards: cards,
-                          // Clear other-asset fields so the submit handler
-                          // takes the carousel branch unambiguously.
-                          imageHash: null,
-                          imageUrl: null,
-                          videoId: null,
-                          videoUrl: null,
-                          thumbnailUrl: null,
-                          videoWidth: null,
-                          videoHeight: null,
-                          ...copyPatch,
-                        });
-                      } else if (isVideo) {
-                        const v = extractVideoFields(c);
-                        patch({
-                          libraryCreativeId: c.id,
-                          libraryCreativeName: c.name,
-                          creativeType: "VIDEO",
-                          carouselCards: [],
-                          videoId: v.videoId,
-                          videoUrl: v.videoUrl,
-                          thumbnailUrl: v.thumbnailUrl,
-                          videoWidth: v.videoWidth,
-                          videoHeight: v.videoHeight,
-                          imageHash: null,
-                          imageUrl: null,
-                          ...copyPatch,
-                        });
-                      } else {
-                        patch({
-                          libraryCreativeId: c.id,
-                          libraryCreativeName: c.name,
-                          creativeType: "IMAGE",
-                          carouselCards: [],
-                          imageUrl: previewUrl,
-                          // Carry the stored Meta image_hash through. Without
-                          // it we send only the preview URL, and for anything
-                          // already on Meta that URL is a signed, expiring
-                          // scontent.fbcdn.net link — publish then asks Meta to
-                          // re-download its own CDN asset, which it refuses.
-                          imageHash: extractImageHash(c),
-                          videoId: null,
-                          videoUrl: null,
-                          thumbnailUrl: null,
-                          videoWidth: null,
-                          videoHeight: null,
-                          ...copyPatch,
-                        });
-                      }
-                    }}
+                    onClick={() => pickCreative(c)}
                     className={clsx(
                       "group relative overflow-hidden rounded-xl border-2 text-left transition",
                       selected
@@ -1150,6 +1178,50 @@ export function Step5Creative({
                   </button>
                 );
               })}
+            </div>
+          )}
+
+          {metaAds.length > 0 && (
+            <div className="mt-4">
+              <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <span className="text-xs font-bold uppercase tracking-wider text-ink-2">From your Meta ads</span>
+                <span className="text-[11px] text-ink-3">Picking one saves it to your library</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                {metaAds.map((ad) => (
+                  <button
+                    key={ad.adId}
+                    type="button"
+                    disabled={savingAd !== null}
+                    onClick={() => void pickMetaAd(ad)}
+                    className="group relative overflow-hidden rounded-xl border-2 border-line-2 text-left transition hover:border-brand/50 disabled:cursor-wait"
+                  >
+                    {ad.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={ad.imageUrl} alt={ad.name} className={clsx("aspect-square w-full object-cover", ad.format === "VIDEO" && "bg-ink object-contain")} />
+                    ) : (
+                      <div className="flex aspect-square w-full items-center justify-center bg-surface-2 text-xs text-ink-3">No preview</div>
+                    )}
+                    <span
+                      className={clsx(
+                        "absolute left-2 top-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider shadow-sm backdrop-blur",
+                        ad.format === "VIDEO" ? "bg-black/75 text-white" : ad.format === "CAROUSEL" ? "bg-warn text-white" : "bg-white/90 text-black"
+                      )}
+                    >
+                      {ad.format === "VIDEO" ? "Video" : ad.format === "CAROUSEL" ? `Carousel · ${ad.cardCount}` : "Image"}
+                    </span>
+                    {savingAd === ad.adId && (
+                      <span className="absolute inset-0 flex items-center justify-center bg-surface/70">
+                        <Loader2 className="h-5 w-5 animate-spin text-brand" aria-label="Saving to library" />
+                      </span>
+                    )}
+                    <div className="p-2">
+                      <div className="truncate text-[11px] font-semibold text-ink">{ad.name}</div>
+                      <div className="truncate text-[10px] text-ink-3">{ad.campaignName}</div>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -1789,6 +1861,13 @@ function UrlPasteTab({
   );
 }
 
+/** The destination a creative saved from a Meta ad ran with. */
+function extractLinkUrl(c: Creative): string | null {
+  if (!c.content || typeof c.content !== "object") return null;
+  const v = (c.content as Record<string, unknown>).linkUrl;
+  return typeof v === "string" && /^https?:\/\//.test(v) ? v : null;
+}
+
 function extractImageUrl(c: Creative): string | null {
   if (!c.content || typeof c.content !== "object") return null;
   const obj = c.content as Record<string, unknown>;
@@ -1946,7 +2025,24 @@ function extractCopyFields(c: Creative): {
     primary_texts?: unknown;
     descriptions?: unknown;
     ctas?: unknown;
+    source?: unknown;
+    headline?: unknown;
+    body?: unknown;
+    description?: unknown;
+    callToAction?: unknown;
   };
+
+  // Saved from a Meta ad: the copy exactly as it ran (no AI-variant trimming).
+  if (obj.source === "meta_ad") {
+    const text = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
+    const cta = CTA_OPTIONS.find((o) => o.value === obj.callToAction)?.value;
+    const out: ReturnType<typeof extractCopyFields> = { headlineVariants: [], messageVariants: [], descriptionVariants: [], ctaVariants: [] };
+    if (text(obj.headline)) out.headline = text(obj.headline);
+    if (text(obj.body)) out.message = text(obj.body);
+    if (text(obj.description)) out.description = text(obj.description);
+    if (cta) out.callToAction = cta;
+    return out;
+  }
 
   const headlines = sanitizeStringArray(obj.headlines).map((s) => s.slice(0, 40));
   const messages = sanitizeStringArray(obj.primary_texts).map((s) => s.slice(0, 125));
