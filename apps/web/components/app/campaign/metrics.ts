@@ -61,10 +61,11 @@ export type Outcome = "purchase" | "lead" | "conversation" | "install" | "page_l
 export const isEngagement = (o: Outcome | null): o is "page_like" | "post_engagement" => o === "page_like" || o === "post_engagement";
 
 /** The campaign's result count for an outcome: engagements for Page-likes / post ads, else conversions. */
-export const results = (t: Totals, o: Outcome | null) => (isEngagement(o) ? t.engagements : t.conversions);
+type ResultTotals = { spend: number; conversions: number; engagements?: number };
+export const results = (t: ResultTotals, o: Outcome | null) => (isEngagement(o) ? t.engagements ?? 0 : t.conversions);
 
 /** Spend per result (null with no results). */
-export const costPerResult = (t: Totals, o: Outcome | null) => {
+export const costPerResult = (t: ResultTotals, o: Outcome | null) => {
   const n = results(t, o);
   return n > 0 ? t.spend / n : null;
 };

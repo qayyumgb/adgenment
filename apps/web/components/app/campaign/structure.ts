@@ -5,6 +5,7 @@ import toast from "react-hot-toast";
 import { useApi } from "@/hooks/useApi";
 import { useApiClient, type CampaignAd, type CampaignAdSet, type StructureTotals } from "@/lib/api";
 import { fmtMoney } from "@/lib/money";
+import { campaignOutcome, isEngagement, results } from "./metrics";
 import type { PillTone } from "@/components/app/ui";
 
 /**
@@ -88,6 +89,14 @@ export function adSetRead(s: CampaignAdSet, all: CampaignAdSet[], currency: stri
       line += ` at ${r.toFixed(2)}x ROAS${best ? ", the best of its ad sets" : worst ? ", the lowest of its ad sets" : ""}`;
     } else if (r !== null) {
       line += ` at ${r.toFixed(2)}x ROAS`;
+    } else {
+      // Page-likes / post ad sets: judge on cost per like / engagement.
+      const o = campaignOutcome(null, [s.optimizationGoal]);
+      const n = results(s.totals, o);
+      if (isEngagement(o) && n > 0) {
+        const word = o === "page_like" ? "Page like" : "engagement";
+        line += ` for ${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"} (${fmtMoney(s.totals.spend / n, currency)} each)`;
+      }
     }
     out.push(line + ".");
   }

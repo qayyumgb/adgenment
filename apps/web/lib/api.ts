@@ -931,6 +931,8 @@ export interface StructureTotals {
   impressions: number;
   clicks: number;
   conversions: number;
+  /** Page likes / post engagements (engagement ad sets). Absent on older API builds. */
+  engagements?: number;
   revenue: number;
   landingPageViews: number;
   addToCart: number;
@@ -1614,6 +1616,8 @@ export interface AnalyticsOverview {
   impressions: number;
   clicks: number;
   conversions: number;
+  /** Page likes + post engagements. Absent on older API builds. */
+  engagements?: number;
   roas: number;
   ctr: number;
   changes: {
@@ -1631,6 +1635,7 @@ export interface AnalyticsOverview {
     impressions: number;
     clicks: number;
     conversions: number;
+    engagements?: number;
   };
   /** Ad-level results for the same scope (B4, Meta only); null until synced. */
   adLevel?: {

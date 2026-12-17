@@ -54,7 +54,7 @@ const pct = (c: number, p: number) => (p > 0 ? ((c - p) / p) * 100 : null);
 function kpiDeltas(o: AnalyticsOverview) {
   const p = o.previous;
   if (!p) {
-    return { spend: o.changes.spend, revenue: o.changes.revenue, roas: null, conversions: o.changes.conversions, cpa: null };
+    return { spend: o.changes.spend, revenue: o.changes.revenue, roas: null, conversions: o.changes.conversions, cpa: null, engagements: null };
   }
   const prevRoas = p.spend > 0 ? p.revenue / p.spend : null;
   const cpa = o.conversions > 0 ? o.spend / o.conversions : null;
@@ -65,6 +65,7 @@ function kpiDeltas(o: AnalyticsOverview) {
     roas: prevRoas !== null && o.spend > 0 ? o.roas - prevRoas : null,
     conversions: pct(o.conversions, p.conversions),
     cpa: cpa !== null && prevCpa !== null ? pct(cpa, prevCpa) : null,
+    engagements: pct(o.engagements ?? 0, p.engagements ?? 0),
   };
 }
 
@@ -219,6 +220,10 @@ export default function OverviewPage() {
                 higherIsBetter={false}
                 spark={sparks.cpa}
               />
+              {/* Page likes + post engagements: their own number, never counted as conversions. */}
+              {o && ((o.engagements ?? 0) > 0 || (o.previous?.engagements ?? 0) > 0) && (
+                <KpiCard label="Likes & engagements" loading={kpiLoading} value={(o.engagements ?? 0).toLocaleString("en-US")} delta={deltas?.engagements} />
+              )}
             </div>
             {overview.error && (
               <p role="alert" className="-mt-2 text-sm text-neg">

@@ -77,6 +77,7 @@ router.get(
             impressions: true,
             clicks: true,
             conversions: true,
+            engagements: true,
           },
         }),
         prisma.campaignMetrics.aggregate({
@@ -90,6 +91,7 @@ router.get(
             impressions: true,
             clicks: true,
             conversions: true,
+            engagements: true,
           },
         }),
         // Ad-level results (B4, Meta only): the funnel's landing-page-view and
@@ -117,6 +119,7 @@ router.get(
         impressions: current._sum.impressions ?? 0,
         clicks: current._sum.clicks ?? 0,
         conversions: current._sum.conversions ?? 0,
+        engagements: current._sum.engagements ?? 0,
       };
       const p = {
         spend: toNumber(previous._sum.spend),
@@ -124,6 +127,7 @@ router.get(
         impressions: previous._sum.impressions ?? 0,
         clicks: previous._sum.clicks ?? 0,
         conversions: previous._sum.conversions ?? 0,
+        engagements: previous._sum.engagements ?? 0,
       };
 
       const roas = c.spend > 0 ? c.revenue / c.spend : 0;
@@ -136,6 +140,8 @@ router.get(
         impressions: c.impressions,
         clicks: c.clicks,
         conversions: c.conversions,
+        // Page likes + post engagements, apart from conversions.
+        engagements: c.engagements,
         roas: +roas.toFixed(2),
         ctr: +ctr.toFixed(4),
         changes: {

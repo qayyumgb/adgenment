@@ -5,8 +5,9 @@ import { prisma } from "./prisma";
  * board (plan B4 / A8): period totals per ad and the creative-fatigue read.
  */
 
-export type Totals = { spend: number; impressions: number; clicks: number; conversions: number; revenue: number; landingPageViews: number; addToCart: number };
-export const zero = (): Totals => ({ spend: 0, impressions: 0, clicks: 0, conversions: 0, revenue: 0, landingPageViews: 0, addToCart: 0 });
+/** `engagements`: Page likes / post engagements (engagement ad sets only), kept apart from `conversions`. */
+export type Totals = { spend: number; impressions: number; clicks: number; conversions: number; engagements: number; revenue: number; landingPageViews: number; addToCart: number };
+export const zero = (): Totals => ({ spend: 0, impressions: 0, clicks: 0, conversions: 0, engagements: 0, revenue: 0, landingPageViews: 0, addToCart: 0 });
 
 export const ctrOf = (t: { impressions: number; clicks: number }) => (t.impressions > 0 ? t.clicks / t.impressions : null);
 
@@ -40,7 +41,7 @@ export async function sumAdMetrics(adIds: string[], since: number, until?: numbe
   const rows = await prisma.adMetrics.groupBy({
     by: ["adId"],
     where: { adId: { in: adIds }, date: { gte: new Date(since), ...(until ? { lt: new Date(until) } : {}) } },
-    _sum: { spend: true, impressions: true, clicks: true, conversions: true, revenue: true, landingPageViews: true, addToCart: true },
+    _sum: { spend: true, impressions: true, clicks: true, conversions: true, engagements: true, revenue: true, landingPageViews: true, addToCart: true },
   });
   return new Map(
     rows.map((r) => [
@@ -50,6 +51,7 @@ export async function sumAdMetrics(adIds: string[], since: number, until?: numbe
         impressions: r._sum.impressions ?? 0,
         clicks: r._sum.clicks ?? 0,
         conversions: r._sum.conversions ?? 0,
+        engagements: r._sum.engagements ?? 0,
         revenue: Number(r._sum.revenue ?? 0),
         landingPageViews: r._sum.landingPageViews ?? 0,
         addToCart: r._sum.addToCart ?? 0,

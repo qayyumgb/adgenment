@@ -11,7 +11,15 @@ import { CellText, DataGrid, type GridColumn } from "@/components/app/grid";
 import { Button, Card, EmptyState, IconButton, Menu, MenuItem, Pill, PLATFORM_META, Skeleton, Toggle, type PlatformKey } from "@/components/app/ui";
 import { AdSetBudgetDialog } from "./AdSetBudgetDialog";
 import { AdTile } from "./AdTile";
-import { DELIVERY_TONE, adSetRead, cpaOf, ctrOf, deliveryLabel, roasOf, type CampaignStructureState } from "./structure";
+import { DELIVERY_TONE, adSetRead, ctrOf, deliveryLabel, roasOf, type CampaignStructureState } from "./structure";
+import { campaignOutcome, outcomeLabels } from "./metrics";
+
+/** What an ad set counts as a result (its own goal, else the campaign's objective), and how many. */
+function resultOf(s: CampaignAdSet, objective: string | null | undefined) {
+  const o = campaignOutcome(objective, [s.optimizationGoal]);
+  const n = o === "page_like" || o === "post_engagement" ? s.totals.engagements ?? 0 : s.totals.conversions;
+  return { o, n, cost: n > 0 ? s.totals.spend / n : null };
+}
 
 /**
  * Campaign detail ad sets and ads (plan B4, guide §5.3): the ad-set grid and
@@ -77,6 +85,13 @@ export function AdSetsGrid({ campaign: c, st, onBudget }: { campaign: Campaign; 
     (a, s) => ({ ...a, spend: a.spend + s.totals.spend, revenue: a.revenue + s.totals.revenue, conversions: a.conversions + s.totals.conversions, impressions: a.impressions + s.totals.impressions, clicks: a.clicks + s.totals.clicks }),
     { spend: 0, revenue: 0, conversions: 0, impressions: 0, clicks: 0, landingPageViews: 0, addToCart: 0 }
   );
+  // Results by each ad set's own goal (a like and a sale are never added together
+  // unless every ad set counts the same thing).
+  const res = (s: CampaignAdSet) => resultOf(s, c.objective);
+  const kinds = new Set(sets.map((s) => res(s).o));
+  const lbl = kinds.size <= 1 ? outcomeLabels(sets.length ? res(sets[0]).o : null) : { label: "Results", costShort: "Cost / result" };
+  const totalResults = kinds.size <= 1 ? sets.reduce((a, s) => a + res(s).n, 0) : null;
+  const totalCost = totalResults ? t.spend / totalResults : null;
   const columns: GridColumn<CampaignAdSet>[] = [
     { id: "name", label: "Ad set", width: 220, grow: 2, sortValue: (s) => s.name, render: (s) => <CellText strong sub={s.audience || undefined}>{s.name}</CellText> },
     {
@@ -107,8 +122,8 @@ export function AdSetsGrid({ campaign: c, st, onBudget }: { campaign: Campaign; 
     },
     { id: "spend", label: "Spend", width: 96, align: "right", sortValue: (s) => s.totals.spend, render: (s) => (s.totals.spend > 0 ? fmtMoney(s.totals.spend, currency) : "—"), footer: fmtMoney(t.spend, currency) },
     { id: "roas", label: "ROAS", width: 80, align: "right", sortValue: (s) => roasOf(s.totals), render: (s) => <span className="font-semibold">{roasText(roasOf(s.totals))}</span>, footer: roasText(roasOf({ ...t })) },
-    { id: "cpa", label: "Cost / conv.", width: 100, align: "right", sortValue: (s) => cpaOf(s.totals), render: (s) => (cpaOf(s.totals) === null ? "—" : fmtMoney(cpaOf(s.totals)!, currency)), footer: cpaOf({ ...t }) === null ? "—" : fmtMoney(cpaOf({ ...t })!, currency) },
-    { id: "conv", label: "Conversions", width: 100, align: "right", defaultHidden: true, sortValue: (s) => s.totals.conversions, render: (s) => s.totals.conversions.toLocaleString("en-US"), footer: t.conversions.toLocaleString("en-US") },
+    { id: "cpa", label: lbl.costShort, width: 100, align: "right", sortValue: (s) => res(s).cost, render: (s) => (res(s).cost === null ? "—" : fmtMoney(res(s).cost!, currency)), footer: totalCost === null ? "—" : fmtMoney(totalCost, currency) },
+    { id: "conv", label: lbl.label, width: 100, align: "right", defaultHidden: true, sortValue: (s) => res(s).n, render: (s) => res(s).n.toLocaleString("en-US"), footer: totalResults === null ? "—" : totalResults.toLocaleString("en-US") },
     { id: "ctr", label: "CTR", width: 72, align: "right", defaultHidden: true, sortValue: (s) => ctrOf(s.totals), render: (s) => (ctrOf(s.totals) === null ? "—" : `${ctrOf(s.totals)!.toFixed(2)}%`) },
     { id: "freq", label: "Frequency", width: 92, align: "right", sortValue: (s) => s.frequency30d, render: (s) => (s.frequency30d > 0 ? s.frequency30d.toFixed(1) : "—") },
   ];
@@ -212,6 +227,7 @@ export function AdSetsTab({ campaign: c, st, onSynced }: { campaign: Campaign; s
       {sets.map((s) => {
         const l = deliveryLabel(s);
         const r = roasOf(s.totals);
+        const result = resultOf(s, c.objective);
         return (
           <Card key={s.id} className={cn("flex flex-wrap gap-6 p-[22px]", s.status === "ENDED" && "opacity-70")}>
             <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-2">
@@ -256,8 +272,8 @@ export function AdSetsTab({ campaign: c, st, onSynced }: { campaign: Campaign; s
                 <span className="text-xl font-semibold">{roasText(r)}</span>
               </span>
               <span className="flex flex-col rounded-xl bg-surface-2 px-3.5 py-3">
-                <span className="text-xs text-ink-2">Conversions</span>
-                <span className="text-xl font-semibold">{s.totals.conversions > 0 ? s.totals.conversions.toLocaleString("en-US") : "—"}</span>
+                <span className="text-xs text-ink-2">{outcomeLabels(result.o).label}</span>
+                <span className="text-xl font-semibold">{result.n > 0 ? result.n.toLocaleString("en-US") : "—"}</span>
               </span>
             </div>
           </Card>
