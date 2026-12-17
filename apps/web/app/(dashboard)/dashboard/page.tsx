@@ -82,6 +82,14 @@ export default function OverviewPage() {
   const spendTs = useApi((c) => c.getTimeseries(DAYS, "spend", undefined, clientId), [clientId], { key: "ts-spend" });
   const revenueTs = useApi((c) => c.getTimeseries(DAYS, "revenue", undefined, clientId), [clientId], { key: "ts-revenue" });
   const convTs = useApi((c) => c.getTimeseries(DAYS, "conversions", undefined, clientId), [clientId], { key: "ts-conversions" });
+  // The engagements card (and its trend) only shows when there are likes / engagements, so
+  // workspaces without Page-likes or post ads don't pay for the extra request.
+  const showEngagements = Boolean(overview.data && ((overview.data.engagements ?? 0) > 0 || (overview.data.previous?.engagements ?? 0) > 0));
+  const engTs = useApi(
+    (c) => (showEngagements ? c.getTimeseries(DAYS, "engagements", undefined, clientId) : Promise.resolve([] as TimeseriesPoint[])),
+    [clientId, showEngagements],
+    { key: "ts-engagements" }
+  );
   const live = useApi((c) => c.getCampaigns({ status: "ACTIVE", limit: 1, clientId: clientId ?? undefined }), [clientId], {
     key: "campaigns-live-count",
   });
@@ -105,15 +113,17 @@ export default function OverviewPage() {
 
   const sparks = useMemo(() => {
     const conv = new Map((convTs.data ?? []).map((p) => [p.date, p.value]));
-    const recent = days.slice(-SPARK_DAYS).map((d) => ({ ...d, conv: conv.get(d.date) ?? 0 }));
+    const eng = new Map((engTs.data ?? []).map((p) => [p.date, p.value]));
+    const recent = days.slice(-SPARK_DAYS).map((d) => ({ ...d, conv: conv.get(d.date) ?? 0, eng: eng.get(d.date) ?? 0 }));
     return {
       spend: recent.map((d) => d.spend),
       revenue: recent.map((d) => d.revenue),
       roas: recent.map((d) => (d.spend > 0 ? d.revenue / d.spend : 0)),
       conversions: recent.map((d) => d.conv),
       cpa: recent.map((d) => (d.conv > 0 ? d.spend / d.conv : 0)),
+      engagements: recent.map((d) => d.eng),
     };
-  }, [days, convTs.data]);
+  }, [days, convTs.data, engTs.data]);
 
   const o = overview.data;
   const deltas = o ? kpiDeltas(o) : null;
@@ -221,8 +231,8 @@ export default function OverviewPage() {
                 spark={sparks.cpa}
               />
               {/* Page likes + post engagements: their own number, never counted as conversions. */}
-              {o && ((o.engagements ?? 0) > 0 || (o.previous?.engagements ?? 0) > 0) && (
-                <KpiCard label="Likes & engagements" loading={kpiLoading} value={(o.engagements ?? 0).toLocaleString("en-US")} delta={deltas?.engagements} />
+              {o && showEngagements && (
+                <KpiCard label="Likes & engagements" loading={kpiLoading} value={(o.engagements ?? 0).toLocaleString("en-US")} delta={deltas?.engagements} spark={engTs.data?.length ? sparks.engagements : undefined} />
               )}
             </div>
             {overview.error && (

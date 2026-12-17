@@ -2065,7 +2065,7 @@ export function useApiClient() {
       ),
     getTimeseries: (
       days = 30,
-      metric: "spend" | "revenue" | "roas" | "impressions" | "clicks" | "conversions" | "cpa" = "spend",
+      metric: "spend" | "revenue" | "roas" | "impressions" | "clicks" | "conversions" | "engagements" | "cpa" = "spend",
       platform?: Platform,
       clientId?: string | null,
       /** Adds `previous` (same day of the previous period) to each point. */

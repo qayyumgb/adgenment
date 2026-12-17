@@ -179,6 +179,7 @@ const TIMESERIES_METRICS = [
   "impressions",
   "clicks",
   "conversions",
+  "engagements",
   "roas",
   "cpa",
 ] as const;
@@ -228,6 +229,7 @@ router.get(
           impressions: true,
           clicks: true,
           conversions: true,
+          engagements: true,
         },
         orderBy: { date: "asc" },
       });
@@ -245,6 +247,7 @@ router.get(
           impressions,
           clicks,
           conversions,
+          engagements: row._sum.engagements ?? 0,
           roas: +roas.toFixed(2),
           // Cost per conversion; 0 on days without conversions (like roas without spend).
           cpa: conversions > 0 ? +(spend / conversions).toFixed(2) : 0,
