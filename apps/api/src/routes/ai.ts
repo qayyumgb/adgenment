@@ -755,6 +755,33 @@ router.post(
               "OpenAI returned no image. Try regenerating, or rephrase the brief.",
           });
         }
+        // Say what actually went wrong: retrying won't help with the first
+        // three, and the fix (credit, key, verification) is on OpenAI's side.
+        if (code === "OPENAI_NO_CREDIT") {
+          return res.status(503).json({
+            error:
+              "AI images are paused: the OpenAI account behind Advertix is out of credit or over its monthly limit. Text drafts still work. Add credit at platform.openai.com → Settings → Billing.",
+          });
+        }
+        if (code === "OPENAI_BAD_KEY") {
+          return res.status(503).json({
+            error:
+              "AI images are paused: OpenAI rejected the API key (revoked or changed). Text drafts still work. Update OPENAI_API_KEY on the server.",
+          });
+        }
+        if (code === "OPENAI_UNVERIFIED") {
+          return res.status(503).json({
+            error:
+              imageQuality === "high"
+                ? "High quality images need a verified OpenAI organization. Pick Low or Medium, or verify the organization at platform.openai.com → Settings → General."
+                : "This image model needs a verified OpenAI organization. Verify it at platform.openai.com → Settings → General.",
+          });
+        }
+        if (code === "OPENAI_RATE_LIMIT") {
+          return res.status(429).json({
+            error: "Too many images at once for OpenAI right now. Wait a minute and try again.",
+          });
+        }
         return res.status(502).json({
           error: "AI image service is temporarily unavailable. Try again.",
         });

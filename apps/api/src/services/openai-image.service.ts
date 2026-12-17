@@ -54,6 +54,31 @@ function sizeForAspect(aspect: AspectRatio): "1024x1024" | "1024x1536" | "1536x1
 }
 
 /**
+ * Name the reason an OpenAI call failed, from its status and error body
+ * ({ error: { code, type, message } }), so the user sees what to fix
+ * rather than a generic "temporarily unavailable".
+ */
+export function classifyOpenAIError(status: number, body: string): string {
+  let code = "";
+  let type = "";
+  let message = "";
+  try {
+    const e = (JSON.parse(body) as { error?: { code?: unknown; type?: unknown; message?: unknown } }).error;
+    code = typeof e?.code === "string" ? e.code : "";
+    type = typeof e?.type === "string" ? e.type : "";
+    message = typeof e?.message === "string" ? e.message : "";
+  } catch {
+    message = body;
+  }
+  const text = `${code} ${type} ${message}`.toLowerCase();
+  if (/insufficient_quota|billing_hard_limit|billing_not_active|exceeded your current quota|billing/.test(text)) return "OPENAI_NO_CREDIT";
+  if (status === 401 || /invalid_api_key|incorrect api key/.test(text)) return "OPENAI_BAD_KEY";
+  if (status === 403 && /verif/.test(text)) return "OPENAI_UNVERIFIED";
+  if (status === 429) return "OPENAI_RATE_LIMIT";
+  return "OPENAI_API_ERROR";
+}
+
+/**
  * The TRUE target ratio we deliver per aspect. OpenAI only outputs 1:1,
  * 2:3, 3:2 — but ad placements want 1:1 (Feed), 9:16 (Reels/Stories),
  * and 16:9 (Video/Display). So we generate the nearest size above, then
@@ -187,7 +212,13 @@ class OpenAIImageService {
    * Throws:
    *   - "OPENAI_NO_KEY" — env var missing/empty
    *   - "OPENAI_BLOCKED" — prompt or response hit a content filter
-   *   - "OPENAI_API_ERROR" — network / non-2xx response (status + body
+   *   - "OPENAI_NO_CREDIT" — the OpenAI account is out of credit or over
+   *      its monthly budget
+   *   - "OPENAI_BAD_KEY" — the key was rejected (revoked, mistyped)
+   *   - "OPENAI_UNVERIFIED" — the model needs a verified organization
+   *      (GPT Image 1, used for High quality)
+   *   - "OPENAI_RATE_LIMIT" — too many requests right now
+   *   - "OPENAI_API_ERROR" — anything else: network / non-2xx (status + body
    *      logged to the server console for diagnosis)
    *   - "OPENAI_NO_IMAGE" — request succeeded but no image part returned
    */
@@ -271,10 +302,10 @@ class OpenAIImageService {
       // OpenAI returns a 400 with code="content_policy_violation" when a
       // prompt trips their content filter — surface that distinctly so
       // the route can show a friendly toast.
-      if (body.includes("content_policy_violation")) {
+      if (body.includes("content_policy_violation") || body.includes("moderation_blocked")) {
         throw new Error("OPENAI_BLOCKED");
       }
-      throw new Error("OPENAI_API_ERROR");
+      throw new Error(classifyOpenAIError(response.status, body));
     }
 
     let data: OpenAIImageResponse;
