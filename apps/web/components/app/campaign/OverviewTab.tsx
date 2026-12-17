@@ -12,20 +12,28 @@ import { useAccess } from "@/components/app/team/access";
 import type { CampaignStructureState } from "./structure";
 import { OverviewStructure } from "./StructureViews";
 import { DailyMetricChart, type ChartMarker } from "./DailyMetricChart";
-import { cpa, ctr, dayLabel, pct, roas, sum, type Day, type Totals } from "./metrics";
+import { campaignOutcome, cpa, ctr, dayLabel, outcomeLabels, pct, roas, sum, type Day, type Outcome, type Totals } from "./metrics";
 
 /**
  * Plain observations from the campaign's own numbers (carried over from the
  * old detail page). No AI call; they only say what the data shows.
  */
-function observations(c: Campaign, t: Totals, days: Day[], currency: string | null): string[] {
+function observations(c: Campaign, t: Totals, days: Day[], currency: string | null, outcome: Outcome | null): string[] {
   const out: string[] = [];
   const money = (n: number) => fmtMoney(n, currency);
   const withData = days.filter((d) => d.spend > 0).length;
+  const over = `over ${withData} day${withData === 1 ? "" : "s"}`;
   if (t.spend > 0 && t.conversions === 0) {
-    out.push(
-      `${money(t.spend)} spent with no conversions recorded over ${withData} day${withData === 1 ? "" : "s"}. Either the offer isn't landing or the pixel isn't recording the conversion event — check Events Manager before changing the budget.`
-    );
+    if (outcome === "conversation") {
+      out.push(`${money(t.spend)} spent ${over} and no one started a conversation. Check the WhatsApp / Messenger button works and the ad says why to message.`);
+    } else if (outcome === "purchase" || outcome === "lead") {
+      out.push(
+        `${money(t.spend)} spent with no ${outcome === "lead" ? "leads" : "purchases"} recorded ${over}. Either the offer isn't landing or the pixel isn't recording the event — check Events Manager before changing the budget.`
+      );
+    } else if (t.clicks > 0) {
+      // Engagement, traffic, awareness: conversions aren't what it optimizes for.
+      out.push(`This campaign optimizes for ${/TRAFFIC/i.test(c.objective ?? "") ? "clicks" : /AWARENESS|REACH/i.test(c.objective ?? "") ? "reach" : "engagement"}, not sales or leads, so judge it on CTR and cost per click: ${money(t.spend / t.clicks)} per click ${over}.`);
+    }
   }
   const r = ctr(t);
   if (r !== null && r > 0 && r < 1) {
@@ -113,10 +121,16 @@ export function OverviewTab({
   const t = sum(current);
   const p = sum(previous);
   const hasData = current.some((d) => d.spend > 0 || d.impressions > 0);
-  const hadData = previous.some((d) => d.spend > 0 || d.impressions > 0);
+  // A fair comparison needs the previous period to have run too: a campaign
+  // that started two days before it would show "+2,000%" spend.
+  const ran = (days: Day[]) => days.filter((d) => d.spend > 0 || d.impressions > 0).length;
+  const hadData = ran(previous) >= Math.min(7, Math.max(1, ran(current)));
   const money = (n: number) => fmtMoney(n, currency, { whole: n >= 1000 });
   const d = (cur: number | null, prev: number | null) => (hadData ? pct(cur, prev) : undefined);
-  const notes = hasData ? observations(c, t, current, currency) : [];
+  // What this campaign counts as a result (conversations for WhatsApp ads, …).
+  const outcome = campaignOutcome(c.objective, (structure.data?.adSets ?? []).map((s) => s.optimizationGoal));
+  const lbl = outcomeLabels(outcome);
+  const notes = hasData ? observations(c, t, current, currency, outcome) : [];
   // Budget / status / publish events from the change log, as chart markers.
   const log = useApi((a) => a.getChangeLog({ campaignId: c.id, limit: 30 }), [c.id], { key: "change-log" });
   const markers: ChartMarker[] = (log.data?.entries ?? [])
@@ -140,8 +154,8 @@ export function OverviewTab({
     { id: "spend", label: "Spend", width: 100, align: "right", sortValue: (x) => x.spend, render: (x) => fmtMoney(x.spend, currency), footer: fmtMoney(t.spend, currency) },
     { id: "revenue", label: "Revenue", width: 100, align: "right", sortValue: (x) => x.revenue, render: (x) => (x.revenue ? fmtMoney(x.revenue, currency) : "—"), footer: t.revenue ? fmtMoney(t.revenue, currency) : "—" },
     { id: "roas", label: "ROAS", width: 76, align: "right", sortValue: (x) => roas(x), render: (x) => (roas(x) === null ? "—" : `${roas(x)!.toFixed(2)}x`), footer: roas(t) === null ? "—" : `${roas(t)!.toFixed(2)}x` },
-    { id: "conv", label: "Conversions", width: 96, align: "right", sortValue: (x) => x.conversions, render: (x) => x.conversions.toLocaleString("en-US"), footer: t.conversions.toLocaleString("en-US") },
-    { id: "cpa", label: "Cost / conv.", width: 100, align: "right", sortValue: (x) => cpa(x), render: (x) => (cpa(x) === null ? "—" : fmtMoney(cpa(x)!, currency)), footer: cpa(t) === null ? "—" : fmtMoney(cpa(t)!, currency) },
+    { id: "conv", label: lbl.label, width: 96, align: "right", sortValue: (x) => x.conversions, render: (x) => x.conversions.toLocaleString("en-US"), footer: t.conversions.toLocaleString("en-US") },
+    { id: "cpa", label: lbl.costShort, width: 100, align: "right", sortValue: (x) => cpa(x), render: (x) => (cpa(x) === null ? "—" : fmtMoney(cpa(x)!, currency)), footer: cpa(t) === null ? "—" : fmtMoney(cpa(t)!, currency) },
     { id: "ctr", label: "CTR", width: 72, align: "right", sortValue: (x) => ctr(x), render: (x) => (ctr(x) === null ? "—" : `${ctr(x)!.toFixed(2)}%`), footer: ctr(t) === null ? "—" : `${ctr(t)!.toFixed(2)}%` },
     { id: "clicks", label: "Clicks", width: 80, align: "right", defaultHidden: true, sortValue: (x) => x.clicks, render: (x) => x.clicks.toLocaleString("en-US"), footer: t.clicks.toLocaleString("en-US") },
     { id: "impr", label: "Impressions", width: 104, align: "right", defaultHidden: true, sortValue: (x) => x.impressions, render: (x) => x.impressions.toLocaleString("en-US"), footer: t.impressions.toLocaleString("en-US") },
@@ -159,8 +173,8 @@ export function OverviewTab({
           delta={!hadData ? undefined : roas(t) !== null && roas(p) !== null ? roas(t)! - roas(p)! : null}
           deltaFormat={(v) => Math.abs(v).toFixed(2)}
         />
-        <KpiCard label="Conversions" loading={loading} value={hasData ? t.conversions.toLocaleString("en-US") : "—"} delta={d(t.conversions, p.conversions)} />
-        <KpiCard label="Cost / conversion" loading={loading} value={cpa(t) === null ? "—" : fmtMoney(cpa(t)!, currency)} delta={d(cpa(t), cpa(p))} higherIsBetter={false} />
+        <KpiCard label={lbl.label} loading={loading} value={hasData ? t.conversions.toLocaleString("en-US") : "—"} delta={d(t.conversions, p.conversions)} />
+        <KpiCard label={lbl.cost} loading={loading} value={cpa(t) === null ? "—" : fmtMoney(cpa(t)!, currency)} delta={d(cpa(t), cpa(p))} higherIsBetter={false} />
         <KpiCard
           label="CTR"
           loading={loading}

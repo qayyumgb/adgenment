@@ -6,7 +6,7 @@ import { metaService } from "./meta.service";
 import { hh, hourRange } from "../lib/schedule-grid";
 import { googleService, isGoogleAuthError } from "./google.service";
 import { tiktokService } from "./tiktok.service";
-import { metaResults } from "./sync.service";
+import { metaResults, outcomeFor } from "./sync.service";
 import { suggestionsService, type SmartHoursDraft } from "./suggestions.service";
 
 /**
@@ -157,8 +157,10 @@ const weekdayOf = (day: string) => new Date(`${day}T00:00:00Z`).getUTCDay();
 export async function syncAccountHours(account: AdAccount, now = new Date()): Promise<number> {
   const until = ymd(now);
   const since = ymd(new Date(now.getTime() - (WINDOW_DAYS - 1) * DAY));
-  const campaigns = await prisma.campaign.findMany({ where: { adAccountId: account.id, externalId: { not: null } }, select: { id: true, externalId: true } });
+  const campaigns = await prisma.campaign.findMany({ where: { adAccountId: account.id, externalId: { not: null } }, select: { id: true, externalId: true, objective: true, adSets: { select: { optimizationGoal: true } } } });
   const idOf = new Map(campaigns.map((c) => [c.externalId!, c.id]));
+  // What each campaign counts as a conversion (same rule as the daily sync).
+  const preferOf = new Map(campaigns.map((c) => [c.id, c.adSets.map((a) => outcomeFor(a.optimizationGoal)).find(Boolean) ?? outcomeFor(null, c.objective)]));
   const weeks = new Map<string, Map<string, Cell>>();
   const put = (campaignId: string, c: Cell) => {
     const w = weeks.get(campaignId) ?? new Map<string, Cell>();
@@ -175,7 +177,7 @@ export async function syncAccountHours(account: AdAccount, now = new Date()): Pr
       const id = idOf.get(r.campaign_id);
       const hour = Number((r.hourly_stats_aggregated_by_advertiser_time_zone ?? "").slice(0, 2));
       if (!id || !Number.isInteger(hour) || hour < 0 || hour > 23) continue;
-      const m = metaResults(r);
+      const m = metaResults(r, preferOf.get(id) ?? null);
       put(id, { weekday: weekdayOf(r.date_start), hour, spend: m.spend, impressions: m.impressions, clicks: m.clicks, conversions: m.conversions, revenue: m.revenue });
     }
   } else if (account.platform === "GOOGLE") {

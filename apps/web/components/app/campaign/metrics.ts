@@ -52,3 +52,52 @@ export const dayLabel = (iso: string) => {
 
 /** % change, or null when there's no previous value to compare with. */
 export const pct = (c: number | null, p: number | null) => (c === null || p === null || p === 0 ? null : ((c - p) / p) * 100);
+
+export type Outcome = "purchase" | "lead" | "conversation" | "install";
+
+/**
+ * What a campaign counts as a conversion, like Meta's "Results" (mirrors the
+ * API's `outcomeFor`): from its ad sets' optimization goal, else its
+ * objective. Null: the campaign optimizes for reach, clicks or engagement,
+ * not a conversion.
+ */
+export function campaignOutcome(objective: string | null | undefined, goals: (string | null | undefined)[]): Outcome | null {
+  for (const g of goals) {
+    switch ((g ?? "").toUpperCase()) {
+      case "LEAD_GENERATION":
+      case "QUALITY_LEAD":
+      case "QUALITY_CALL":
+        return "lead";
+      case "CONVERSATIONS":
+      case "REPLIES":
+      case "MESSAGING_APPOINTMENT_CONVERSION":
+        return "conversation";
+      case "MESSAGING_PURCHASE_CONVERSION":
+      case "VALUE":
+        return "purchase";
+      case "APP_INSTALLS":
+      case "APP_INSTALLS_AND_OFFSITE_CONVERSIONS":
+        return "install";
+    }
+  }
+  const o = (objective ?? "").toUpperCase();
+  if (o.includes("LEAD")) return "lead";
+  if (o.includes("SALES") || o.includes("CONVERSIONS") || o.includes("PRODUCT_CATALOG")) return "purchase";
+  if (o.includes("APP")) return "install";
+  if (o.includes("MESSAGES")) return "conversation";
+  return null;
+}
+
+/** KPI labels for an outcome: "Conversations" / "Cost / conversation". */
+export function outcomeLabels(o: Outcome | null): { label: string; cost: string; costShort: string } {
+  switch (o) {
+    case "conversation":
+      return { label: "Conversations", cost: "Cost / conversation", costShort: "Cost / conv." };
+    case "lead":
+      return { label: "Leads", cost: "Cost / lead", costShort: "Cost / lead" };
+    case "install":
+      return { label: "Installs", cost: "Cost / install", costShort: "Cost / install" };
+    default:
+      return { label: "Conversions", cost: "Cost / conversion", costShort: "Cost / conv." };
+  }
+}

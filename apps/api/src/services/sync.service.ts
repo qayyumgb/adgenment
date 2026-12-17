@@ -98,20 +98,80 @@ function firstActionValue(list: MetaActions, types: string[]): number {
   return 0;
 }
 
-/** Spend, clicks, purchases and revenue from one Meta insights row (campaign or ad level). */
-export function metaResults(row: {
-  spend?: string;
-  impressions?: string;
-  clicks?: string;
-  actions?: MetaActions;
-  action_values?: MetaActions;
-  purchase_roas?: MetaActions;
-}) {
+/**
+ * What counts as a conversion, like Meta's "Results": each group lists the
+ * action types Meta reports for one outcome, in the order to take them (the
+ * aliases overlap, so only the first present is counted).
+ */
+const OUTCOMES = {
+  purchase: ["purchase", "omni_purchase", "offsite_conversion.fb_pixel_purchase", "onsite_web_purchase"],
+  lead: ["lead", "onsite_conversion.lead_grouped", "leadgen_grouped", "offsite_conversion.fb_pixel_lead"],
+  conversation: ["onsite_conversion.messaging_conversation_started_7d"],
+  registration: ["complete_registration", "offsite_conversion.fb_pixel_complete_registration"],
+  install: ["mobile_app_install", "omni_app_install", "app_install"],
+} as const;
+export type Outcome = keyof typeof OUTCOMES;
+
+const DEFAULT_ORDER: Outcome[] = ["purchase", "lead", "conversation", "registration", "install"];
+
+/** The outcome an ad set's optimization goal (or, unknown, the campaign objective) aims for. */
+export function outcomeFor(goal: string | null | undefined, objective?: string | null): Outcome | null {
+  switch ((goal ?? "").toUpperCase()) {
+    case "LEAD_GENERATION":
+    case "QUALITY_LEAD":
+    case "QUALITY_CALL":
+      return "lead";
+    case "CONVERSATIONS":
+    case "REPLIES":
+    case "MESSAGING_APPOINTMENT_CONVERSION":
+      return "conversation";
+    case "MESSAGING_PURCHASE_CONVERSION":
+    case "VALUE":
+      return "purchase";
+    case "APP_INSTALLS":
+    case "APP_INSTALLS_AND_OFFSITE_CONVERSIONS":
+      return "install";
+  }
+  const o = (objective ?? "").toUpperCase();
+  if (o.includes("LEAD")) return "lead";
+  if (o.includes("SALES") || o.includes("CONVERSIONS") || o.includes("PRODUCT_CATALOG")) return "purchase";
+  if (o.includes("APP")) return "install";
+  if (o.includes("MESSAGES")) return "conversation";
+  return null;
+}
+
+/**
+ * Conversions in a row: the campaign's own outcome first (conversations for a
+ * WhatsApp / Messenger campaign, leads for a lead form), then whichever other
+ * outcome Meta reports. Before this only purchases counted, so messaging and
+ * lead campaigns showed 0 however well they did.
+ */
+function conversionsFrom(actions: MetaActions, prefer: Outcome | null): { value: number; outcome: Outcome | null } {
+  const order = prefer ? [prefer, ...DEFAULT_ORDER.filter((o) => o !== prefer)] : DEFAULT_ORDER;
+  for (const o of order) {
+    const v = firstActionValue(actions, [...OUTCOMES[o]]);
+    if (v > 0) return { value: v, outcome: o };
+  }
+  return { value: 0, outcome: prefer };
+}
+
+/** Spend, clicks, conversions and revenue from one Meta insights row (campaign or ad level). */
+export function metaResults(
+  row: {
+    spend?: string;
+    impressions?: string;
+    clicks?: string;
+    actions?: MetaActions;
+    action_values?: MetaActions;
+    purchase_roas?: MetaActions;
+  },
+  /** The outcome the campaign optimizes for, from `outcomeFor`. */
+  prefer: Outcome | null = null
+) {
   const spend = parseFloat(row.spend || "0");
   const impressions = parseInt(row.impressions || "0", 10) || 0;
   const clicks = parseInt(row.clicks || "0", 10) || 0;
-  const purchaseAction = row.actions?.find((a) => PURCHASE_TYPES.includes(a.action_type));
-  const conversions = purchaseAction ? parseFloat(purchaseAction.value) || 0 : 0;
+  const { value: conversions, outcome } = conversionsFrom(row.actions, prefer);
   // Revenue = real purchase value from `action_values` (NOT roas × spend,
   // which is circular and breaks when Meta omits purchase_roas). Falls
   // back to roas × spend only when action_values is absent.
@@ -119,7 +179,7 @@ export function metaResults(row: {
   const roasEntry = row.purchase_roas?.[0];
   const roas = roasEntry ? parseFloat(roasEntry.value) || 0 : 0;
   const revenue = purchaseValue ? parseFloat(purchaseValue.value) || 0 : roas * spend;
-  return { spend, impressions, clicks, conversions, revenue, roas };
+  return { spend, impressions, clicks, conversions, revenue, roas, outcome };
 }
 
 /** Carousel card hashes in a creative (Meta gives card images as hashes only). */
@@ -422,11 +482,22 @@ class SyncService {
     );
     let metricsSynced = 0;
 
+    // What each campaign counts as a conversion: its ad sets' goal (stored by
+    // earlier syncs), else its objective, else whatever outcome Meta reports.
+    const objectiveOf = new Map(metaCampaigns.map((mc) => [mc.id, mc.objective ?? null]));
+    const goalRows = await prisma.adSet.findMany({ where: { campaignId: { in: Object.values(idMap) } }, select: { campaignId: true, optimizationGoal: true } });
+    const preferOf = new Map<string, Outcome>();
+    for (const g of goalRows) {
+      const o = outcomeFor(g.optimizationGoal);
+      if (o && !preferOf.has(g.campaignId)) preferOf.set(g.campaignId, o);
+    }
+
     for (const insight of insights) {
       const ourCampaignId = idMap[insight.campaign_id];
       if (!ourCampaignId) continue;
 
-      const { spend, impressions, clicks, conversions, revenue, roas } = metaResults(insight);
+      const prefer = preferOf.get(ourCampaignId) ?? outcomeFor(null, objectiveOf.get(insight.campaign_id));
+      const { spend, impressions, clicks, conversions, revenue, roas } = metaResults(insight, prefer);
 
       const ctr = impressions > 0 ? clicks / impressions : 0;
       const cpc = clicks > 0 ? spend / clicks : 0;
@@ -568,6 +639,7 @@ class SyncService {
     // Ad sets.
     const metaAdSets = await metaService.getAdSets(token, accountId, onlyCampaign);
     const adSetMap: Record<string, string> = {}; // Meta ad set id → our id
+    const adSetOutcome: Record<string, Outcome | null> = {}; // what each ad set counts as a conversion
     for (const s of metaAdSets) {
       const campaignId = idMap[s.campaign_id];
       if (!campaignId) continue;
@@ -589,6 +661,7 @@ class SyncService {
         update: data,
       });
       adSetMap[s.id] = row.id;
+      adSetOutcome[s.id] = outcomeFor(s.optimization_goal);
     }
     await this.linkPublishedAdSets(ourCampaignIds);
 
@@ -643,7 +716,7 @@ class SyncService {
       for (const r of rows) {
         const adId = adMap[r.ad_id];
         if (!adId) continue;
-        const { spend, impressions, clicks, conversions, revenue } = metaResults(r);
+        const { spend, impressions, clicks, conversions, revenue } = metaResults(r, adSetOutcome[r.adset_id] ?? null);
         const values = {
           impressions,
           reach: parseInt(r.reach || "0", 10) || 0,
