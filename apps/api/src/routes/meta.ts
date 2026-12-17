@@ -8,7 +8,7 @@ import { metaService, parseSignedRequest } from "../services/meta.service";
 import { handleMetaDeauthorize, healthForAdAccount, type MetaHealthReport } from "../services/meta-health.service";
 import { syncService } from "../services/sync.service";
 import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
-import { stageConnection } from "../services/connections.service";
+import { recheckMetaHealth, stageConnection } from "../services/connections.service";
 import { metaPublishPreflight } from "../services/meta-publish.service";
 import { verifyOAuthState } from "../lib/oauth-state";
 
@@ -204,10 +204,12 @@ router.post(
       let metricsSynced = 0;
       let accountsSynced = 0;
       const errors: Array<{ accountName: string; message: string }> = [];
+      const synced: typeof active = [];
 
       for (const acct of active) {
         try {
           const r = await syncService.syncMetaAccount(acct);
+          synced.push(acct);
           campaignsSynced += r.campaignsSynced;
           metricsSynced += r.metricsSynced;
           accountsSynced++;
@@ -227,6 +229,9 @@ router.post(
           errors,
         });
       }
+
+      // Pixel / payment / permission status as fresh as the numbers.
+      await recheckMetaHealth(synced);
 
       res.json({
         success: true,

@@ -5,7 +5,7 @@ import { requireWorkspace } from "../lib/workspace";
 import { parseClientScope } from "../lib/clients";
 import { getAccess } from "../lib/access";
 import { prisma } from "../lib/prisma";
-import { acceptPending, connectionsOverview, ConnectionError, CONNECTABLE, disconnectPlatform, discardPending, pendingView, setArchived, setAutoSync, syncAll } from "../services/connections.service";
+import { acceptPending, connectionsOverview, ConnectionError, CONNECTABLE, disconnectPlatform, discardPending, pendingView, recheckMetaHealth, setArchived, setAutoSync, syncAll } from "../services/connections.service";
 
 /**
  * Connections (plan A13): platforms, ad accounts with a status each, the
@@ -84,6 +84,7 @@ router.post("/accounts/:id/sync", async (req: Request, res: Response, next: Next
     const { syncService } = await import("../services/sync.service");
     try {
       const r = await syncService.syncAccount(account);
+      await recheckMetaHealth([account]);
       res.json({ ok: true, campaigns: r.campaignsSynced, metrics: r.metricsSynced });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : "Sync failed" });

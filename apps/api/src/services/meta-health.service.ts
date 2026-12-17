@@ -201,6 +201,10 @@ class MetaHealthService {
     // user finds out on the Settings page instead of at the publish step.
     try {
       const pixels = await metaService.getPixels(token, adAccountId);
+      // Links that land on this ad account (and, when there is one, its pixel)
+      // in Events Manager, not on whichever account Meta last showed.
+      const act = adAccountId.replace(/^act_/, "");
+      const eventsManager = `https://business.facebook.com/events_manager2/overview?act=${encodeURIComponent(act)}`;
       if (pixels.length === 0) {
         checks.push({
           status: "warning",
@@ -209,18 +213,21 @@ class MetaHealthService {
           message:
             "Traffic, Awareness and Engagement campaigns work without a pixel. Sales and Lead campaigns need one — it's how Meta learns who converts.",
           action: "Create a pixel in Meta Events Manager",
-          actionUrl: "https://business.facebook.com/events_manager2",
+          actionUrl: eventsManager,
           blocking: false,
         });
       } else if (pixels.every((p) => p.lastFiredTime === null)) {
+        const pixel = pixels[0];
         checks.push({
           status: "warning",
           code: "PIXEL_NEVER_FIRED",
           title: "Your Meta Pixel hasn't received any events",
-          message:
-            "The pixel exists but has never fired, which usually means it isn't installed on your website yet. Sales and Lead campaigns will barely deliver until it is.",
-          action: "Finish pixel setup in Meta Events Manager",
-          actionUrl: "https://business.facebook.com/events_manager2",
+          message: `${pixels.length === 1 ? `“${pixel.name}”` : "Your pixel"} is connected but has never fired. It does once a web page with its code is opened, so it usually isn't installed on your website yet. Sales and Lead campaigns will barely deliver until it is.`,
+          action: pixels.length === 1 ? `Open “${pixel.name}” in Events Manager` : "Finish pixel setup in Meta Events Manager",
+          actionUrl:
+            pixels.length === 1
+              ? `https://business.facebook.com/events_manager2/list/pixel/${encodeURIComponent(pixel.id)}/overview?act=${encodeURIComponent(act)}`
+              : eventsManager,
           blocking: false,
         });
       }

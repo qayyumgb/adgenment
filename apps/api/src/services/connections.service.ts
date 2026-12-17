@@ -233,6 +233,16 @@ export async function connectionsOverview(workspaceId: string, clientId: string 
   return { platforms, accounts: rows, hasClients: clientCount > 1, syncIntervalHours: SYNC_INTERVAL_HOURS_SETTING() };
 }
 
+/**
+ * After a manual sync, re-run the Meta health check for these accounts so the
+ * status (pixel, payment, permissions) is as fresh as the numbers: a pixel
+ * fixed in Events Manager shows as fixed after Sync, not only after "Check
+ * again". Best-effort and in parallel; other platforms are skipped.
+ */
+export async function recheckMetaHealth(accounts: Pick<AdAccount, "id" | "platform">[]): Promise<void> {
+  await Promise.all(accounts.filter((a) => a.platform === "META").map((a) => healthForAdAccount(a.id, true).catch(() => undefined)));
+}
+
 /** Sync now: every live account (optionally one platform's), one after another; failures reported per account. */
 export async function syncAll(workspaceId: string, clientId: string | null, platform: Platform | null) {
   const accounts = await prisma.adAccount.findMany({ where: { workspaceId, isActive: true, archivedAt: null, platform: platform ? platform : { in: CONNECTABLE }, ...(clientId ? { clientId } : {}) } });
@@ -246,6 +256,7 @@ export async function syncAll(workspaceId: string, clientId: string | null, plat
       results.push({ id: a.id, accountName: a.accountName, platform: a.platform, ok: false, campaigns: 0, error: err instanceof Error ? err.message : "Sync failed" });
     }
   }
+  await recheckMetaHealth(accounts.filter((a) => results.find((r) => r.id === a.id)?.ok));
   return { synced: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results };
 }
 

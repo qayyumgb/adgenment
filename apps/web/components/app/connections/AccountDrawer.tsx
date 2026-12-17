@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import toast from "react-hot-toast";
 import { ExternalLink, RefreshCw } from "lucide-react";
-import { useApiClient, type ConnectionAccount, type MetaHealthReport, type Platform } from "@/lib/api";
+import { useApiClient, type ConnectionAccount, type ConnectionStatus, type MetaHealthReport, type Platform } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { timeAgo } from "@/lib/time";
@@ -17,18 +17,40 @@ import { PLATFORM_NAME, STATUS_TONE, statusLabel } from "./useConnectPlatform";
  * and disconnect (with exactly what it removes).
  */
 
-function HealthReport({ accountId, focusPixel }: { accountId: string; focusPixel: boolean }) {
+const PIXEL_CODES = /^(NO_PIXEL|PIXEL_NEVER_FIRED)$/;
+/** The status this report gives the account (same order as the API's accountStatus). */
+function statusFromReport(r: MetaHealthReport): "BLOCKED" | "PIXEL_ISSUE" | "OK" {
+  const problems = r.checks.filter((c) => c.status !== "ok");
+  if (problems.some((c) => c.status === "error" && !PIXEL_CODES.test(c.code))) return "BLOCKED";
+  return problems.some((c) => PIXEL_CODES.test(c.code)) ? "PIXEL_ISSUE" : "OK";
+}
+/** True when the list shows a different health status than the report just loaded. */
+function listIsStale(status: ConnectionStatus, r: MetaHealthReport) {
+  const fromReport = statusFromReport(r);
+  if (status === "CHECKING" || status === "BLOCKED" || status === "PIXEL_ISSUE") return fromReport !== status;
+  return (status === "HEALTHY" || status === "UNASSIGNED") && fromReport !== "OK";
+}
+
+function HealthReport({ accountId, status, focusPixel, onRefreshed }: { accountId: string; status: ConnectionStatus; focusPixel: boolean; onRefreshed: () => void }) {
   const api = useApiClient();
   const [report, setReport] = useState<MetaHealthReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Read at load time without re-running the load when the list refreshes.
+  const latest = useRef({ status, onRefreshed });
+  latest.current = { status, onRefreshed };
   useEffect(() => {
     let live = true;
     setReport(null);
     setError(null);
     api
       .getMetaHealth(accountId)
-      .then((r) => live && setReport(r))
+      .then((r) => {
+        if (!live) return;
+        setReport(r);
+        // Opening the drawer can run a fresh check; bring the list's label in step with it.
+        if (listIsStale(latest.current.status, r)) latest.current.onRefreshed();
+      })
       .catch((e) => live && setError(e instanceof Error ? e.message : "Couldn't check this account."));
     return () => {
       live = false;
@@ -39,6 +61,7 @@ function HealthReport({ accountId, focusPixel }: { accountId: string; focusPixel
     try {
       setReport(await api.refreshMetaHealth(accountId));
       setError(null);
+      onRefreshed();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't check this account.");
     } finally {
@@ -181,7 +204,7 @@ export function AccountDrawer({
             ))}
           </dl>
 
-          {a.platform === "META" && a.status !== "ARCHIVED" && <HealthReport accountId={a.id} focusPixel={focusPixel} />}
+          {a.platform === "META" && a.status !== "ARCHIVED" && <HealthReport accountId={a.id} status={a.status} focusPixel={focusPixel} onRefreshed={onChanged} />}
 
           <div className="flex flex-wrap gap-2 border-t border-line pt-4" title={canConnect ? undefined : connectReason}>
             {a.status !== "ARCHIVED" && (
