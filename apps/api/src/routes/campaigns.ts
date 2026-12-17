@@ -9,7 +9,7 @@ import { requireAuth } from "../middleware/auth";
 import { prisma } from "../lib/prisma";
 import { requireWorkspace } from "../lib/workspace";
 import { campaignClientWhere, parseClientScope } from "../lib/clients";
-import { metaService, type MetaTargeting } from "../services/meta.service";
+import { META_DESTINATIONS, destinationsFor, metaService, type MetaDestination, type MetaTargeting } from "../services/meta.service";
 import { ensureImageOnAccount, resolveGeoOverlaps } from "../services/meta-publish.service";
 import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
 import { changeLog } from "../services/change-log.service";
@@ -799,7 +799,10 @@ router.post(
       pageId,
       targeting,
       creative,
+      destination: rawDestination,
     } = (req.body ?? {}) as PublishPayload;
+    // Where the ad sends people; a website link ad unless the wizard says otherwise.
+    const destination: MetaDestination = META_DESTINATIONS.includes(rawDestination as MetaDestination) ? (rawDestination as MetaDestination) : "WEBSITE";
 
     // ── Validation ──────────────────────────────────────────────────────
     if (typeof pageId !== "string" || !pageId.trim()) {
@@ -837,16 +840,23 @@ router.post(
     if (typeof creative.message !== "string" || !creative.message.trim()) {
       return res.status(400).json({ error: "creative.message is required" });
     }
-    if (typeof creative.linkUrl !== "string" || !creative.linkUrl.trim()) {
+    // Only a website ad has a link: WhatsApp, Page likes and post engagement ads don't.
+    if (destination === "WEBSITE" && (typeof creative.linkUrl !== "string" || !creative.linkUrl.trim())) {
       return res.status(400).json({ error: "creative.linkUrl is required" });
     }
-    if (!isValidDestinationUrl(creative.linkUrl)) {
+    if (destination === "WEBSITE" && !isValidDestinationUrl(creative.linkUrl ?? "")) {
       return res.status(400).json({
         error:
           "The destination URL isn't valid. It needs to be a full web address starting with https:// — for example https://yoursite.com/offer",
       });
     }
     const hasCarouselCards = (creative.cards?.length ?? 0) >= 2;
+    if (destination !== "WEBSITE" && hasCarouselCards) {
+      return res.status(400).json({
+        error: "A carousel needs a website link for its cards. Pick an image or video for this ad, or send people to a website.",
+        step: "ads",
+      });
+    }
     if (
       !creative.imageUrl &&
       !creative.imageHash &&
@@ -919,7 +929,13 @@ router.post(
     // Conversion objectives optimize against a pixel. Meta rejects the ad set
     // outright without one, so resolve it up front and give the user the real
     // instruction instead of "Invalid parameter".
-    const optimization = metaService.optimizationFor(objective);
+    if (!destinationsFor(objective).includes(destination)) {
+      return res.status(400).json({
+        error: "This goal can't send people there. Pick another goal, or send people to a website.",
+        step: "goal",
+      });
+    }
+    const optimization = metaService.optimizationFor(objective, destination);
     let promotedPixelId: string | undefined;
     if (optimization.promotedObject === "pixel") {
       let pixels;
@@ -1097,6 +1113,14 @@ router.post(
         }
       }
 
+      // A library carousel (expanded above) needs a website link for its cards.
+      if (destination !== "WEBSITE" && libCreativeType === "CAROUSEL") {
+        return res.status(400).json({
+          error: "A carousel needs a website link for its cards. Pick an image or video for this ad, or send people to a website.",
+          step: "ads",
+        });
+      }
+
       // Resolve to video_id when this is a video ad. Meta transcodes async,
       // so we have to poll status before using the id in a creative — short
       // timeout because the upstream upload should already have been done
@@ -1268,28 +1292,37 @@ router.post(
         endTime: metaEndTime(campaign.endDate, campaign.adAccount.timezone),
         promotedPageId: pageId,
         promotedPixelId,
+        destination,
       });
       created.adSetId = adSet.id;
 
       // ── 4. Create Ad Creative ────────────────────────────────────────
       publishStep = "create ad creative";
-      const adCreative = await metaService.createAdCreative(
-        token,
-        adAccountId,
-        {
-          name: `${campaign.name} — Creative`,
-          pageId,
-          imageHash,
-          videoId,
-          cards: resolvedCards,
-          thumbnailUrl,
-          message: creative.message,
-          headline: creative.headline,
-          description: creative.description,
-          linkUrl: creative.linkUrl,
-          callToAction: creative.callToAction,
-        }
-      );
+      const creativeParams = {
+        name: `${campaign.name} — Creative`,
+        pageId,
+        imageHash,
+        videoId,
+        cards: resolvedCards,
+        thumbnailUrl,
+        message: creative.message,
+        headline: creative.headline,
+        description: creative.description,
+        linkUrl: creative.linkUrl ?? "",
+        callToAction: creative.callToAction,
+        destination,
+      };
+      let adCreative: { id: string };
+      try {
+        adCreative = await metaService.createAdCreative(token, adAccountId, creativeParams);
+      } catch (err) {
+        // Page likes: if Meta won't take the Like Page button on this ad, publish it
+        // as a plain photo / video post. The ad set still optimizes for Page likes,
+        // and Meta shows its own Like / Follow on the Page name.
+        if (destination !== "PAGE_LIKES" || !isMetaError(err) || err.metaCode !== 100 || err.metaSubcode === 1885183) throw err;
+        console.warn(`[campaigns/publish] Like Page button refused (${err.metaUserMessage ?? err.message}); retrying as a plain post`);
+        adCreative = await metaService.createAdCreative(token, adAccountId, { ...creativeParams, plain: true });
+      }
       created.creativeId = adCreative.id;
 
       // ── 5. Create Ad ─────────────────────────────────────────────────
@@ -1382,8 +1415,10 @@ router.post(
       // any wizard step, so they get no "Fix in …" button.
       const said = `${friendly.message} ${friendly.detail ?? ""}`.toLowerCase();
       const fixInAdsManager = "fixInAdsManager" in friendly && friendly.fixInAdsManager === true;
+      const outside = "outside" in friendly ? friendly.outside : undefined;
       const accountLevel =
         fixInAdsManager ||
+        Boolean(outside) ||
         (isMetaError(err) && [10, 31, 190, 200, 368, 2635].includes(err.metaCode)) ||
         friendly.status === 401 ||
         friendly.status === 402;
@@ -1404,7 +1439,9 @@ router.post(
         detail: friendly.detail,
         step: publishStep,
         fixStep,
-        ...(fixInAdsManager
+        ...(outside
+          ? { title: outside.title, action: { label: outside.label, url: outside.url } }
+          : fixInAdsManager
           ? {
               title: "Meta needs to confirm it's you",
               action: { label: "Open Ads Manager", url: `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${encodeURIComponent(act)}` },
@@ -1520,6 +1557,8 @@ router.post(
 );
 
 interface PublishPayload {
+  /** Where the ad sends people (WEBSITE when missing). */
+  destination?: string;
   pageId?: string;
   targeting?: MetaTargeting;
   creative?: {

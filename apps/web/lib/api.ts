@@ -2401,6 +2401,7 @@ export function useApiClient() {
     metaPublishCheck: (data: {
       adAccountId: string;
       objective: string;
+      destination?: string;
       pageId?: string | null;
       targeting: unknown;
       creative: unknown;
@@ -2719,6 +2720,8 @@ export interface MetaTargetingSpec {
 export interface PublishCampaignPayload {
   pageId: string;
   targeting: MetaTargetingSpec;
+  /** Where the ad sends people; WEBSITE (a link ad) when missing. */
+  destination?: "WEBSITE" | "WHATSAPP" | "PAGE_LIKES" | "ON_POST";
   creative: {
     message: string;
     headline?: string;

@@ -290,7 +290,7 @@ export default function NewCampaignPage() {
     5: "Give the campaign a name to continue",
     2: "Choose a platform and a valid budget and dates",
     3: "Add a location or a saved / custom audience",
-    4: "Pick a Page and add media, text and a valid link",
+    4: (draft.meta.destination ?? "WEBSITE") === "WEBSITE" ? "Pick a Page and add media, text and a valid link" : "Pick a Page and add an image or video and text",
   };
   const metaAccountId = draft.accountIds.META;
   const loadingFrom = !hydrated;

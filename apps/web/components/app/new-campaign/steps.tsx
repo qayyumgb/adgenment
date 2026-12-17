@@ -3,14 +3,17 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import toast from "react-hot-toast";
-import { AlertTriangle, CalendarRange, Check, ExternalLink } from "lucide-react";
+import { AlertTriangle, CalendarRange, Check, ExternalLink, Globe, MessageCircle, ThumbsUp, Heart } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import type { AdAccount, Platform } from "@/lib/api";
 import { AutoPauseFields } from "@/components/app/campaign/AutoPauseFields";
 import { cn } from "@/lib/cn";
 import { currencySymbol } from "@/lib/money";
 import { Button, ButtonLink, Card, PlatformBadge, Segmented, Toggle, type PlatformKey } from "@/components/app/ui";
-import { Step1Page, Step3Audience, Step5Creative } from "@/components/app/new-campaign/metaSteps";
+import { DESTINATIONS, Step1Page, Step3Audience, Step5Creative, destinationsForGoal, type MetaDestination } from "@/components/app/new-campaign/metaSteps";
+
+const DESTINATION_ICON: Record<MetaDestination, LucideIcon> = { WEBSITE: Globe, WHATSAPP: MessageCircle, PAGE_LIKES: ThumbsUp, ON_POST: Heart };
 import { GOALS, WIZARD_PLATFORMS, hasMeta, scheduleCheck, todayStr, type Draft } from "./model";
 
 export const fieldInput =
@@ -46,14 +49,21 @@ function Field({ label, error, hint, children }: { label: string; error?: string
 
 export function GoalStep({ draft, patch, metaConnected }: { draft: Draft; patch: Patch; metaConnected: boolean }) {
   const goal = GOALS.find((g) => g.id === draft.goal);
-  // Conversion goals need a Meta Pixel; warn here, not at publish.
+  // Where the ad sends people: only goals Meta allows more than a website for ask.
+  const destinations = destinationsForGoal(draft.goal);
+  const destination = draft.meta.destination ?? "WEBSITE";
+  const pickGoal = (id: (typeof GOALS)[number]["id"]) =>
+    patch({ goal: id, ...(destinationsForGoal(id).includes(destination) ? {} : { meta: { ...draft.meta, destination: "WEBSITE" as const } }) });
+  // Conversion goals need a Meta Pixel; warn here, not at publish. WhatsApp
+  // (and the other no-link destinations) optimize for chats, not the pixel.
   // The account may not be chosen yet on this step; the server then checks the newest one.
+  const needsPixel = !!goal?.needsPixel && destination === "WEBSITE";
   const metaAccountId = draft.accountIds.META ?? null;
-  const pixels = useApi((c) => (metaConnected && goal?.needsPixel ? c.getMetaPixels(metaAccountId) : Promise.resolve([])), [metaConnected, goal?.needsPixel, metaAccountId ?? ""], {
+  const pixels = useApi((c) => (metaConnected && needsPixel ? c.getMetaPixels(metaAccountId) : Promise.resolve([])), [metaConnected, needsPixel, metaAccountId ?? ""], {
     key: "meta-pixels",
   });
   const list = pixels.data ?? [];
-  const known = metaConnected && !!goal?.needsPixel && !pixels.loading && !pixels.error;
+  const known = metaConnected && needsPixel && !pixels.loading && !pixels.error;
   const missing = known && list.length === 0;
   const neverFired = known && list.length > 0 && list.every((p) => p.lastFiredTime === null);
 
@@ -69,7 +79,7 @@ export function GoalStep({ draft, patch, metaConnected }: { draft: Draft; patch:
               type="button"
               role="radio"
               aria-checked={on}
-              onClick={() => patch({ goal: g.id })}
+              onClick={() => pickGoal(g.id)}
               className={cn(
                 "flex flex-col gap-2 rounded-menu border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand-soft",
                 on ? "border-brand bg-brand-soft" : "border-line bg-surface hover:border-line-2 hover:bg-surface-2"
@@ -88,6 +98,46 @@ export function GoalStep({ draft, patch, metaConnected }: { draft: Draft; patch:
         })}
       </div>
       {goal && <p className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">{goal.explainer}</p>}
+
+      {destinations.length > 1 && (
+        <div className="flex flex-col gap-2.5">
+          <div>
+            <h3 className="m-0 text-sm font-semibold">Where should people go?</h3>
+            <p className="mt-0.5 text-[13px] text-ink-2">Only a website needs a link. On Meta.</p>
+          </div>
+          <div role="radiogroup" aria-label="Where should people go" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-2.5">
+            {destinations.map((d) => {
+              const on = destination === d;
+              const Icon = DESTINATION_ICON[d];
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => patch({ meta: { ...draft.meta, destination: d } })}
+                  className={cn(
+                    "flex flex-col gap-1.5 rounded-menu border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand-soft",
+                    on ? "border-brand bg-brand-soft" : "border-line bg-surface hover:border-line-2 hover:bg-surface-2"
+                  )}
+                >
+                  <span className="flex items-center justify-between">
+                    <Icon size={18} className={on ? "text-brand" : "text-ink-2"} aria-hidden="true" />
+                    {on && <Check size={15} strokeWidth={2.5} className="text-brand" aria-hidden="true" />}
+                  </span>
+                  <span className="text-sm font-semibold">{DESTINATIONS[d].label}</span>
+                  <span className="text-[12px] leading-snug text-ink-2">{DESTINATIONS[d].desc}</span>
+                </button>
+              );
+            })}
+          </div>
+          {destination === "WHATSAPP" && (
+            <p className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">
+              The Facebook Page you pick needs a WhatsApp Business number linked to it (Meta Business Suite → Settings → WhatsApp accounts). Results count as conversations started.
+            </p>
+          )}
+        </div>
+      )}
 
       {missing && (
         <div className="flex items-start gap-3 rounded-menu border border-neg/30 bg-neg-soft p-4 text-sm">

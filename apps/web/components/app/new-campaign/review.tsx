@@ -8,7 +8,7 @@ import type { AdAccount, AnalyticsOverview, MetaPublishCheck } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { AiMark, ButtonLink, Card, PlatformBadge, type PlatformKey } from "@/components/app/ui";
-import { CTA_OPTIONS, buildPublishPayload } from "@/components/app/new-campaign/metaSteps";
+import { CTA_OPTIONS, DESTINATIONS, buildPublishPayload } from "@/components/app/new-campaign/metaSteps";
 import { GOALS, WIZARD_PLATFORMS, forecast, hasMeta, scheduleCheck, strength, todayStr, type Draft, type LaunchMode } from "./model";
 import { StepCard, fieldInput } from "./steps";
 import { autoPauseSummary } from "@/components/app/campaign/AutoPauseFields";
@@ -47,7 +47,7 @@ export function useMetaPreflight(draft: Draft, enabled: boolean): Preflight {
   let body: string | null = null;
   if (enabled && accountId && goal) {
     const p = buildPublishPayload(draft.meta);
-    body = JSON.stringify({ adAccountId: accountId, objective: goal.value, pageId: p.pageId || null, targeting: p.targeting, creative: p.creative });
+    body = JSON.stringify({ adAccountId: accountId, objective: goal.value, destination: p.destination, pageId: p.pageId || null, targeting: p.targeting, creative: p.creative });
   }
   const q = useApi((c) => (body ? c.metaPublishCheck(JSON.parse(body)) : Promise.resolve(null)), [body ?? ""], { key: "meta-publish-check" });
   return { checking: !!body && q.loading, result: body && !q.error ? q.data : null };
@@ -212,11 +212,12 @@ export function ReviewStep({
                 value={
                   <span className="flex flex-col gap-0.5">
                     <span>
-                      {asset} · {CTA_OPTIONS.find((c) => c.value === m.callToAction)?.label}
+                      {asset} ·{" "}
+                      {(m.destination ?? "WEBSITE") === "WEBSITE" ? CTA_OPTIONS.find((c) => c.value === m.callToAction)?.label : DESTINATIONS[m.destination!].button ?? "Post (no button)"}
                     </span>
-                    {m.headline && <span className="font-semibold">{m.headline}</span>}
+                    {m.headline && m.destination !== "ON_POST" && <span className="font-semibold">{m.headline}</span>}
                     <span className="line-clamp-2 text-ink-2">{m.message}</span>
-                    <span className="truncate text-xs text-ink-3">{m.linkUrl}</span>
+                    <span className="truncate text-xs text-ink-3">{(m.destination ?? "WEBSITE") === "WEBSITE" ? m.linkUrl : `Sends people to: ${DESTINATIONS[m.destination!].label}`}</span>
                   </span>
                 }
               />

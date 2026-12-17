@@ -62,6 +62,8 @@ export function friendlyMetaError(err: MetaError): {
   detail: string;
   /** Set when the fix is in Meta Ads Manager, not in Advertix. */
   fixInAdsManager?: true;
+  /** A fix outside Advertix with its own page (heading + link for the error card). */
+  outside?: { title: string; label: string; url: string };
 } {
   const code = err.metaCode;
   const raw = err.metaUserMessage?.trim();
@@ -72,6 +74,18 @@ export function friendlyMetaError(err: MetaError): {
     message,
     detail,
   });
+
+  // Click-to-WhatsApp needs the Page linked to a WhatsApp Business account (seen on
+  // the test account, Dec 2026: code 100 / 2446886 at "create ad set").
+  if (err.metaSubcode === 2446886 || /not linked to a WhatsApp account/i.test(raw ?? "")) {
+    return {
+      ...withDetail(
+        400,
+        "This Facebook Page has no WhatsApp Business account linked, so Meta can't send people to WhatsApp. Link one in Meta Business Suite (Settings → WhatsApp accounts, or the Page's Linked accounts → WhatsApp), using a WhatsApp Business number. Then publish again, or pick another Page."
+      ),
+      outside: { title: "Link WhatsApp to this Page", label: "Open Business Suite settings", url: "https://business.facebook.com/latest/settings" },
+    };
+  }
 
   if (isMetaAuthCheckpoint(err)) {
     return {

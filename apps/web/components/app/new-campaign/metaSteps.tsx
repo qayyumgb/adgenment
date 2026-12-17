@@ -72,6 +72,8 @@ export interface WizardState {
   savedAudiences: SelectedAudience[];
   // Step 4 (schedule is taken from the campaign — confirmed here)
   // Step 5
+  /** Where the ad sends people (set on the Goal step). Missing = WEBSITE (older drafts). */
+  destination?: MetaDestination;
   creativeSource: "upload" | "library" | "url";
   /** Type of the chosen asset. Drives which fields downstream we use. */
   creativeType: "IMAGE" | "VIDEO" | "CAROUSEL";
@@ -277,6 +279,25 @@ export function countryName(code: string): string {
   }
 }
 
+/**
+ * Where an ad sends people (Meta's "conversion location"). Only a website ad
+ * has a link; the others are built from the Page (mirrors the API's
+ * destinationsFor / MetaDestination).
+ */
+export type MetaDestination = "WEBSITE" | "WHATSAPP" | "PAGE_LIKES" | "ON_POST";
+export const DESTINATIONS: Record<MetaDestination, { label: string; desc: string; button: string | null }> = {
+  WEBSITE: { label: "Website", desc: "A link to your site, shop or landing page.", button: null },
+  WHATSAPP: { label: "WhatsApp", desc: "People tap the ad to chat with you on WhatsApp. No website needed.", button: "Send WhatsApp message" },
+  PAGE_LIKES: { label: "Page likes and follows", desc: "People like or follow your Facebook Page right from the ad.", button: "Like Page" },
+  ON_POST: { label: "Likes and comments", desc: "Runs as a Page post for people likely to react, comment and share. No link.", button: null },
+};
+/** The destinations each goal can use (wizard goal ids). */
+export function destinationsForGoal(goal: string | null | undefined): MetaDestination[] {
+  if (goal === "video") return ["WEBSITE", "WHATSAPP", "PAGE_LIKES", "ON_POST"];
+  if (goal === "conversions") return ["WEBSITE", "WHATSAPP"];
+  return ["WEBSITE"];
+}
+
 export const CTA_OPTIONS: { value: MetaCallToAction; label: string }[] = [
   { value: "LEARN_MORE", label: "Learn More" },
   { value: "SIGN_UP", label: "Sign Up" },
@@ -371,6 +392,7 @@ export function initialState(defaults: { headline?: string } = {}): WizardState 
     libraryAudienceId: null,
     excludedCustomAudiences: [],
     savedAudiences: [],
+    destination: "WEBSITE",
     creativeSource: "library",
     creativeType: "IMAGE",
     carouselCards: [],
@@ -872,6 +894,8 @@ export function Step5Creative({
 
   // "https://" is the seeded placeholder, so don't flag it as an error before
   // the user has typed anything real — only complain once they've engaged.
+  const destination = state.destination ?? "WEBSITE";
+  const toSite = destination === "WEBSITE";
   const urlValid = isValidDestinationUrl(state.linkUrl);
   const urlTouched = state.linkUrl.trim() !== "" && state.linkUrl.trim() !== "https://";
 
@@ -1397,6 +1421,7 @@ export function Step5Creative({
           />
         </div>
 
+        {destination !== "ON_POST" && (
         <div>
           <label
             htmlFor="ad-headline"
@@ -1434,7 +1459,9 @@ export function Step5Creative({
             onPick={(v) => patch({ headline: v })}
           />
         </div>
+        )}
 
+        {destination !== "ON_POST" && (
         <div>
           <label
             htmlFor="ad-description"
@@ -1472,7 +1499,41 @@ export function Step5Creative({
             onPick={(v) => patch({ description: v })}
           />
         </div>
+        )}
 
+        {!toSite && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-line-2 bg-surface-2 p-3 text-xs leading-relaxed text-ink-2">
+            <LinkIcon className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" />
+            <div>
+              {destination === "WHATSAPP" ? (
+                <>
+                  <strong className="text-ink">No link needed.</strong> The ad&apos;s button is{" "}
+                  <strong>Send WhatsApp message</strong> and opens a chat with the WhatsApp Business number linked to your Facebook Page.
+                </>
+              ) : destination === "PAGE_LIKES" ? (
+                <>
+                  <strong className="text-ink">No link needed.</strong> The ad&apos;s button is <strong>Like Page</strong>, so people like or follow your Page without leaving the feed.
+                </>
+              ) : (
+                <>
+                  <strong className="text-ink">No link needed.</strong> The ad runs as a post from your Page, with Like, Comment and Share instead of a button.
+                </>
+              )}{" "}
+              To send people to a website instead, change it on the Goal step.
+            </div>
+          </div>
+        )}
+        {!toSite && state.creativeType === "CAROUSEL" && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-warn/30 bg-warn-soft p-3 text-xs leading-relaxed text-warn">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <strong>A carousel needs a website link for its cards.</strong> Pick an image or video above, or send people to a website on the Goal step.
+            </div>
+          </div>
+        )}
+
+        {toSite && (
+        <>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="sm:col-span-2">
             <label
@@ -1537,6 +1598,8 @@ export function Step5Creative({
             }}
           />
         )}
+        </>
+        )}
       </div>
 
       {/* Live preview — updates as they type. Seeing the real thing while
@@ -1564,10 +1627,11 @@ export function Step5Creative({
             message={state.message}
             headline={state.headline}
             description={state.description}
-            linkUrl={state.linkUrl}
+            linkUrl={toSite ? state.linkUrl : destination === "WHATSAPP" ? "https://wa.me" : "https://facebook.com"}
             callToAction={
-              CTA_OPTIONS.find((c) => c.value === state.callToAction)?.label ??
-              state.callToAction
+              toSite
+                ? CTA_OPTIONS.find((c) => c.value === state.callToAction)?.label ?? state.callToAction
+                : DESTINATIONS[destination].button ?? "Like"
             }
             initialPlacement={
               state.placement === "reels_stories" ? "reels" : "facebook"
@@ -1583,6 +1647,9 @@ export function Step5Creative({
               Pick one from your library, upload a new one, or paste a URL above.
             </p>
           </div>
+        )}
+        {hasAsset && destination === "ON_POST" && (
+          <p className="mt-2 text-[11px] text-ink-3">On Meta a post ad shows Like, Comment and Share under it, not a button.</p>
         )}
       </div>
     </div>
@@ -2160,7 +2227,10 @@ function mapAiCtaToEnum(text: string): MetaCallToAction {
  */
 export function isCreativeReady(s: WizardState): boolean {
   if (!s.message.trim()) return false;
-  if (!isValidDestinationUrl(s.linkUrl)) return false;
+  const destination = s.destination ?? "WEBSITE";
+  // Only a website ad has a link, and only it can be a carousel (each card links somewhere).
+  if (destination === "WEBSITE" && !isValidDestinationUrl(s.linkUrl)) return false;
+  if (destination !== "WEBSITE" && s.creativeType === "CAROUSEL") return false;
   return Boolean(s.imageHash || s.imageUrl || s.videoId || s.videoUrl || s.carouselCards.length >= 2);
 }
 
@@ -2214,14 +2284,16 @@ export function buildPublishPayload(state: WizardState): PublishCampaignPayload 
     return {};
   })();
 
+  const destination = state.destination ?? "WEBSITE";
   return {
     pageId: state.pageId,
     targeting,
+    destination,
     creative: {
       message: state.message,
-      headline: state.headline || undefined,
-      description: state.description || undefined,
-      linkUrl: state.linkUrl,
+      headline: destination === "ON_POST" ? undefined : state.headline || undefined,
+      description: destination === "ON_POST" ? undefined : state.description || undefined,
+      linkUrl: destination === "WEBSITE" ? state.linkUrl : "",
       callToAction: state.callToAction,
       ...assetFields,
     },

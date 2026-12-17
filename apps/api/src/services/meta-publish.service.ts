@@ -14,7 +14,10 @@
  */
 
 import { prisma } from "../lib/prisma";
-import { metaService, type MetaTargeting } from "./meta.service";
+import { META_DESTINATIONS, destinationsFor, metaService, type MetaDestination, type MetaTargeting } from "./meta.service";
+
+/** A destination from a request body (WEBSITE when missing or unknown). */
+export const parseDestination = (v: unknown): MetaDestination => (META_DESTINATIONS.includes(v as MetaDestination) ? (v as MetaDestination) : "WEBSITE");
 
 export type PublishStep = "goal" | "audience" | "ads";
 export type PreflightIssue = { step: PublishStep; message: string };
@@ -161,6 +164,8 @@ export async function metaPublishPreflight(opts: {
   adAccountId: string;
   accountName: string;
   objective: string | null;
+  /** Where the ad sends people (WEBSITE when missing). */
+  destination?: MetaDestination;
   pageId: string;
   targeting: MetaTargeting;
   creative: CreativeInput;
@@ -176,7 +181,13 @@ export async function metaPublishPreflight(opts: {
   const customIds = [...(targeting.custom_audiences ?? []), ...(targeting.excluded_custom_audiences ?? [])].map((a) => a.id);
   const savedIds = (targeting.saved_audiences ?? []).map((a) => a.id);
   const objective = opts.objective ? metaService.mapObjectiveToMeta(opts.objective) : null;
-  const needsPixel = objective ? metaService.optimizationFor(objective).promotedObject === "pixel" : false;
+  const destination = opts.destination ?? "WEBSITE";
+  // WhatsApp, Page likes and post engagement don't optimize against a pixel.
+  const needsPixel = objective ? metaService.optimizationFor(objective, destination).promotedObject === "pixel" : false;
+  if (objective && !destinationsFor(objective).includes(destination))
+    issues.push({ step: "goal", message: "This goal can't send people there. Pick another goal, or send people to a website." });
+  if (destination !== "WEBSITE" && (creative.cards?.length ?? 0) >= 2)
+    issues.push({ step: "ads", message: "A carousel needs a website link for its cards. Pick an image or video for this ad." });
 
   const [geoResult, pages, customs, saved, pixels] = await Promise.all([
     resolveGeoOverlaps(token, targeting),

@@ -417,10 +417,32 @@ export interface MetaPixel {
  *   - "page"  → { page_id }
  *   - "pixel" → { pixel_id, custom_event_type }
  */
+/**
+ * Where an ad sends people (Meta's "conversion location").
+ *  - WEBSITE: a link ad (the default, and the only one before Phase 1)
+ *  - WHATSAPP: click to WhatsApp — the Page's linked WhatsApp Business number, no link
+ *  - PAGE_LIKES: a "Like Page" / Follow ad, people like the Page from the ad
+ *  - ON_POST: post engagement (likes, comments, shares), no link
+ */
+export type MetaDestination = "WEBSITE" | "WHATSAPP" | "PAGE_LIKES" | "ON_POST";
+export const META_DESTINATIONS: readonly MetaDestination[] = ["WEBSITE", "WHATSAPP", "PAGE_LIKES", "ON_POST"];
+
+/** The destinations Advertix publishes for each objective. */
+export function destinationsFor(objective: MetaObjective): MetaDestination[] {
+  if (objective === "OUTCOME_ENGAGEMENT") return ["WEBSITE", "WHATSAPP", "PAGE_LIKES", "ON_POST"];
+  if (objective === "OUTCOME_SALES") return ["WEBSITE", "WHATSAPP"];
+  return ["WEBSITE"];
+}
+
+/** Meta's click-to-WhatsApp link: the number comes from the Page, not from here. */
+export const WHATSAPP_SEND_LINK = "https://api.whatsapp.com/send";
+
 export interface MetaOptimizationSpec {
   optimizationGoal: string;
   billingEvent: string;
   promotedObject: "none" | "page" | "pixel";
+  /** The ad set's destination_type, when it isn't a website (WHATSAPP, ON_PAGE, ON_POST). */
+  destinationType?: string;
   /** Only meaningful when promotedObject === "pixel". */
   pixelEvent?: "PURCHASE" | "LEAD" | "COMPLETE_REGISTRATION";
 }
@@ -1821,12 +1843,14 @@ class MetaAdsService {
        *  `getPixels` before calling — Meta rejects OFFSITE_CONVERSIONS without
        *  a promoted_object naming the pixel. */
       promotedPixelId?: string;
+      /** Where the ad sends people (default WEBSITE). */
+      destination?: MetaDestination;
     }
   ): Promise<{ id: string }> {
     const accountPath = this.accountPath(adAccountId);
     // Each campaign objective constrains the valid optimization_goal +
     // billing_event + promoted_object combo.
-    const opt = this.optimizationFor(params.objective);
+    const opt = this.optimizationFor(params.objective, params.destination);
 
     // Meta rejects any ad set that doesn't state an Advantage+ audience
     // preference ("Advantage Audience Flag Required", code 100). It has to be
@@ -1862,6 +1886,7 @@ class MetaAdsService {
     }
     if (params.startTime) body.set("start_time", params.startTime);
     if (params.endTime) body.set("end_time", params.endTime);
+    if (opt.destinationType) body.set("destination_type", opt.destinationType);
 
     // promoted_object must match the optimization goal EXACTLY. Sending a
     // page_id to a conversion goal — or omitting the pixel from one — is
@@ -1934,6 +1959,11 @@ class MetaAdsService {
       }>;
       /** Video poster — required by Meta for video ads. */
       thumbnailUrl?: string;
+      /** Where the ad sends people (default WEBSITE: a link ad). */
+      destination?: MetaDestination;
+      /** Page likes only: build it as a plain photo / video post with no button
+       *  (the fallback when Meta refuses the Like Page button). */
+      plain?: boolean;
     }
   ): Promise<{ id: string }> {
     const hasCarousel = (params.cards?.length ?? 0) >= 2;
@@ -1955,7 +1985,11 @@ class MetaAdsService {
       : undefined;
 
     let storySpec: Record<string, unknown>;
-    if (hasCarousel) {
+    const destination = params.destination ?? "WEBSITE";
+    if (destination !== "WEBSITE") {
+      if (hasCarousel) throw new Error("createAdCreative: carousels need a website link (WEBSITE destination)");
+      storySpec = this.noLinkStorySpec(params, destination);
+    } else if (hasCarousel) {
       // Carousel: child_attachments at the top of link_data. Each card
       // can override the ad-level link with its own. Meta requires each
       // card to have a link (it falls back to the parent link_data.link
@@ -2019,6 +2053,47 @@ class MetaAdsService {
       { method: "POST", body }
     );
     return { id: created.id };
+  }
+
+  /**
+   * object_story_spec for an ad with no website link:
+   *  - WHATSAPP: a link ad whose link is Meta's WhatsApp send link and whose
+   *    button opens a chat (app_destination WHATSAPP); the number is the Page's.
+   *  - PAGE_LIKES: a "Like Page" button on the ad (link = the Page), or with
+   *    `plain`, a photo / video post with no button.
+   *  - ON_POST: a photo / video post (photo_data / video_data), no link.
+   */
+  private noLinkStorySpec(
+    params: { pageId: string; message: string; headline?: string; description?: string; imageHash?: string; videoId?: string; thumbnailUrl?: string; plain?: boolean },
+    destination: Exclude<MetaDestination, "WEBSITE">
+  ): Record<string, unknown> {
+    const button =
+      destination === "WHATSAPP"
+        ? { type: "WHATSAPP_MESSAGE", value: { app_destination: "WHATSAPP" } }
+        : destination === "PAGE_LIKES" && !params.plain
+          ? { type: "LIKE_PAGE", value: { page: params.pageId } }
+          : null;
+    if (params.videoId) {
+      const videoData: Record<string, unknown> = { video_id: params.videoId, message: params.message };
+      if (params.headline) videoData.title = params.headline;
+      if (params.description && button) videoData.link_description = params.description;
+      if (params.thumbnailUrl) videoData.image_url = params.thumbnailUrl;
+      if (button) videoData.call_to_action = button;
+      return { page_id: params.pageId, video_data: videoData };
+    }
+    if (!button) {
+      // A photo post: Meta shows it like any Page post, with likes, comments and shares.
+      return { page_id: params.pageId, photo_data: { image_hash: params.imageHash, caption: params.message } };
+    }
+    const linkData: Record<string, unknown> = {
+      message: params.message,
+      image_hash: params.imageHash,
+      link: destination === "WHATSAPP" ? WHATSAPP_SEND_LINK : `https://www.facebook.com/${params.pageId}`,
+      call_to_action: button,
+    };
+    if (params.headline) linkData.name = params.headline;
+    if (params.description) linkData.description = params.description;
+    return { page_id: params.pageId, link_data: linkData };
   }
 
   /**
@@ -2118,7 +2193,19 @@ class MetaAdsService {
    *     have no way to collect, so `publishable: false` marks it unsupported
    *     (see `isPublishableObjective`) and the UI never offers it.
    */
-  optimizationFor(objective: MetaObjective): MetaOptimizationSpec {
+  optimizationFor(objective: MetaObjective, destination: MetaDestination = "WEBSITE"): MetaOptimizationSpec {
+    // Not a website: the destination decides (checked on the test account,
+    // Dec 2026: Meta accepts these ad sets under Engagement, and WhatsApp under
+    // Sales too, once the Page has a WhatsApp Business account linked).
+    if (destination === "WHATSAPP") {
+      return { optimizationGoal: "CONVERSATIONS", billingEvent: "IMPRESSIONS", promotedObject: "page", destinationType: "WHATSAPP" };
+    }
+    if (destination === "PAGE_LIKES") {
+      return { optimizationGoal: "PAGE_LIKES", billingEvent: "IMPRESSIONS", promotedObject: "page", destinationType: "ON_PAGE" };
+    }
+    if (destination === "ON_POST") {
+      return { optimizationGoal: "POST_ENGAGEMENT", billingEvent: "IMPRESSIONS", promotedObject: "page", destinationType: "ON_POST" };
+    }
     switch (objective) {
       case "OUTCOME_SALES":
         return {

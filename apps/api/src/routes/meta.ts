@@ -9,7 +9,7 @@ import { adsManagerUrl, handleMetaDeauthorize, healthForAdAccount, securityFlag,
 import { syncService } from "../services/sync.service";
 import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
 import { recheckMetaHealth, stageConnection } from "../services/connections.service";
-import { metaPublishPreflight } from "../services/meta-publish.service";
+import { metaPublishPreflight, parseDestination } from "../services/meta-publish.service";
 import { verifyOAuthState } from "../lib/oauth-state";
 
 const router = Router();
@@ -586,9 +586,10 @@ router.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const workspace = await requireWorkspace(req.dbUserId!);
-      const { adAccountId, objective, pageId, targeting, creative } = (req.body ?? {}) as {
+      const { adAccountId, objective, destination, pageId, targeting, creative } = (req.body ?? {}) as {
         adAccountId?: unknown;
         objective?: unknown;
+        destination?: unknown;
         pageId?: unknown;
         targeting?: unknown;
         creative?: unknown;
@@ -604,6 +605,7 @@ router.post(
         adAccountId: account.accountId,
         accountName: account.accountName,
         objective: typeof objective === "string" ? objective : null,
+        destination: parseDestination(destination),
         pageId: typeof pageId === "string" ? pageId : "",
         targeting: targeting as Parameters<typeof metaPublishPreflight>[0]["targeting"],
         creative: creative as Parameters<typeof metaPublishPreflight>[0]["creative"],
