@@ -82,6 +82,60 @@ export interface ApprovalSettings {
   timeout: ApprovalTimeout;
   clients: { id: string; name: string; askFirst: boolean; isDefault: boolean }[];
 }
+/* Automation rules (Meta only) */
+export type RuleMetric = "spend" | "results" | "cost_per_result" | "roas" | "ctr" | "cpc" | "cpm" | "frequency";
+export type RuleLevel = "CAMPAIGN" | "AD_SET" | "AD";
+export type RuleAction = "PAUSE" | "BUDGET_UP" | "BUDGET_DOWN" | "NOTIFY";
+export interface RuleCondition {
+  metric: RuleMetric;
+  op: "gt" | "lt";
+  value: number;
+}
+export interface AutomationRuleInput {
+  name: string;
+  clientId: string | null;
+  level: RuleLevel;
+  campaignIds: string[];
+  conditions: RuleCondition[];
+  windowDays: number;
+  action: RuleAction;
+  actionPct: number | null;
+  budgetLimit: number | null;
+  cooldownHours: number;
+  enabled: boolean;
+}
+export interface AutomationRule extends AutomationRuleInput {
+  id: string;
+  clientName: string | null;
+  campaigns: { id: string; name: string }[];
+  lastRunAt: string | null;
+  lastFiredAt: string | null;
+  /** Times it acted or told the team in the last 7 days. */
+  firings7d: number;
+  createdAt: string;
+}
+export interface RulePreview {
+  /** Active targets in the rule's scope. */
+  targets: number;
+  matches: { level: RuleLevel; id: string; name: string; campaignId: string; campaignName: string; valuesText: string; would: string }[];
+  matchCount: number;
+  /** How often it would have acted in the last `days` days (cooldown included). */
+  history: { days: number; firings: number; targets: number };
+}
+export interface RuleFiring {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  level: RuleLevel;
+  targetId: string;
+  targetName: string;
+  campaignId: string | null;
+  outcome: "DONE" | "NOTIFIED" | "SKIPPED" | "FAILED";
+  detail: string;
+  changeLogId: string | null;
+  createdAt: string;
+}
+
 /** C13 auto-apply, C14 safety rules and the workspace's automation switches. */
 export interface SafetySettings {
   maxCutPct: number;
@@ -2026,6 +2080,14 @@ export function useApiClient() {
     getSafetySettings: () => apiFetch<SafetySettings>("/automation/settings"),
     saveSafetySettings: (data: { maxCutPct?: number; autoApplyMaxPct?: number; automationPaused?: boolean; clients?: { id: string; pixel?: boolean; cap?: boolean; autoApply?: boolean }[] }) =>
       apiFetch<SafetySettings>("/automation/settings", { method: "PUT", body: JSON.stringify(data) }),
+    getRules: () => apiFetch<AutomationRule[]>("/automation/rules"),
+    getRuleHistory: (params?: { ruleId?: string | null; limit?: number }) =>
+      apiFetch<RuleFiring[]>(`/automation/rules/history${buildQuery({ ruleId: params?.ruleId ?? undefined, limit: params?.limit })}`),
+    previewRule: (data: Omit<AutomationRuleInput, "enabled">) => apiFetch<RulePreview>("/automation/rules/preview", { method: "POST", body: JSON.stringify(data) }),
+    createRule: (data: AutomationRuleInput) => apiFetch<{ id: string }>("/automation/rules", { method: "POST", body: JSON.stringify(data) }),
+    updateRule: (id: string, data: AutomationRuleInput) => apiFetch<{ ok: boolean }>(`/automation/rules/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+    setRuleEnabled: (id: string, enabled: boolean) => apiFetch<{ ok: boolean }>(`/automation/rules/${id}`, { method: "PATCH", body: JSON.stringify({ enabled }) }),
+    deleteRule: (id: string) => apiFetch<{ ok: boolean }>(`/automation/rules/${id}`, { method: "DELETE" }),
 
     /* Saved AI plans (B5) */
     getPlans: (params?: { clientId?: string | null; includeArchived?: boolean }) =>

@@ -13,6 +13,7 @@ import {
   Users,
   ShieldAlert,
   Wallet,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 
@@ -44,6 +45,7 @@ export const WORKSPACE_NAV: NavItem[] = [
   { label: "Audiences", href: "/audiences", icon: Users },
   { label: "Analytics", href: "/analytics", icon: BarChart3, match: ["/insights"] },
   { label: "Budgets", href: "/budgets", icon: Wallet, match: ["/budget-optimizer"] },
+  { label: "Automation", href: "/automation", icon: Zap },
   { label: "AI Planner", href: "/ai-planner", icon: Sparkles, brandIcon: true },
 ];
 

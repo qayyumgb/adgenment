@@ -5,6 +5,7 @@ import { hoursTick, startHoursScheduler } from "./hours.service";
 import { notificationsTick, startNotificationScheduler } from "./notifications.service";
 import { reportsTick, startReportScheduler } from "./reports.service";
 import { safetyTick, startSafetyScheduler } from "./safety.service";
+import { rulesTick, startRulesScheduler } from "./rules.service";
 import { retentionTick, startRetentionScheduler } from "./retention.service";
 import { cleanupDesigns, startDesignCleanupScheduler } from "./designs.service";
 import { billingReconcileTick, startBillingReconcileScheduler } from "./billing.service";
@@ -33,6 +34,8 @@ export const RECURRING: Recurring[] = [
   { name: "client-reports", cron: "2 * * * *", enabled: on("SCHEDULED_REPORTS_ENABLED"), run: reportsTick, timer: startReportScheduler, expireInMinutes: 45 },
   // Safety rules, auto-apply and auto-pause (C13, C14, C6).
   { name: "safety-rules", cron: "5 * * * *", enabled: on("SAFETY_RULES_ENABLED"), run: safetyTick, timer: startSafetyScheduler },
+  // Automation rules people wrote (Automation page), after the safety pass.
+  { name: "automation-rules", cron: "30 * * * *", enabled: on("AUTOMATION_RULES_ENABLED"), run: rulesTick, timer: startRulesScheduler, expireInMinutes: 45 },
   // Alerts inbox and trial emails (C2, C11).
   { name: "alerts-inbox", cron: "12 * * * *", enabled: on("ALERTS_INBOX_ENABLED"), run: alertsTick, timer: startAlertsScheduler },
   // Smart hours: each account's hourly report once a day, then suggestions (C7).

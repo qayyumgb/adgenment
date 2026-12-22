@@ -27,6 +27,10 @@ const offOnly = (b: Body) =>
 const FEATURE_ROUTES: { method: string; re: RegExp; feature: Feature; allow?: (body: Body) => boolean }[] = [
   { method: "PUT", re: /^\/approvals\/settings$/, feature: "approvals" },
   { method: "PUT", re: /^\/automation\/settings$/, feature: "automation", allow: offOnly },
+  // Rules: drafts and previews on any plan; switching one on needs automation.
+  { method: "POST", re: /^\/automation\/rules$/, feature: "automation", allow: (b) => b.enabled !== true },
+  { method: "PUT", re: /^\/automation\/rules\/[^/]+$/, feature: "automation", allow: (b) => b.enabled !== true },
+  { method: "PATCH", re: /^\/automation\/rules\/[^/]+$/, feature: "automation", allow: (b) => b.enabled !== true },
   { method: "POST", re: /^\/shares$/, feature: "portal" },
   { method: "PATCH", re: /^\/shares\/[^/]+$/, feature: "portal" },
   { method: "PUT", re: /^\/reports\/schedule$/, feature: "reports", allow: (b) => b.active === false },

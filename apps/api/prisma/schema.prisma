@@ -197,6 +197,7 @@ model Workspace {
   aiUsage               AiUsage[]
   reportSchedules       ReportSchedule[]
   experiments           Experiment[]
+  automationRules       AutomationRule[]
 
   @@index([ownerId])
   @@index([stripeCustomerId])
@@ -233,17 +234,18 @@ model Client {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  workspace      Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  adAccounts     AdAccount[]
-  creatives      Creative[]
-  audiences      Audience[]
-  brandKit       BrandKit[]
-  suggestions    Suggestion[]
-  plans          Plan[]
-  memberAccess   MemberClientAccess[]
-  approvals      ApprovalRequest[]
-  shares         ClientShare[]
-  reportSchedule ReportSchedule?
+  workspace       Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  adAccounts      AdAccount[]
+  creatives       Creative[]
+  audiences       Audience[]
+  brandKit        BrandKit[]
+  suggestions     Suggestion[]
+  plans           Plan[]
+  memberAccess    MemberClientAccess[]
+  approvals       ApprovalRequest[]
+  shares          ClientShare[]
+  automationRules AutomationRule[]
+  reportSchedule  ReportSchedule?
 
   @@index([workspaceId])
 }
@@ -1270,4 +1272,76 @@ model BrandKit {
 
   @@unique([workspaceId, clientId])
   @@index([workspaceId])
+}
+
+/// What an automation rule looks at: whole campaigns, ad sets or ads.
+enum RuleLevel {
+  CAMPAIGN
+  AD_SET
+  AD
+}
+
+/// A rule someone wrote on the Automation page (Meta only): when all its
+/// conditions hold over the last completed days, it pauses, changes a budget
+/// or just tells the team. Every change goes in the change log (Undo 7 days).
+model AutomationRule {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  /// null = every client in the workspace.
+  clientId      String?
+  name          String
+  enabled       Boolean   @default(false)
+  level         RuleLevel
+  /// Empty = every Meta campaign in scope.
+  campaignIds   String[]  @default([])
+  /// [{ metric, op: "gt" | "lt", value }]; all must hold.
+  conditions    Json
+  /// Completed days looked at (1 = yesterday), in the ad account's time zone.
+  windowDays    Int       @default(3)
+  /// PAUSE | BUDGET_UP | BUDGET_DOWN | NOTIFY
+  action        String
+  actionPct     Int?
+  /// BUDGET_UP: never above this daily budget; BUDGET_DOWN: never below it.
+  budgetLimit   Decimal?  @db.Decimal(12, 2)
+  /// A target the rule acted on (or skipped) is left alone this long.
+  cooldownHours Int       @default(24)
+  createdById   String?
+  lastRunAt     DateTime?
+  lastFiredAt   DateTime?
+  /// Set when someone saves the rule (not by runs): an Undo of its change keeps it off that target until the next edit.
+  editedAt      DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  workspace Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client    Client?                @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  firings   AutomationRuleFiring[]
+
+  @@index([workspaceId])
+  @@index([enabled])
+}
+
+/// Each time a rule's conditions held for a target, and what it did.
+model AutomationRuleFiring {
+  id          String    @id @default(cuid())
+  ruleId      String
+  workspaceId String
+  level       RuleLevel
+  /// Our campaign / ad set / ad id.
+  targetId    String
+  targetName  String
+  campaignId  String?
+  /// DONE (changed on Meta) | NOTIFIED | SKIPPED (blocked, says why) | FAILED
+  outcome     String
+  detail      String
+  /// The metric values that matched, for the history.
+  values      Json?
+  changeLogId String?
+  createdAt   DateTime  @default(now())
+
+  rule AutomationRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+
+  @@index([ruleId, createdAt])
+  @@index([workspaceId, createdAt])
+  @@index([targetId])
 }

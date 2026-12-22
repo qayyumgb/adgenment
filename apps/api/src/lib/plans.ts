@@ -46,7 +46,7 @@ export const FEATURES: Feature[] = ["approvals", "automation", "portal", "report
 const TIER_FEATURES: Record<Tier, Feature[]> = { FOUNDER: [], TEAM: ["approvals"], AGENCY: FEATURES, ENTERPRISE: FEATURES };
 /** The cheapest plan that has the feature ("Available on Agency"). */
 export const FEATURE_TIER: Record<Feature, Tier> = { approvals: "TEAM", automation: "AGENCY", portal: "AGENCY", reports: "AGENCY" };
-export const FEATURE_LABEL: Record<Feature, string> = { approvals: "Approvals", automation: "Auto-apply and safety rules", portal: "Client portal links", reports: "Scheduled client reports" };
+export const FEATURE_LABEL: Record<Feature, string> = { approvals: "Approvals", automation: "Automation rules, auto-apply and safety rules", portal: "Client portal links", reports: "Scheduled client reports" };
 export const TIER_LABEL: Record<Tier, string> = { FOUNDER: "Founder", TEAM: "Team", AGENCY: "Agency", ENTERPRISE: "Enterprise" };
 
 const billingOn = () => Boolean(process.env.STRIPE_SECRET_KEY);
