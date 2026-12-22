@@ -46,6 +46,27 @@ function targetText(c: AutopilotClient) {
   return parts.length ? `Target: ${parts.join(" · ")}` : null;
 }
 
+/** One line on smart hours for a client, shown whether or not any campaign has an off window yet. */
+function smartHoursNote(c: AutopilotClient, needs: { days: number; conversions: number }, active: boolean) {
+  const n = c.smartHoursOn;
+  const on = `${n} campaign${n === 1 ? "" : "s"} with Smart hours on`;
+  if (!active) {
+    return n
+      ? `${on}. On Autopilot, Advertix switches their costly hours off and back on every day.`
+      : "Switch Smart hours on in a campaign's Hours tab; on Autopilot, Advertix then switches its costly hours off and back on every day.";
+  }
+  if (!n) return "No campaign has Smart hours on yet. Switch it on in a campaign's Hours tab and Autopilot switches its costly hours off and back on every day.";
+  const w = c.hours.length;
+  const waiting = n - w;
+  return [
+    on,
+    w ? `${w} with an off window` : null,
+    waiting > 0 ? `${waiting} gathering data (each needs ${needs.days} days and ${needs.conversions} conversions, and a clear run of costly hours)` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function modeNote(c: AutopilotClient, autoApplyMaxPct: number, maxPct: number) {
   if (c.askFirst) return "“Ask first” is on for this client, so Advertix only suggests. Turn it off in Settings › Approvals to let it act.";
   if (c.mode === "OFF") return "Advertix suggests; someone clicks Apply.";
@@ -189,6 +210,18 @@ export function AutopilotCard({ clientId }: { clientId: string | null }) {
                     </>
                   )}
                 </span>
+                {c.hasMeta && (
+                  <span className="flex items-start gap-1.5 text-xs text-ink-2 [text-wrap:pretty]">
+                    <Clock size={12} className="mt-0.5 flex-none text-ink-3" aria-hidden="true" />
+                    <span>
+                      <strong className="font-semibold text-ink">Smart hours:</strong>{" "}
+                      {smartHoursNote(c, s.hoursNeeds, c.mode === "AUTOPILOT" && !c.askFirst && allowed)}{" "}
+                      <Link href={`/campaigns?client=${c.id}`} className="font-semibold text-brand no-underline hover:underline">
+                        Campaigns
+                      </Link>
+                    </span>
+                  </span>
+                )}
                 {c.hours.length > 0 && (
                   <div className="flex flex-col gap-1 rounded-lg bg-surface-2 px-3 py-2">
                     <span className="flex items-center gap-1.5 text-xs font-semibold text-ink-2">

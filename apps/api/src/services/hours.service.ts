@@ -16,8 +16,8 @@ import { refreshWindows } from "./dayparting.service";
  * - **Data:** once a day per ad account, the platform's hour-by-hour report
  *   for the last 45 days becomes a 7 × 24 week per campaign (HourlyStat), in
  *   the account's time zone.
- * - **Gate:** suggestions only after 14+ days with spend and 300+ conversions
- *   (guide §8). Before that the heatmap is for reading only.
+ * - **Gate:** suggestions only after 7+ days with spend (a full week, so every
+ *   weekday counts) and 300+ conversions (guide §8). Before that the heatmap is for reading only.
  * - **Suggestion:** the run of hours (2–8, may wrap past midnight) that costs
  *   40%+ more per conversion than average, with enough spend to be sure (a
  *   clear shortfall against the conversions expected at the average cost).
@@ -28,7 +28,8 @@ import { refreshWindows } from "./dayparting.service";
  */
 
 export const WINDOW_DAYS = 45;
-export const MIN_DAYS = 14;
+/** A full week, so every weekday is in. The statistical checks in recommend() guard against noise. */
+export const MIN_DAYS = 7;
 export const MIN_CONVERSIONS = 300;
 /** A run of hours this much costlier than average is worth acting on. */
 export const EXPENSIVE = 1.4;
@@ -38,6 +39,8 @@ const MIN_RUN = 2;
 const THIN_CELL = { conversion: 3, click: 20 };
 const THIN_HOUR = { conversion: 10, click: 60 };
 const DAY = 86_400_000;
+/** TikTok's hourly report is a day per request: fetch this many days. */
+const TIKTOK_DAYS = 14;
 /** Cell value for "spent 3× the average cost, got nothing" (finite, so it survives JSON). */
 export const NOTHING = 99;
 
@@ -200,7 +203,7 @@ export async function syncAccountHours(account: AdAccount, now = new Date()): Pr
   } else if (account.platform === "TIKTOK") {
     // A day per request: the last 14 days keep it to 14 calls a day per advertiser.
     const token = decryptToken(account.accessToken);
-    for (let i = 0; i < MIN_DAYS; i++) {
+    for (let i = 0; i < TIKTOK_DAYS; i++) {
       const day = ymd(new Date(now.getTime() - i * DAY));
       for (const r of await tiktokService.getHourlyMetrics(token, account.accountId, day)) {
         const id = idOf.get(r.campaignId);
@@ -408,7 +411,7 @@ export async function suggestNow(workspaceId: string, campaignId: string, now = 
   if (!c) throw Object.assign(new Error("Campaign not found"), { status: 404 });
   const days = (await daysWithSpend([c.id], now)).get(c.id) ?? 0;
   const a = analyze(cellsOf(await prisma.hourlyStat.findMany({ where: { campaignId: c.id } })), days);
-  if (!a.recommendation) throw Object.assign(new Error(a.eligible.ok ? "There's nothing to change: no hours cost 40% more than average with enough data to be sure." : "Smart hours needs 14 days and 300 conversions first."), { status: 409 });
+  if (!a.recommendation) throw Object.assign(new Error(a.eligible.ok ? "There's nothing to change: no hours cost 40% more than average with enough data to be sure." : `Smart hours needs ${MIN_DAYS} days and ${MIN_CONVERSIONS} conversions first.`), { status: 409 });
   const d = draftFor(c, a.recommendation, c.smartHours ? "auto" : "manual");
   if (!d.actionType) throw Object.assign(new Error("This can't be applied from Advertix. Follow the steps instead."), { status: 409 });
   return suggestionsService.upsertOne(workspaceId, d);

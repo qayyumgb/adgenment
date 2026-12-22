@@ -16,7 +16,7 @@ import { PlatformCaps } from "@/components/app/hours/PlatformCaps";
 
 /**
  * Hours (plan C7, the mockup's F6): when this campaign converts cheaply, by
- * weekday and hour, and what to change. Suggestions start after 14 days and
+ * weekday and hour, and what to change. Suggestions start after 7 days and
  * 300 conversions; every change goes through Approvals and can be undone.
  */
 
@@ -233,7 +233,7 @@ export function HoursTab({ campaign: c }: { campaign: Campaign }) {
         <div className="flex min-w-0 flex-col gap-1">
           <span className="font-semibold">Smart hours</span>
           <span className="text-[13px] text-ink-2 [text-wrap:pretty]">
-            Advertix checks this campaign&apos;s hours every day. Once it has 14 days and 300 {word === "click" ? "conversion" : word}s, it suggests switching off hours that cost 40%+ more than average, in your suggestions and the morning briefing. Each change goes to Approvals first and can be undone.
+            Advertix checks this campaign&apos;s hours every day. Once it has {d.eligible.needDays} days and {d.eligible.needConversions} {word === "click" ? "conversion" : word}s, it suggests switching off hours that cost 40%+ more than average, in your suggestions and the morning briefing. Each change goes to Approvals first and can be undone.
           </span>
           {dailyMeta && d.autopilot && (
             <span className="text-xs font-medium text-brand-ink">

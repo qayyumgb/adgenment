@@ -102,12 +102,16 @@ export interface AutopilotClient {
   /** Changes Autopilot made in the last 7 days. */
   actions7d: number;
   /** Smart hours on Autopilot: campaigns switched off in their costly hours each day. */
+  /** Running Meta campaigns with Smart hours on. */
+  smartHoursOn: number;
   hours: { campaignId: string; campaignName: string; from: number; to: number; off: boolean }[];
 }
 export interface AutopilotSettings {
   maxPct: number;
   autoApplyMaxPct: number;
   automationPaused: boolean;
+  /** What a campaign needs before Autopilot picks its costly hours. */
+  hoursNeeds: { days: number; conversions: number };
   clients: AutopilotClient[];
 }
 

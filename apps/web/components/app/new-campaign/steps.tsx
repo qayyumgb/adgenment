@@ -454,7 +454,7 @@ export function PlatformsStep({
           <div className="flex min-w-0 flex-col gap-1.5">
             <span className="font-semibold">Smart hours</span>
             <span className="text-[13px] text-ink-2 [text-wrap:pretty]">
-              Advertix checks this campaign&apos;s hours every day. After 14 days and 300 conversions, it suggests switching off hours that cost 40%+ more than average. Each change goes to Approvals first and can be undone.
+              Advertix checks this campaign&apos;s hours every day. After 7 days and 300 conversions, it suggests switching off hours that cost 40%+ more than average. Each change goes to Approvals first and can be undone.
             </span>
             {draft.smartHours && draft.budgetType === "DAILY" && (
               <span className="flex flex-col items-start gap-2 rounded-ctl bg-warn-soft px-3 py-2.5 text-xs text-ink">

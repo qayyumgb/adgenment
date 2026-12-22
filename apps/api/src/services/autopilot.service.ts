@@ -11,7 +11,8 @@ import { computePacing } from "./pacing.service";
 import { notifyMembers } from "./notifications.service";
 import { addDays, localDay } from "./rules.service";
 import { listExperiments, scaleSuggestion } from "./experiments.service";
-import { refreshWindows } from "./dayparting.service";
+import { MIN_CONVERSIONS_AUTO, refreshWindows } from "./dayparting.service";
+import { MIN_DAYS } from "./hours.service";
 
 /**
  * Autopilot (Meta only). Each client can have a target: a cost per result
@@ -484,7 +485,7 @@ const bad = (message: string, status = 400) => Object.assign(new Error(message),
 
 /** Autopilot settings for the Automation page: each client's target, mode and open target suggestions. */
 export async function autopilotSettings(access: Access) {
-  const [ws, clients, open, recent, windows] = await Promise.all([
+  const [ws, clients, open, recent, windows, smart] = await Promise.all([
     prisma.workspace.findUniqueOrThrow({ where: { id: access.workspaceId }, select: { autopilotMaxPct: true, autoApplyMaxPct: true, automationPaused: true } }),
     prisma.client.findMany({
       where: { workspaceId: access.workspaceId, ...(access.clientIds ? { id: { in: access.clientIds } } : {}) },
@@ -494,11 +495,18 @@ export async function autopilotSettings(access: Access) {
     prisma.suggestion.findMany({ where: { workspaceId: access.workspaceId, status: "OPEN", dedupeKey: { startsWith: "target:" } }, select: { id: true, clientId: true, title: true, impact: true }, orderBy: [{ priority: "asc" }, { createdAt: "desc" }] }),
     prisma.changeLog.findMany({ where: { workspaceId: access.workspaceId, actorType: "AI", actorUserId: null, summary: { contains: "Autopilot)" }, createdAt: { gte: new Date(Date.now() - 7 * DAY) } }, select: { clientId: true } }),
     prisma.hoursWindow.findMany({ where: { workspaceId: access.workspaceId, retire: false }, select: { from: true, to: true, pausedAt: true, campaign: { select: { id: true, name: true, adAccount: { select: { clientId: true } } } } } }),
+    // Running Meta campaigns with Smart hours on (or switched off for their costly hours right now).
+    prisma.campaign.findMany({
+      where: { workspaceId: access.workspaceId, platform: "META", smartHours: true, OR: [{ status: "ACTIVE" }, { status: "PAUSED", hoursWindow: { pausedAt: { not: null } } }], adAccount: { isActive: true, archivedAt: null } },
+      select: { adAccount: { select: { clientId: true } } },
+    }),
   ]);
   return {
     maxPct: ws.autopilotMaxPct,
     autoApplyMaxPct: ws.autoApplyMaxPct,
     automationPaused: ws.automationPaused,
+    /** What a campaign needs before Autopilot picks its costly hours. */
+    hoursNeeds: { days: MIN_DAYS, conversions: MIN_CONVERSIONS_AUTO },
     clients: clients.map((c) => ({
       id: c.id,
       name: c.name,
@@ -514,6 +522,7 @@ export async function autopilotSettings(access: Access) {
       openCount: open.filter((s) => s.clientId === c.id).length,
       actions7d: recent.filter((r) => r.clientId === c.id).length,
       /** Smart hours on Autopilot: campaigns switched off in their costly hours each day. */
+      smartHoursOn: smart.filter((s) => s.adAccount.clientId === c.id).length,
       hours: windows.filter((w) => w.campaign.adAccount.clientId === c.id).map((w) => ({ campaignId: w.campaign.id, campaignName: w.campaign.name, from: w.from, to: w.to, off: !!w.pausedAt })),
     })),
   };

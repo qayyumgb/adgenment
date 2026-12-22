@@ -23,7 +23,7 @@ import { localDay } from "./rules.service";
  *   instead (the smart hours suggestion, applied by Autopilot).
  * - **Which hours:** the smart hours analysis (2–8 hours, 40%+ costlier than
  *   average, a clear shortfall, at most a third of the spend) once the
- *   campaign has 14 days and 100 conversions. Once set, the window stays until
+ *   campaign has 7 days and 100 conversions. Once set, the window stays until
  *   fresh evidence says the hours recovered: switched-off hours have no new
  *   data, so every 14 days they're left running for a day to re-check.
  * - **Safety:** it only switches back on what it switched off (if anyone or
