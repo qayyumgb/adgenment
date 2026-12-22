@@ -12,6 +12,7 @@ import { BulkButton, CellText, DataGrid, type GridColumn, type GridDisplay } fro
 import { Button, IconButton, Menu, MenuItem, MenuSeparator, PlatformBadge, StatusPill, Toggle, type PlatformKey } from "@/components/app/ui";
 import { canToggle, isReadOnlySync, needsPublish, type useCampaignMutations } from "./useCampaignMutations";
 import type { useSuggestions } from "@/components/app/suggestions/useSuggestions";
+import { HoursOffPill } from "./HoursOffPill";
 
 export type CampaignRow = {
   c: Campaign;
@@ -92,7 +93,8 @@ export function CampaignsGrid({
   const cur = rows[0]?.currency ?? null;
   const totalSpend = sum((r) => r.spend);
   const totalRevenue = sum((r) => r.revenue);
-  const dailyLive = sum((r) => (r.c.status === "ACTIVE" && r.c.budgetType === "DAILY" ? Number(r.c.budget) || 0 : 0));
+  // Switched off overnight by smart hours still counts as live.
+  const dailyLive = sum((r) => ((r.c.status === "ACTIVE" || r.c.hoursOff) && r.c.budgetType === "DAILY" ? Number(r.c.budget) || 0 : 0));
 
   const columns: GridColumn<CampaignRow>[] = [
     {
@@ -120,7 +122,7 @@ export function CampaignsGrid({
       id: "status",
       label: "Status",
       width: 176,
-      sortValue: (r) => statusLabel(r.c),
+      sortValue: (r) => (r.c.hoursOff ? "Active" : statusLabel(r.c)),
       render: (r) => (
         <span className="flex items-center gap-2.5">
           {canToggle(r.c) && canEdit && (
@@ -131,9 +133,13 @@ export function CampaignsGrid({
               label={`${r.c.status === "ACTIVE" ? "Pause" : "Resume"} ${r.c.name}`}
             />
           )}
-          <span title={isReadOnlySync(r.c) ? `Change the status in ${PLATFORM_NAME[r.c.platform] ?? "the platform"}` : undefined}>
-            <StatusPill status={statusLabel(r.c)} />
-          </span>
+          {r.c.hoursOff ? (
+            <HoursOffPill off={r.c.hoursOff} timezone={r.c.adAccount?.timezone} />
+          ) : (
+            <span title={isReadOnlySync(r.c) ? `Change the status in ${PLATFORM_NAME[r.c.platform] ?? "the platform"}` : undefined}>
+              <StatusPill status={statusLabel(r.c)} />
+            </span>
+          )}
         </span>
       ),
     },
@@ -353,9 +359,13 @@ export function CampaignsGrid({
                 label={`${r.c.status === "ACTIVE" ? "Pause" : "Resume"} ${r.c.name}`}
               />
             )}
-            <span title={isReadOnlySync(r.c) ? `Change the status in ${PLATFORM_NAME[r.c.platform] ?? "the platform"}` : undefined}>
-              <StatusPill status={statusLabel(r.c)} />
-            </span>
+            {r.c.hoursOff ? (
+              <HoursOffPill off={r.c.hoursOff} timezone={r.c.adAccount?.timezone} />
+            ) : (
+              <span title={isReadOnlySync(r.c) ? `Change the status in ${PLATFORM_NAME[r.c.platform] ?? "the platform"}` : undefined}>
+                <StatusPill status={statusLabel(r.c)} />
+              </span>
+            )}
           </span>
         </div>
         <Link href={`/campaigns/${r.c.id}`} className="min-w-0 text-ink no-underline hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">

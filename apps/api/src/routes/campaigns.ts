@@ -148,6 +148,7 @@ router.get("/", async (req: Request, res: Response, next: NextFunction) => {
         include: {
           adAccount: { select: AD_ACCOUNT_PUBLIC_SELECT },
           _count: { select: { metrics: true } },
+          hoursWindow: { select: { from: true, to: true, pausedAt: true } },
           ...(includeLatestMetrics
             ? {
                 metrics: {
@@ -220,9 +221,10 @@ router.get("/", async (req: Request, res: Response, next: NextFunction) => {
       }
     }
 
-    const enriched = campaigns.map((c) => ({
+    const enriched = campaigns.map(({ hoursWindow, ...c }) => ({
       ...c,
       learning: learningByCampaign[c.id] ?? null,
+      hoursOff: hoursOffOf({ status: c.status, hoursWindow }),
       totals: totalsByCampaignId[c.id] ?? {
         spend: 0,
         impressions: 0,
@@ -242,6 +244,10 @@ router.get("/", async (req: Request, res: Response, next: NextFunction) => {
     next(err);
   }
 });
+
+/** Switched off right now by smart hours on Autopilot (it switches back on at `to`, account time): { from, to }, else null. */
+const hoursOffOf = (c: { status: string; hoursWindow: { from: number; to: number; pausedAt: Date | null } | null }) =>
+  c.status === "PAUSED" && c.hoursWindow?.pausedAt ? { from: c.hoursWindow.from, to: c.hoursWindow.to } : null;
 
 /**
  * POST /campaigns
@@ -342,6 +348,7 @@ router.get("/:id", async (req: Request, res: Response, next: NextFunction) => {
         // encrypted accessToken/refreshToken to the browser.
         adAccount: { select: AD_ACCOUNT_PUBLIC_SELECT },
         metrics: { orderBy: { date: "desc" }, take: 30 },
+        hoursWindow: { select: { from: true, to: true, pausedAt: true } },
       },
     });
     if (!campaign) {
@@ -358,8 +365,10 @@ router.get("/:id", async (req: Request, res: Response, next: NextFunction) => {
         revenue: true,
       },
     });
+    const { hoursWindow, ...rest } = campaign;
     res.json({
-      ...campaign,
+      ...rest,
+      hoursOff: hoursOffOf({ status: campaign.status, hoursWindow }),
       totals: {
         spend: Number(agg._sum.spend ?? 0),
         impressions: agg._sum.impressions ?? 0,

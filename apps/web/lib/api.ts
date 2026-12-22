@@ -1012,6 +1012,8 @@ export interface Campaign {
   };
   /** Meta learning phase from its ad sets (B4, /campaigns list): an active ad set still learning, or stuck ("learning limited"). */
   learning?: "LEARNING" | "LIMITED" | null;
+  /** Switched off right now by smart hours on Autopilot; back on at `to` (account time). */
+  hoursOff?: { from: number; to: number } | null;
 }
 
 /** Results of one ad or ad set over the requested period (B4). */

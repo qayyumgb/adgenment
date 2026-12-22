@@ -24,6 +24,7 @@ import { SettingsTab } from "@/components/app/campaign/SettingsTab";
 import { HistoryTab } from "@/components/app/campaign/HistoryTab";
 import { HoursTab } from "@/components/app/campaign/HoursTab";
 import { DuplicateDialog } from "@/components/app/campaign/DuplicateDialog";
+import { HoursOffPill } from "@/components/app/campaigns/HoursOffPill";
 
 /**
  * Campaign detail (guide §5.3, plan A6): header with status switch, tabs
@@ -181,7 +182,11 @@ export default function CampaignDetailPage() {
             </span>
             <span className="min-w-0 break-words">
               {c.name}
-              <StatusPill status={STATUS_LABEL[c.status]} className="ml-2.5 inline-flex -translate-y-0.5 align-middle text-xs" />
+              {c.hoursOff ? (
+                <HoursOffPill off={c.hoursOff} timezone={c.adAccount?.timezone} className="ml-2.5 inline-flex -translate-y-0.5 align-middle text-xs" />
+              ) : (
+                <StatusPill status={STATUS_LABEL[c.status]} className="ml-2.5 inline-flex -translate-y-0.5 align-middle text-xs" />
+              )}
             </span>
           </span>
         }
