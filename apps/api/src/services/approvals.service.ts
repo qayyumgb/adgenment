@@ -82,7 +82,7 @@ async function evaluate(workspaceId: string, method: string, path: string, body:
     const c = await loadCampaign(workspaceId, s.campaignId);
     if (!c) return null;
     const client = c.adAccount.client;
-    const p = (s.actionPayload ?? {}) as { dailyBudget?: number };
+    const p = (s.actionPayload ?? {}) as { dailyBudget?: number; adSetId?: string };
     const held = (reason: string): Held => ({ summary: `Apply suggestion: ${s.title}`, reason, campaignId: c.id, campaignName: c.name, clientId: client?.id ?? null });
     if (client?.askFirst) return held(askFirstReason(client.name));
     // Smart hours (C7, guide §8): every schedule change goes to Approvals.
@@ -90,6 +90,10 @@ async function evaluate(workspaceId: string, method: string, path: string, body:
     // A/B tests (C9b): moving spend to a test's winner is the owner's call.
     if (s.actionType === "SCALE_WINNER") return held("Moving spend to an A/B test's winner needs an owner's approval");
     if (s.actionType === "SET_DAILY_BUDGET" && overLimit(Number(c.budget), Number(p.dailyBudget))) return held(limitReason(Number(c.budget), Number(p.dailyBudget), c.adAccount.currency));
+    if (s.actionType === "SET_ADSET_BUDGET") {
+      const set = await prisma.adSet.findFirst({ where: { id: p.adSetId ?? "", campaignId: c.id }, select: { dailyBudget: true } });
+      if (set && overLimit(Number(set.dailyBudget), Number(p.dailyBudget))) return held(limitReason(Number(set.dailyBudget), Number(p.dailyBudget), c.adAccount.currency));
+    }
     return null;
   }
 

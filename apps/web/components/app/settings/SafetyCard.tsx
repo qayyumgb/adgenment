@@ -19,7 +19,7 @@ import type { SettingsSaver } from "./types";
  * Owners edit; others read.
  */
 
-type Row = { id: string; name: string; pixel: boolean; cap: boolean; autoApply: boolean; askFirst: boolean; hasMonthlyBudget: boolean };
+type Row = { id: string; name: string; pixel: boolean; cap: boolean; autoApply: boolean; autopilot: boolean; askFirst: boolean; hasMonthlyBudget: boolean };
 type Form = { maxCutPct: string; autoApplyMaxPct: string; automationPaused: boolean; clients: Row[] };
 
 const field = "h-10 w-20 rounded-ctl border border-line-2 bg-surface px-3 text-sm text-ink outline-none focus:border-brand focus:ring-[3px] focus:ring-brand-soft disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-ink-2";
@@ -139,6 +139,15 @@ export function SafetyCard({ setSaver, picked }: { setSaver: (s: SettingsSaver |
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate text-sm font-medium">{c.name}</span>
                   {c.askFirst && <span className="text-xs text-ink-3">“Ask first” is on, so auto-apply is off. Turn it off in Approvals above to use auto-apply.</span>}
+                  {!c.askFirst && c.autopilot && (
+                    <span className="text-xs text-ink-3">
+                      On{" "}
+                      <Link href="/automation" className="text-brand no-underline hover:text-brand-hover">
+                        Autopilot
+                      </Link>
+                      {c.autoApply ? "" : " (switching auto-apply off turns Autopilot off when you save)"}
+                    </span>
+                  )}
                   {!c.hasMonthlyBudget && (
                     <span className="text-xs text-ink-3">
                       No monthly budget.{" "}

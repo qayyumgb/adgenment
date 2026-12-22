@@ -2,6 +2,7 @@ import { Router, type Request, type Response, type NextFunction } from "express"
 import { getAccess } from "../lib/access";
 import { requireAuth } from "../middleware/auth";
 import { safetySettings, saveSafetySettings } from "../services/safety.service";
+import { autopilotSettings, refreshTargets, savePilot, saveTarget } from "../services/autopilot.service";
 import { createRule, deleteRule, listRules, parseRule, previewRule, previewSavedRule, ruleHistory, setRuleEnabled, updateRule } from "../services/rules.service";
 
 /**
@@ -31,6 +32,54 @@ router.get("/settings", async (req: Request, res: Response, next: NextFunction) 
 router.put("/settings", async (req: Request, res: Response, next: NextFunction) => {
   try {
     res.json(await saveSafetySettings(await workspaceOf(req), req.body ?? {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/* ── Autopilot ────────────────────────────────────────────────────────── */
+
+/** GET /automation/autopilot — each client's target, mode and open target suggestions. */
+router.get("/autopilot", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const a = await getAccess(req);
+    if (!a) return res.status(404).json({ error: "No workspace found" });
+    res.json(await autopilotSettings(a));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** PUT /automation/autopilot  { maxPct?, clients?: [{ id, mode: "OFF" | "SMALL" | "AUTOPILOT" }] } — owners. */
+router.put("/autopilot", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const a = await getAccess(req);
+    if (!a) return res.status(404).json({ error: "No workspace found" });
+    res.json(await savePilot(a, (req.body ?? {}) as Record<string, unknown>));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** PUT /automation/autopilot/clients/:id  { targetResult, targetCpa, targetRoas } — members who can edit. */
+router.put("/autopilot/clients/:id", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const a = await getAccess(req);
+    if (!a) return res.status(404).json({ error: "No workspace found" });
+    await saveTarget(a, req.params.id, (req.body ?? {}) as Record<string, unknown>);
+    res.json(await autopilotSettings(a));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /automation/autopilot/refresh — check the targets now (suggestions only; changes nothing). */
+router.post("/autopilot/refresh", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const a = await getAccess(req);
+    if (!a) return res.status(404).json({ error: "No workspace found" });
+    await refreshTargets(a.workspaceId);
+    res.json(await autopilotSettings(a));
   } catch (err) {
     next(err);
   }

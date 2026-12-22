@@ -184,6 +184,8 @@ async function autoApply(workspaceId: string, clientId: string, maxPct: number, 
       clientId,
       status: "OPEN",
       actionType: "SET_DAILY_BUDGET",
+      // Target suggestions are Autopilot's (autopilot.service), with its own limits.
+      NOT: { dedupeKey: { startsWith: "target:" } },
       AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }, { OR: [{ suppressUntil: null }, { suppressUntil: { lte: now } }] }],
     },
     orderBy: [{ priority: "asc" }, { createdAt: "desc" }],
@@ -233,14 +235,15 @@ export async function runSafetyRules(workspaceId: string, now = new Date()): Pro
   if (ws.automationPaused) return [];
   // Safety rules and auto-apply come with the Agency plan (C15); auto-pause (C6) is on every plan.
   const rules = hasFeature(ws, "automation");
-  const clients = rules ? await prisma.client.findMany({ where: { workspaceId, OR: [{ safetyPixel: true }, { safetyCap: true }, { autoApply: true }] }, select: { id: true, safetyPixel: true, safetyCap: true, autoApply: true, askFirst: true } }) : [];
+  const clients = rules ? await prisma.client.findMany({ where: { workspaceId, OR: [{ safetyPixel: true }, { safetyCap: true }, { autoApply: true }, { autopilot: true }] }, select: { id: true, safetyPixel: true, safetyCap: true, autoApply: true, autopilot: true, askFirst: true } }) : [];
   const done: Done[] = [];
   for (const c of clients) {
     try {
       if (c.safetyPixel) done.push(...(await pixelRule(workspaceId, c.id, now)));
       if (c.safetyCap) done.push(...(await capRule(workspaceId, c.id, ws.safetyMaxCutPct, now)));
       // "Ask first" clients wait for an owner for every spend change, automation included.
-      if (c.autoApply && !c.askFirst) done.push(...(await autoApply(workspaceId, c.id, ws.autoApplyMaxPct, now)));
+      // Autopilot includes auto-apply small changes (the AI budget suggestions within the auto-apply limit).
+      if ((c.autoApply || c.autopilot) && !c.askFirst) done.push(...(await autoApply(workspaceId, c.id, ws.autoApplyMaxPct, now)));
     } catch (err) {
       console.error(`[safety] client ${c.id}:`, err instanceof Error ? err.message : err);
     }
@@ -270,13 +273,13 @@ export async function runSafetyRules(workspaceId: string, now = new Date()): Pro
 export async function safetySettings(workspaceId: string) {
   const [ws, clients] = await Promise.all([
     prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { safetyMaxCutPct: true, autoApplyMaxPct: true, automationPaused: true } }),
-    prisma.client.findMany({ where: { workspaceId }, select: { id: true, name: true, safetyPixel: true, safetyCap: true, autoApply: true, askFirst: true, monthlyBudget: true }, orderBy: { name: "asc" } }),
+    prisma.client.findMany({ where: { workspaceId }, select: { id: true, name: true, safetyPixel: true, safetyCap: true, autoApply: true, autopilot: true, askFirst: true, monthlyBudget: true }, orderBy: { name: "asc" } }),
   ]);
   return {
     maxCutPct: ws.safetyMaxCutPct,
     autoApplyMaxPct: ws.autoApplyMaxPct,
     automationPaused: ws.automationPaused,
-    clients: clients.map((c) => ({ id: c.id, name: c.name, pixel: c.safetyPixel, cap: c.safetyCap, autoApply: c.autoApply, askFirst: c.askFirst, hasMonthlyBudget: c.monthlyBudget != null && Number(c.monthlyBudget) > 0 })),
+    clients: clients.map((c) => ({ id: c.id, name: c.name, pixel: c.safetyPixel, cap: c.safetyCap, autoApply: c.autoApply, autopilot: c.autopilot, askFirst: c.askFirst, hasMonthlyBudget: c.monthlyBudget != null && Number(c.monthlyBudget) > 0 })),
   };
 }
 
@@ -299,7 +302,8 @@ export async function saveSafetySettings(workspaceId: string, input: { maxCutPct
       const flags = {
         ...(typeof r.pixel === "boolean" ? { safetyPixel: r.pixel } : {}),
         ...(typeof r.cap === "boolean" ? { safetyCap: r.cap } : {}),
-        ...(typeof r.autoApply === "boolean" ? { autoApply: r.autoApply } : {}),
+        // Autopilot includes auto-apply: switching auto-apply off switches Autopilot off too.
+        ...(typeof r.autoApply === "boolean" ? { autoApply: r.autoApply, ...(r.autoApply ? {} : { autopilot: false }) } : {}),
       };
       await tx.client.updateMany({ where: { id: r.id, workspaceId }, data: flags });
     }
@@ -319,7 +323,7 @@ export async function safetyTick() {
   try {
     const workspaces = await prisma.workspace.findMany({
       // Locked workspaces (trial over, C15) are left alone.
-      where: { id: { notIn: await lockedWorkspaceIds() }, automationPaused: false, OR: [{ clients: { some: { OR: [{ safetyPixel: true }, { safetyCap: true }, { autoApply: true }] } } }, { campaigns: autoPauseWorkspaceWhere }] },
+      where: { id: { notIn: await lockedWorkspaceIds() }, automationPaused: false, OR: [{ clients: { some: { OR: [{ safetyPixel: true }, { safetyCap: true }, { autoApply: true }, { autopilot: true }] } } }, { campaigns: autoPauseWorkspaceWhere }] },
       select: { id: true },
     });
     for (const w of workspaces) {

@@ -27,6 +27,8 @@ const offOnly = (b: Body) =>
 const FEATURE_ROUTES: { method: string; re: RegExp; feature: Feature; allow?: (body: Body) => boolean }[] = [
   { method: "PUT", re: /^\/approvals\/settings$/, feature: "approvals" },
   { method: "PUT", re: /^\/automation\/settings$/, feature: "automation", allow: offOnly },
+  // Autopilot: targets and suggestions on any plan; any mode but "Suggest only" needs automation.
+  { method: "PUT", re: /^\/automation\/autopilot$/, feature: "automation", allow: (b) => b.maxPct === undefined && (b.clients === undefined || (Array.isArray(b.clients) && b.clients.every((c: Body) => c.mode === "OFF"))) },
   // Rules: drafts and previews on any plan; switching one on needs automation.
   { method: "POST", re: /^\/automation\/rules$/, feature: "automation", allow: (b) => b.enabled !== true },
   { method: "PUT", re: /^\/automation\/rules\/[^/]+$/, feature: "automation", allow: (b) => b.enabled !== true },

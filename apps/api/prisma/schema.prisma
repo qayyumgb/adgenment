@@ -130,6 +130,8 @@ model Workspace {
   safetyMaxCutPct      Int             @default(20)
   /// C13: auto-apply only moves a daily budget by at most this % (once per campaign per day).
   autoApplyMaxPct      Int             @default(15)
+  /// Autopilot: the largest single daily-budget move (%) it applies on its own.
+  autopilotMaxPct      Int             @default(20)
   /// C13/C14: stops every automatic change (safety rules, auto-apply) until switched back on.
   automationPaused     Boolean         @default(false)
   /// C11: the getting-started checklist on the Overview (hidden once dismissed or all done).
@@ -231,6 +233,14 @@ model Client {
   safetyCap     Boolean  @default(false)
   /// C13: "Auto-apply small changes" (false = Suggest only).
   autoApply     Boolean  @default(false)
+  /// Autopilot: applies the target suggestions, smart hours and A/B test winners on its own (implies auto-apply).
+  autopilot     Boolean  @default(false)
+  /// The result the client pays for ("purchase", "lead", "conversation", "call", "registration", "install"); with targetCpa.
+  targetResult  String?
+  /// Target cost per targetResult, in the client's currency.
+  targetCpa     Decimal? @db.Decimal(12, 2)
+  /// Target ROAS for purchase campaigns (3 = 3x).
+  targetRoas    Decimal? @db.Decimal(8, 2)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 

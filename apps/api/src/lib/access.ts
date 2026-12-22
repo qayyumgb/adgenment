@@ -120,6 +120,8 @@ export function capabilityFor(method: string, path: string): Capability | null {
   if (path.startsWith("/alerts")) return read || path === "/alerts/seen" ? "view" : "edit";
   // Automation rules: everyone sees them and can preview one; owners and media buyers write them.
   if (path.startsWith("/automation/rules")) return read || path === "/automation/rules/preview" ? "view" : "edit";
+  // Autopilot: client targets and "check now" for members who can edit; modes and the limit for owners (below).
+  if (path.startsWith("/automation/autopilot/clients/") || path === "/automation/autopilot/refresh") return read ? "view" : "edit";
   // Safety rules and automation settings (C14): everyone sees them; owners change them.
   if (path.startsWith("/automation")) return read ? "view" : "workspace";
   // Approvals (C1): everyone sees them (the route narrows it); the requester can

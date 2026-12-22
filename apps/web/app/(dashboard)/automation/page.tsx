@@ -16,6 +16,7 @@ import { UpgradeNote } from "@/components/app/billing/Upgrade";
 import { Button, Card, Drawer, EmptyState, Pill, Skeleton, Toggle, useConfirm, type PillTone } from "@/components/app/ui";
 import { RuleDialog, TEMPLATES } from "@/components/app/automation/RuleDialog";
 import { describeRule } from "@/components/app/automation/rules";
+import { AutopilotCard } from "@/components/app/automation/AutopilotCard";
 
 /**
  * Automation (Meta only): rules someone writes ("when an ad set's spend is
@@ -141,7 +142,7 @@ export default function AutomationPage() {
       <PageHeader
         kicker={`${scopeName} · automation`}
         title="Automation"
-        summary={rules.length ? `${on} rule${on === 1 ? "" : "s"} on${rules.length > on ? ` · ${rules.length - on} off` : ""}` : "Rules that watch your Meta campaigns for you"}
+        summary={rules.length ? `${on} rule${on === 1 ? "" : "s"} on${rules.length > on ? ` · ${rules.length - on} off` : ""}` : "Autopilot and rules that watch your Meta campaigns for you"}
         actions={
           canEdit && (
             <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => setEditing({ rule: null, template: null })}>
@@ -151,7 +152,6 @@ export default function AutomationPage() {
         }
       />
       <PageBody className="max-w-[960px] gap-4">
-        {!allowed && <UpgradeNote feature="automation" why="Rules that pause losers, cut expensive ad sets and scale winners every hour, on their own. You can write and preview rules now; switching them on needs the Agency plan." />}
         {paused && (
           <div className="flex items-start gap-3 rounded-ctl border border-warn/40 bg-warn-soft px-4 py-3">
             <PauseCircle size={16} className="mt-0.5 flex-none text-warn" aria-hidden="true" />
@@ -165,6 +165,15 @@ export default function AutomationPage() {
           </div>
         )}
 
+        <AutopilotCard clientId={clientId} />
+
+        <div className="mt-2 flex flex-wrap items-end justify-between gap-2">
+          <span className="flex flex-col gap-0.5">
+            <span className="text-base font-semibold">Your rules</span>
+            <span className="text-[13px] text-ink-2">Your own “when this, do that” checks, for anything the target doesn’t cover.</span>
+          </span>
+        </div>
+        {!allowed && <UpgradeNote feature="automation" why="You can write and preview rules now; switching them on needs the Agency plan." />}
         {rulesQ.loading && !rulesQ.data ? (
           <>
             <Skeleton className="h-36 rounded-card" />

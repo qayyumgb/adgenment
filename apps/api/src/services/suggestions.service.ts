@@ -17,7 +17,11 @@ import { prisma } from "../lib/prisma";
 import type { BudgetRecommendationItem } from "./budget-optimizer.service";
 import {
   ActionError,
+  adSetBudgetBlocker,
   budgetBlocker,
+  childStatusBlocker,
+  setAdSetDailyBudget,
+  setAdSetStatus,
   setDailyBudget,
   setStatus,
   statusBlocker,
@@ -39,6 +43,10 @@ const MAX_RATIO = 2;
 
 export type SetBudgetPayload = { campaignId: string; dailyBudget: number };
 export type SetStatusPayload = { campaignId: string; status: "ACTIVE" | "PAUSED" };
+/** An ad set with its own daily budget (Autopilot targets, ABO campaigns). */
+export type SetAdSetBudgetPayload = { campaignId: string; adSetId: string; dailyBudget: number };
+export type SetAdSetStatusPayload = { campaignId: string; adSetId: string; status: "ACTIVE" | "PAUSED" };
+type AnyPayload = Partial<SetBudgetPayload & SetStatusPayload & { adSetId: string }>;
 /** Smart hours (C7): switch these hours off on every day (Meta, lifetime budget). */
 export type SetSchedulePayload = { campaignId: string; from: number; to: number };
 /** What Undo restores, and what was set (Undo refuses if the hours changed since). */
@@ -55,16 +63,18 @@ type Draft = {
   impact: string | null;
   priority: number;
   confidence: string | null;
-  actionType: "SET_DAILY_BUDGET" | "SET_STATUS" | "SET_AD_SCHEDULE" | "SCALE_WINNER" | null;
+  actionType: "SET_DAILY_BUDGET" | "SET_STATUS" | "SET_ADSET_BUDGET" | "SET_ADSET_STATUS" | "SET_AD_SCHEDULE" | "SCALE_WINNER" | null;
   actionLabel: string;
   doneLabel: string | null;
-  actionPayload: SetBudgetPayload | SetStatusPayload | SetSchedulePayload | ScalePayload | null;
+  actionPayload: SetBudgetPayload | SetStatusPayload | SetAdSetBudgetPayload | SetAdSetStatusPayload | SetSchedulePayload | ScalePayload | null;
   reviewHref: string | null;
   expiresAt: Date | null;
 };
 
 /** A smart hours suggestion (C7), built by hours.service. */
 export type SmartHoursDraft = Draft;
+/** A target suggestion (Autopilot), built by autopilot.service. */
+export type TargetDraft = Draft;
 
 function money(n: number, currency: string | null | undefined) {
   const whole = Math.abs(n - Math.round(n)) < 0.005;
@@ -200,6 +210,11 @@ class SuggestionsService {
     await this.upsertBatch(workspaceId, "RULE", drafts, "hours:auto:");
   }
 
+  /** Target suggestions (Autopilot): the whole batch for the workspace; only those (`target:`) expire. */
+  async syncTargets(workspaceId: string, drafts: Draft[]) {
+    await this.upsertBatch(workspaceId, "RULE", drafts, "target:");
+  }
+
   /** One suggestion now (the Hours tab's Apply): the open or recently applied match, or a new one. */
   async upsertOne(workspaceId: string, d: Draft): Promise<Suggestion> {
     await this.upsertBatch(workspaceId, "RULE", [d], "hours:never:");
@@ -324,8 +339,8 @@ class SuggestionsService {
     return s;
   }
 
-  /** `auto` (C13): applied by auto-apply on that day: no person, noted in the change log. */
-  async apply(workspaceId: string, id: string, userId: string | null, auto?: { day: string }): Promise<Suggestion> {
+  /** `auto` (C13): applied by auto-apply (or Autopilot) on that day: no person, noted in the change log. */
+  async apply(workspaceId: string, id: string, userId: string | null, auto?: { day: string; autopilot?: boolean }): Promise<Suggestion> {
     const s = await this.find(workspaceId, id);
     if (!s.actionType || !s.actionPayload) throw new ActionError(400, "This suggestion can't be applied from Advertix. Review it instead.");
     if (s.status === "APPLIED") throw new ActionError(409, "Already applied.");
@@ -340,9 +355,9 @@ class SuggestionsService {
 
     try {
       const revert = await this.execute(workspaceId, s.actionType, s.actionPayload, "apply");
-      if (s.actionType === "SET_AD_SCHEDULE") await this.logSchedule(workspaceId, s, revert as ScheduleRevert, userId);
-      else if (s.actionType === "SCALE_WINNER") await this.logScale(workspaceId, s, revert as unknown as ScaleRevert, userId);
-      else await this.logChange(workspaceId, s, s.actionType, revert as SetBudgetPayload | SetStatusPayload, s.actionPayload as Partial<SetBudgetPayload & SetStatusPayload>, userId, "AI", auto);
+      if (s.actionType === "SET_AD_SCHEDULE") await this.logSchedule(workspaceId, s, revert as ScheduleRevert, userId, false, auto);
+      else if (s.actionType === "SCALE_WINNER") await this.logScale(workspaceId, s, revert as unknown as ScaleRevert, userId, false, auto);
+      else await this.logChange(workspaceId, s, s.actionType, revert as AnyPayload, s.actionPayload as AnyPayload, userId, "AI", auto);
       return await prisma.suggestion.update({
         where: { id },
         data: { revertPayload: revert as unknown as Prisma.InputJsonValue, undoneAt: null },
@@ -387,7 +402,7 @@ class SuggestionsService {
     if (entry) await changeLog.markUndone(entry, userId);
     else if (s.actionType === "SET_AD_SCHEDULE") await this.logSchedule(workspaceId, s, s.revertPayload as unknown as ScheduleRevert, userId, true);
     else if (s.actionType === "SCALE_WINNER") await this.logScale(workspaceId, s, s.revertPayload as unknown as ScaleRevert, userId, true);
-    else await this.logChange(workspaceId, s, s.actionType, s.actionPayload as Partial<SetBudgetPayload & SetStatusPayload>, s.revertPayload as Partial<SetBudgetPayload & SetStatusPayload>, userId, "USER");
+    else await this.logChange(workspaceId, s, s.actionType, s.actionPayload as AnyPayload, s.revertPayload as AnyPayload, userId, "USER");
     return prisma.suggestion.update({
       where: { id },
       data: {
@@ -403,7 +418,7 @@ class SuggestionsService {
   }
 
   /** Change-log entry for scaling a test's winner (C9b). */
-  private async logScale(workspaceId: string, s: Suggestion, r: ScaleRevert, userId: string | null, undo = false) {
+  private async logScale(workspaceId: string, s: Suggestion, r: ScaleRevert, userId: string | null, undo = false, auto?: { day: string; autopilot?: boolean }) {
     const c = s.campaignId ? await prisma.campaign.findFirst({ where: { id: s.campaignId, workspaceId }, include: { adAccount: { select: { clientId: true, currency: true } } } }) : null;
     const e = await prisma.experiment.findFirst({ where: { id: r.experimentId, workspaceId }, select: { name: true } });
     await changeLog.record({
@@ -418,12 +433,13 @@ class SuggestionsService {
       platformPushed: true,
       action: "experiment.scale",
       before: { test: e?.name, budget: r.budget?.from ?? null },
-      after: { test: e?.name, winner: r.label, paused: r.paused.length, budget: r.budget?.to ?? null, undo },
+      after: { test: e?.name, winner: r.label, paused: r.paused.length, budget: r.budget?.to ?? null, undo, ...(auto ? { auto: auto.day } : {}) },
+      ...(auto ? { note: auto.autopilot ? "(Autopilot)" : "(applied automatically)" } : {}),
     });
   }
 
   /** Change-log entry for a schedule change (`undo`: the reverse, when there was no entry to mark). */
-  private async logSchedule(workspaceId: string, s: Suggestion, r: ScheduleRevert, userId: string | null, undo = false) {
+  private async logSchedule(workspaceId: string, s: Suggestion, r: ScheduleRevert, userId: string | null, undo = false, auto?: { day: string; autopilot?: boolean }) {
     const c = await prisma.campaign.findFirst({ where: { id: r.campaignId, workspaceId }, include: { adAccount: { select: { clientId: true } } } });
     if (!c) return;
     const [before, after] = undo ? [r.applied, r.schedule] : [r.schedule, r.applied];
@@ -438,8 +454,8 @@ class SuggestionsService {
       platformPushed: true,
       action: "adset.schedule",
       before: { schedule: before, label: describeSchedule(before) },
-      after: { schedule: after, label: describeSchedule(after) },
-      note: "(smart hours)",
+      after: { schedule: after, label: describeSchedule(after), ...(auto ? { auto: auto.day } : {}) },
+      note: auto?.autopilot ? "(smart hours, Autopilot)" : "(smart hours)",
     });
   }
 
@@ -448,17 +464,21 @@ class SuggestionsService {
     workspaceId: string,
     s: Suggestion,
     actionType: string,
-    before: Partial<SetBudgetPayload & SetStatusPayload> | null,
-    after: Partial<SetBudgetPayload & SetStatusPayload> | null,
+    before: AnyPayload | null,
+    after: AnyPayload | null,
     userId: string | null,
     actorType: "AI" | "USER" = "AI",
-    auto?: { day: string }
+    auto?: { day: string; autopilot?: boolean }
   ) {
     const campaignId = after?.campaignId ?? before?.campaignId;
     if (!campaignId) return;
     const c = await prisma.campaign.findFirst({ where: { id: campaignId, workspaceId }, include: { adAccount: { select: { clientId: true, currency: true } } } });
     if (!c) return;
-    const budget = actionType === "SET_DAILY_BUDGET";
+    const budget = actionType === "SET_DAILY_BUDGET" || actionType === "SET_ADSET_BUDGET";
+    const adSetId = after?.adSetId ?? before?.adSetId;
+    const adSet = adSetId && (actionType === "SET_ADSET_BUDGET" || actionType === "SET_ADSET_STATUS") ? await prisma.adSet.findFirst({ where: { id: adSetId, campaignId: c.id }, select: { id: true, name: true } }) : null;
+    const set = adSet ? { adSetId: adSet.id, name: adSet.name } : {};
+    const note = auto ? (auto.autopilot ? "(Autopilot)" : "(applied automatically)") : null;
     await changeLog.record({
       workspaceId,
       campaignId: c.id,
@@ -469,19 +489,33 @@ class SuggestionsService {
       userId,
       suggestionId: s.id,
       platformPushed: true,
-      action: budget ? "campaign.budget" : "campaign.status",
-      before: budget ? { budget: Number(before?.dailyBudget), budgetType: "DAILY" } : { status: before?.status },
-      after: { ...(budget ? { budget: Number(after?.dailyBudget), budgetType: "DAILY" } : { status: after?.status }), ...(auto ? { auto: auto.day } : {}) },
-      ...(auto ? { note: "(applied automatically)" } : {}),
+      action: adSet ? (budget ? "adset.budget" : "adset.status") : budget ? "campaign.budget" : "campaign.status",
+      before: adSet ? (budget ? { ...set, dailyBudget: Number(before?.dailyBudget) } : { ...set, status: before?.status }) : budget ? { budget: Number(before?.dailyBudget), budgetType: "DAILY" } : { status: before?.status },
+      after: {
+        ...(adSet ? (budget ? { ...set, dailyBudget: Number(after?.dailyBudget) } : { ...set, status: after?.status }) : budget ? { budget: Number(after?.dailyBudget), budgetType: "DAILY" } : { status: after?.status }),
+        ...(auto ? { auto: auto.day } : {}),
+      },
+      ...(note ? { note } : {}),
     });
   }
 
   private async assertUnchanged(workspaceId: string, actionType: string, applied: Prisma.JsonValue | null) {
     if (actionType === "SET_AD_SCHEDULE" || actionType === "SCALE_WINNER") return; // checked in execute()
-    const p = applied as Partial<SetBudgetPayload & SetStatusPayload> | null;
+    const p = applied as AnyPayload | null;
     if (!p?.campaignId) return;
     const c = await loadCampaign(workspaceId, p.campaignId);
     if (!c) throw new ActionError(410, "The campaign no longer exists.");
+    if (actionType === "SET_ADSET_BUDGET" || actionType === "SET_ADSET_STATUS") {
+      const s = await prisma.adSet.findFirst({ where: { id: p.adSetId ?? "", campaignId: c.id } });
+      if (!s) throw new ActionError(410, "The ad set no longer exists.");
+      if (actionType === "SET_ADSET_BUDGET" && Math.abs(Number(s.dailyBudget) - Number(p.dailyBudget)) >= 0.01) {
+        throw new ActionError(409, "The ad set's budget has changed since this was applied, so Undo would overwrite that change. Adjust it in the Ad sets tab instead.");
+      }
+      if (actionType === "SET_ADSET_STATUS" && s.status !== p.status) {
+        throw new ActionError(409, "The ad set's status has changed since this was applied. Change it in the Ad sets tab instead.");
+      }
+      return;
+    }
     if (actionType === "SET_DAILY_BUDGET" && Math.abs(Number(c.budget) - Number(p.dailyBudget)) >= 0.01) {
       throw new ActionError(409, "The budget has changed since this was applied, so Undo would overwrite that change. Adjust it on the campaign instead.");
     }
@@ -496,17 +530,42 @@ class SuggestionsService {
     actionType: string,
     payload: Prisma.JsonValue,
     mode: "apply" | "undo"
-  ): Promise<SetBudgetPayload | SetStatusPayload | ScheduleRevert | ScaleRevert> {
+  ): Promise<SetBudgetPayload | SetStatusPayload | SetAdSetBudgetPayload | SetAdSetStatusPayload | ScheduleRevert | ScaleRevert> {
     // A/B test winner (C9b): a test, not one campaign.
     if (actionType === "SCALE_WINNER") {
       if (mode === "apply") return scaleWinner(workspaceId, payload as unknown as ScalePayload);
       await revertScale(workspaceId, payload as unknown as ScaleRevert);
       return payload as unknown as ScaleRevert;
     }
-    const p = payload as Partial<SetBudgetPayload & SetStatusPayload> | null;
+    const p = payload as AnyPayload | null;
     if (!p?.campaignId) throw new ActionError(400, "This suggestion is missing its campaign.");
     const c = await loadCampaign(workspaceId, p.campaignId);
     if (!c) throw new ActionError(410, "The campaign no longer exists.");
+
+    if (actionType === "SET_ADSET_BUDGET" || actionType === "SET_ADSET_STATUS") {
+      const s = await prisma.adSet.findFirst({ where: { id: p.adSetId ?? "", campaignId: c.id } });
+      if (!s) throw new ActionError(410, "The ad set no longer exists.");
+      if (actionType === "SET_ADSET_BUDGET") {
+        const blocker = adSetBudgetBlocker(c, s);
+        if (blocker) throw new ActionError(409, blocker);
+        const next = Number(p.dailyBudget);
+        const current = Number(s.dailyBudget);
+        if (mode === "apply") {
+          const ratio = current > 0 ? next / current : 0;
+          if (ratio < MIN_RATIO || ratio > MAX_RATIO) throw new ActionError(409, "The ad set's budget has changed since this was suggested. Review it on the campaign.");
+        }
+        await setAdSetDailyBudget(c, s, next);
+        return { campaignId: c.id, adSetId: s.id, dailyBudget: current };
+      }
+      const next = p.status;
+      if (next !== "ACTIVE" && next !== "PAUSED") throw new ActionError(400, "Unknown status.");
+      const blocker = childStatusBlocker(c, s);
+      if (blocker) throw new ActionError(409, blocker);
+      if (s.status === next) throw new ActionError(409, `The ad set is already ${next === "PAUSED" ? "paused" : "active"}.`);
+      const previous = s.status === "PAUSED" ? "PAUSED" : "ACTIVE";
+      await setAdSetStatus(c, s, next);
+      return { campaignId: c.id, adSetId: s.id, status: previous };
+    }
 
     if (actionType === "SET_DAILY_BUDGET") {
       const next = Number(p.dailyBudget);

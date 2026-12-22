@@ -82,6 +82,33 @@ export interface ApprovalSettings {
   timeout: ApprovalTimeout;
   clients: { id: string; name: string; askFirst: boolean; isDefault: boolean }[];
 }
+/* Autopilot (Meta only) */
+export type PilotMode = "OFF" | "SMALL" | "AUTOPILOT";
+export type TargetResult = "purchase" | "lead" | "conversation" | "call" | "registration" | "install";
+export interface AutopilotClient {
+  id: string;
+  name: string;
+  currency: string | null;
+  hasMeta: boolean;
+  askFirst: boolean;
+  mode: PilotMode;
+  targetResult: TargetResult | null;
+  targetCpa: number | null;
+  targetRoas: number | null;
+  monthlyBudget: number | null;
+  /** Open target suggestions (first 5) and how many there are. */
+  open: { id: string; title: string; impact: string | null }[];
+  openCount: number;
+  /** Changes Autopilot made in the last 7 days. */
+  actions7d: number;
+}
+export interface AutopilotSettings {
+  maxPct: number;
+  autoApplyMaxPct: number;
+  automationPaused: boolean;
+  clients: AutopilotClient[];
+}
+
 /* Automation rules (Meta only) */
 export type RuleMetric = "spend" | "results" | "cost_per_result" | "roas" | "ctr" | "cpc" | "cpm" | "frequency";
 export type RuleLevel = "CAMPAIGN" | "AD_SET" | "AD";
@@ -141,7 +168,7 @@ export interface SafetySettings {
   maxCutPct: number;
   autoApplyMaxPct: number;
   automationPaused: boolean;
-  clients: { id: string; name: string; pixel: boolean; cap: boolean; autoApply: boolean; askFirst: boolean; hasMonthlyBudget: boolean }[];
+  clients: { id: string; name: string; pixel: boolean; cap: boolean; autoApply: boolean; autopilot: boolean; askFirst: boolean; hasMonthlyBudget: boolean }[];
 }
 
 /* Experiments (C9) */
@@ -1339,8 +1366,8 @@ export interface Suggestion {
   priority: number;
   confidence: string | null;
   executable: boolean;
-  actionType: "SET_DAILY_BUDGET" | "SET_STATUS" | null;
-  actionPayload: { campaignId: string; dailyBudget?: number; status?: "ACTIVE" | "PAUSED" } | null;
+  actionType: "SET_DAILY_BUDGET" | "SET_STATUS" | "SET_ADSET_BUDGET" | "SET_ADSET_STATUS" | "SET_AD_SCHEDULE" | "SCALE_WINNER" | null;
+  actionPayload: { campaignId: string; adSetId?: string; dailyBudget?: number; status?: "ACTIVE" | "PAUSED" } | null;
   /** "Raise budget" (or "Review" when not executable). */
   actionLabel: string;
   /** Past tense after Apply: "Budget raised". */
@@ -2080,6 +2107,11 @@ export function useApiClient() {
     getSafetySettings: () => apiFetch<SafetySettings>("/automation/settings"),
     saveSafetySettings: (data: { maxCutPct?: number; autoApplyMaxPct?: number; automationPaused?: boolean; clients?: { id: string; pixel?: boolean; cap?: boolean; autoApply?: boolean }[] }) =>
       apiFetch<SafetySettings>("/automation/settings", { method: "PUT", body: JSON.stringify(data) }),
+    getAutopilot: () => apiFetch<AutopilotSettings>("/automation/autopilot"),
+    saveAutopilot: (data: { maxPct?: number; clients?: { id: string; mode: PilotMode }[] }) => apiFetch<AutopilotSettings>("/automation/autopilot", { method: "PUT", body: JSON.stringify(data) }),
+    saveClientTarget: (clientId: string, data: { targetResult: TargetResult | null; targetCpa: number | null; targetRoas: number | null }) =>
+      apiFetch<AutopilotSettings>(`/automation/autopilot/clients/${clientId}`, { method: "PUT", body: JSON.stringify(data) }),
+    refreshAutopilot: () => apiFetch<AutopilotSettings>("/automation/autopilot/refresh", { method: "POST" }),
     getRules: () => apiFetch<AutomationRule[]>("/automation/rules"),
     getRuleHistory: (params?: { ruleId?: string | null; limit?: number }) =>
       apiFetch<RuleFiring[]>(`/automation/rules/history${buildQuery({ ruleId: params?.ruleId ?? undefined, limit: params?.limit })}`),
