@@ -8,6 +8,7 @@ import { googleService, isGoogleAuthError } from "./google.service";
 import { tiktokService } from "./tiktok.service";
 import { metaResults, outcomeFor } from "./sync.service";
 import { suggestionsService, type SmartHoursDraft } from "./suggestions.service";
+import { refreshWindows } from "./dayparting.service";
 
 /**
  * Smart hours (plan C7): when does a campaign convert cheaply?
@@ -238,14 +239,14 @@ export async function syncAccountHours(account: AdAccount, now = new Date()): Pr
 /* ── Reading ─────────────────────────────────────────────────────────────── */
 
 /** Days with spend in the window (from the daily metrics), per campaign. */
-async function daysWithSpend(campaignIds: string[], now: Date) {
+export async function daysWithSpend(campaignIds: string[], now: Date) {
   if (!campaignIds.length) return new Map<string, number>();
   const since = new Date(now.getTime() - WINDOW_DAYS * DAY);
   const rows = await prisma.campaignMetrics.groupBy({ by: ["campaignId"], where: { campaignId: { in: campaignIds }, date: { gte: since }, spend: { gt: 0 } }, _count: { _all: true } });
   return new Map(rows.map((r) => [r.campaignId, r._count._all]));
 }
 
-const cellsOf = (rows: { weekday: number; hour: number; spend: Prisma.Decimal; impressions: number; clicks: number; conversions: number; revenue: Prisma.Decimal }[]): Cell[] =>
+export const cellsOf = (rows: { weekday: number; hour: number; spend: Prisma.Decimal; impressions: number; clicks: number; conversions: number; revenue: Prisma.Decimal }[]): Cell[] =>
   rows.map((r) => ({ weekday: r.weekday, hour: r.hour, spend: Number(r.spend), impressions: r.impressions, clicks: r.clicks, conversions: r.conversions, revenue: Number(r.revenue) }));
 
 type CampaignForHours = Prisma.CampaignGetPayload<{ include: { adAccount: true } }>;
@@ -306,9 +307,16 @@ export async function campaignHours(workspaceId: string, campaignId: string, now
     where: { workspaceId, campaignId, kind: "Smart hours", status: { in: ["OPEN", "APPLIED"] } },
     orderBy: { createdAt: "desc" },
   });
+  const window = await prisma.hoursWindow.findUnique({ where: { campaignId: c.id } });
+  const client = c.adAccount.clientId ? await prisma.client.findUnique({ where: { id: c.adAccount.clientId }, select: { autopilot: true, askFirst: true } }) : null;
   return {
     campaignId: c.id,
     platform: c.platform,
+    /** Smart hours on Autopilot: Advertix switches this daily-budget campaign off in its costly hours. */
+    autoWindow: window && !window.retire ? { from: window.from, to: window.to, off: !!window.pausedAt, decidedAt: window.decidedAt, detail: window.detail } : null,
+    /** Its client is on Autopilot (and not "Ask first"): Smart hours here switches hours off on its own once there's enough data. */
+    autopilot: Boolean(client?.autopilot && !client.askFirst),
+    autoNeeds: { days: MIN_DAYS, conversions: 100 },
     timezone: c.adAccount.timezone,
     currency: c.adAccount.currency,
     smartHours: c.smartHours,
@@ -416,6 +424,8 @@ export async function setSmartHours(workspaceId: string, campaignId: string, on:
   } else {
     await refreshSmartHoursSuggestions(workspaceId);
   }
+  // Off: the window retires (and the campaign is switched back on at the next check). On: one may start.
+  await refreshWindows(workspaceId).catch((err) => console.error("[hours] windows", workspaceId, err instanceof Error ? err.message : err));
   return { smartHours: on };
 }
 
@@ -454,7 +464,11 @@ export async function hoursTick(now = new Date()) {
         await prisma.adAccount.update({ where: { id: a.id }, data: { hoursSyncedAt: now } }).catch(() => {});
       }
     }
-    for (const w of workspaces) await refreshSmartHoursSuggestions(w, now).catch((err) => console.error("[hours] suggestions", w, err instanceof Error ? err.message : err));
+    for (const w of workspaces) {
+      await refreshSmartHoursSuggestions(w, now).catch((err) => console.error("[hours] suggestions", w, err instanceof Error ? err.message : err));
+      // Smart hours on Autopilot (daily budgets): set, keep or retire each campaign's hours off.
+      await refreshWindows(w, now).catch((err) => console.error("[hours] windows", w, err instanceof Error ? err.message : err));
+    }
   } finally {
     running = false;
   }

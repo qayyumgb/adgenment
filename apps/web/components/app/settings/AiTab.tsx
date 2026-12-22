@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { Check } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
@@ -16,7 +17,8 @@ import type { SettingsSaver } from "./types";
  * Settings › AI & automation (plan A14, decision 11): how much Advertix does
  * on its own. "Suggest only" is the default; "Auto-apply small changes"
  * (C13) and the safety rules (C14) are chosen per client in the Automation
- * card; Autopilot is coming soon. Approvals (C1) decide which Media buyer
+ * card; Autopilot (targets, smart hours, test winners) is chosen per client on
+ * the Automation page. Approvals (C1) decide which Media buyer
  * changes wait for an owner. Both editable cards share the page's Save
  * changes button.
  */
@@ -28,6 +30,7 @@ const TODAY = [
   "Changes reach Meta directly; Google, TikTok and LinkedIn are read-only for now.",
   "Media buyers' big budget increases, and their changes to “Ask first” clients, wait for an owner (see Approvals).",
   "Auto-apply and safety rules act on their own only for the clients you turn on, and email you each time (see Automation).",
+  "Autopilot acts only for the clients you put on it (Automation page): budget moves toward each client's target, pausing clear losers, smart hours and A/B test winners, within your limits.",
   "Analysts and client viewers can't apply anything.",
 ];
 
@@ -56,7 +59,9 @@ export function AiTab({ setSaver }: { setSaver: (s: SettingsSaver | null) => voi
   const canEdit = useAccess().can("workspace");
   // Auto-apply comes with the Agency plan (C15).
   const autoAllowed = usePlan().has("automation");
-  const autoClients = automation ? automation.clients.filter((c) => c.autoApply && !c.askFirst).length : 0;
+  const router = useRouter();
+  const pilotClients = automation ? automation.clients.filter((c) => c.autopilot && !c.askFirst).length : 0;
+  const autoClients = automation ? automation.clients.filter((c) => c.autoApply && !c.autopilot && !c.askFirst).length : 0;
   const total = automation?.clients.length ?? 0;
   const eligible = automation ? automation.clients.filter((c) => !c.askFirst).length : 0;
   const paused = automation?.automationPaused ?? false;
@@ -81,11 +86,11 @@ export function AiTab({ setSaver }: { setSaver: (s: SettingsSaver | null) => voi
       id: "suggest",
       name: "Suggest only",
       desc: "Advertix recommends; every change waits for a person to click Apply.",
-      on: picked ? !picked.autoApply || eligible < total : total === 0 || autoClients < total || paused,
+      on: picked ? !picked.autoApply || eligible < total : total === 0 || autoClients + pilotClients < total || paused,
       onPick: () => pick(false),
       pill: picked
         ? { tone: "brand", label: !picked.autoApply ? "Unsaved · every client" : eligible < total ? `Unsaved · ${total - eligible} “Ask first”` : "Unsaved · none" }
-        : { tone: "pos", label: autoClients === 0 || paused ? "Every client" : `${total - autoClients} of ${total} clients` },
+        : { tone: "pos", label: (autoClients === 0 && pilotClients === 0) || paused ? "Every client" : `${total - autoClients - pilotClients} of ${total} clients` },
     },
     {
       id: "small",
@@ -105,7 +110,20 @@ export function AiTab({ setSaver }: { setSaver: (s: SettingsSaver | null) => voi
             ? { tone: "pos", label: `${autoClients} client${autoClients === 1 ? "" : "s"}` }
             : { tone: "neutral", label: "Off" },
     },
-    { id: "auto", name: "Autopilot", desc: "Advertix manages budgets, bids and creative rotation within your guardrails, and sends a daily summary.", on: false, pill: { tone: "neutral", label: "Coming soon" } },
+    {
+      id: "auto",
+      name: "Autopilot",
+      desc: "Advertix moves budgets toward each client's target, pauses clear losers, switches costly hours off and scales A/B test winners, within your limits. Set per client, with a target, on the Automation page.",
+      on: autoAllowed && pilotClients > 0 && !paused,
+      onPick: autoAllowed ? () => router.push("/automation") : undefined,
+      pill: !autoAllowed
+        ? { tone: "neutral", label: "Agency plan" }
+        : paused && pilotClients
+          ? { tone: "warn", label: "Paused" }
+          : pilotClients
+            ? { tone: "pos", label: `${pilotClients} client${pilotClients === 1 ? "" : "s"}` }
+            : { tone: "neutral", label: "Set up" },
+    },
   ];
 
   return (
@@ -133,8 +151,7 @@ export function AiTab({ setSaver }: { setSaver: (s: SettingsSaver | null) => voi
               title={!canEdit && l.onPick ? "Only owners can change this." : undefined}
               className={cn(
                 "flex flex-col gap-1.5 rounded-[14px] p-[18px] text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand-soft disabled:cursor-not-allowed",
-                l.on ? "border-[1.5px] border-brand bg-brand-soft" : "border border-line bg-surface enabled:hover:border-line-2",
-                l.id === "auto" && "opacity-70"
+                l.on ? "border-[1.5px] border-brand bg-brand-soft" : "border border-line bg-surface enabled:hover:border-line-2"
               )}
             >
               <span className="flex w-full items-center gap-2">

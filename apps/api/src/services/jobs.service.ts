@@ -7,6 +7,7 @@ import { reportsTick, startReportScheduler } from "./reports.service";
 import { safetyTick, startSafetyScheduler } from "./safety.service";
 import { rulesTick, startRulesScheduler } from "./rules.service";
 import { autopilotTick, startAutopilotScheduler } from "./autopilot.service";
+import { daypartTick, startDaypartScheduler } from "./dayparting.service";
 import { retentionTick, startRetentionScheduler } from "./retention.service";
 import { cleanupDesigns, startDesignCleanupScheduler } from "./designs.service";
 import { billingReconcileTick, startBillingReconcileScheduler } from "./billing.service";
@@ -36,6 +37,7 @@ export const RECURRING: Recurring[] = [
   // Safety rules, auto-apply and auto-pause (C13, C14, C6).
   { name: "safety-rules", cron: "5 * * * *", enabled: on("SAFETY_RULES_ENABLED"), run: safetyTick, timer: startSafetyScheduler },
   // Automation rules people wrote (Automation page), after the safety pass.
+  { name: "smart-hours-switch", cron: "1 * * * *", enabled: on("SMART_HOURS_SWITCH_ENABLED"), run: () => daypartTick(), timer: startDaypartScheduler, expireInMinutes: 30 },
   { name: "autopilot", cron: "50 * * * *", enabled: on("AUTOPILOT_ENABLED"), run: autopilotTick, timer: startAutopilotScheduler, expireInMinutes: 45 },
   { name: "automation-rules", cron: "30 * * * *", enabled: on("AUTOMATION_RULES_ENABLED"), run: rulesTick, timer: startRulesScheduler, expireInMinutes: 45 },
   // Alerts inbox and trial emails (C2, C11).

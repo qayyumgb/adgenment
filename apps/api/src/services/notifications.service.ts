@@ -282,6 +282,21 @@ export async function notifyMembers(
   return deliver(workspaceId, ms, event, [item], () => subject, intro, cta, opts.always);
 }
 
+/** Several lines in one email per member (each line still sent once per member). */
+export async function notifyMembersMany(
+  workspaceId: string,
+  who: (m: { userId: string; role: Role }) => boolean,
+  event: NotificationEvent,
+  items: Item[],
+  subject: (n: number) => string,
+  intro: string,
+  cta: { label: string; path: string }
+) {
+  if (!items.length) return 0;
+  const ms = (await members(workspaceId)).filter(who);
+  return deliver(workspaceId, ms, event, items, subject, intro, cta);
+}
+
 /** One pass over a workspace: find and send everything due. Returns the number of emails sent. */
 export async function runWorkspaceAlerts(workspaceId: string, now = new Date()) {
   const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { name: true, timezone: true, weekStartsOn: true } });

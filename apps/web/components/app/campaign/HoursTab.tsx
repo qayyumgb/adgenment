@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import toast from "react-hot-toast";
 import { Clock, Sparkles, Undo2 } from "lucide-react";
@@ -109,8 +110,27 @@ export function HoursTab({ campaign: c }: { campaign: Campaign }) {
     }
   };
 
+  const w = d.autoWindow;
+  const hh = (h: number) => `${String(h % 24).padStart(2, "0")}:00`;
+  const dailyMeta = c.platform === "META" && c.budgetType !== "LIFETIME";
+
   return (
     <div className="flex flex-col gap-5">
+      {w && (
+        <Card className="flex flex-col gap-1.5 border-brand/20 bg-brand-soft">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-brand-ink">
+            <Sparkles size={13} aria-hidden="true" /> Smart hours on Autopilot
+          </span>
+          <span className="text-base font-semibold leading-snug">
+            Off {hh(w.from)}–{hh(w.to)} every day
+          </span>
+          <span className="text-[13px] text-ink-2 [text-wrap:pretty]">
+            {w.off ? `Switched off right now; Advertix switches it back on at ${hh(w.to)}.` : `Running now; Advertix switches it off at ${hh(w.from)} and back on at ${hh(w.to)}.`} Those hours {w.detail?.pctMore != null && w.detail.pctMore < 999 ? `cost ${w.detail.pctMore}% more per ${word} than average` : `brought no ${word}s for their spend`}, so the daily budget goes to the hours that work instead ({zone}). Every 2 weeks the hours run for a day to check whether they&apos;ve improved. Set {timeAgo(w.decidedAt)}.
+          </span>
+          {w.detail?.savedPerWeek != null && w.detail.savedPerWeek >= 1 && <span className="text-[13px] font-semibold text-pos">≈ {fmtMoney(w.detail.savedPerWeek, d.currency, { whole: true })} / week kept out of costly hours</span>}
+          <span className="text-xs text-ink-3">Each switch is in Activity. Switching the campaign on yourself, or undoing a switch-off, leaves it running for the rest of the day. Turn Smart hours off below to stop.</span>
+        </Card>
+      )}
       <Card className="flex flex-col gap-5">
         <CardHeader
           title="When does it convert cheaply?"
@@ -181,6 +201,8 @@ export function HoursTab({ campaign: c }: { campaign: Campaign }) {
                     <span className="flex-1" />
                     {r.savedPerWeek >= 1 && <span className="text-[13px] font-semibold text-pos">≈ {fmtMoney(r.savedPerWeek, d.currency, { whole: true })} / week saved</span>}
                   </div>
+                ) : d.apply.mode === "manual" && w ? (
+                  <span className="mt-1 text-[13px] font-semibold text-brand-ink">Autopilot switches these hours off and on itself (see above).</span>
                 ) : d.apply.mode === "manual" ? (
                   <div className="mt-1 flex flex-col gap-2">
                     <span className="text-[13px] text-ink-2">{d.apply.reason} Here&apos;s how to do it yourself:</span>
@@ -213,8 +235,19 @@ export function HoursTab({ campaign: c }: { campaign: Campaign }) {
           <span className="text-[13px] text-ink-2 [text-wrap:pretty]">
             Advertix checks this campaign&apos;s hours every day. Once it has 14 days and 300 {word === "click" ? "conversion" : word}s, it suggests switching off hours that cost 40%+ more than average, in your suggestions and the morning briefing. Each change goes to Approvals first and can be undone.
           </span>
-          {c.platform === "META" && c.budgetType !== "LIFETIME" && (
-            <span className="text-xs font-medium text-warn">Meta allows hour schedules only on a total (lifetime) budget. With this daily budget you&apos;ll get the steps to do it in Ads Manager instead of one click.</span>
+          {dailyMeta && d.autopilot && (
+            <span className="text-xs font-medium text-brand-ink">
+              This client is on Autopilot, so with Smart hours on Advertix switches the costly hours off and back on itself every day, once it has {d.autoNeeds.days} days and {d.autoNeeds.conversions} {word === "click" ? "conversion" : word}s. Meta&apos;s own hour schedule needs a lifetime budget; this works with the daily budget.
+            </span>
+          )}
+          {dailyMeta && !d.autopilot && (
+            <span className="text-xs font-medium text-warn">
+              Meta allows hour schedules only on a total (lifetime) budget, so with this daily budget you&apos;ll get the steps for Ads Manager. Or put the client on{" "}
+              <Link href="/automation" className="text-brand no-underline hover:underline">
+                Autopilot
+              </Link>{" "}
+              and Advertix switches the hours off and on itself.
+            </span>
           )}
         </div>
       </Card>

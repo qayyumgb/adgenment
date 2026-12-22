@@ -451,6 +451,7 @@ model Campaign {
   adAccount   AdAccount         @relation(fields: [adAccountId], references: [id], onDelete: Cascade)
   metrics     CampaignMetrics[]
   hourlyStats HourlyStat[]
+  hoursWindow HoursWindow?
   creatives   Creative[]
   suggestions Suggestion[]
   changeLogs  ChangeLog[]
@@ -851,6 +852,35 @@ model Experiment {
 /// One cell of a campaign's week: totals for this weekday and hour over the
 /// last 45 days, in the ad account's time zone. Rebuilt daily from the
 /// platform's hourly report.
+/// Smart hours on Autopilot: the hours Advertix switches a daily-budget Meta campaign off each day (account time zone).
+model HoursWindow {
+  id          String    @id @default(cuid())
+  workspaceId String
+  campaignId  String    @unique
+  /// Off from this hour up to `to` (exclusive; may wrap past midnight).
+  from        Int
+  to          Int
+  /// Why: { pctMore, spendShare, conversionShare, savedPerWeek, average } at the time it was decided.
+  detail      Json?
+  decidedAt   DateTime  @default(now())
+  /// Set while Advertix has the campaign switched off; it switches it back on.
+  pausedAt    DateTime?
+  /// Local day the hours were last left running to re-check them (every 14 days).
+  probeDay    String?
+  /// Local day someone took over (switched it on, or undid a switch-off): left alone until the next day.
+  skipDay     String?
+  /// No longer wanted: switched back on (if off) and removed at the next check.
+  retire      Boolean   @default(false)
+  /// The switch-back-on failed and the team was told (once).
+  alertedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
 model HourlyStat {
   id          String   @id @default(cuid())
   campaignId  String

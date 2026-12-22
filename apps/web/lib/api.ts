@@ -101,6 +101,8 @@ export interface AutopilotClient {
   openCount: number;
   /** Changes Autopilot made in the last 7 days. */
   actions7d: number;
+  /** Smart hours on Autopilot: campaigns switched off in their costly hours each day. */
+  hours: { campaignId: string; campaignName: string; from: number; to: number; off: boolean }[];
 }
 export interface AutopilotSettings {
   maxPct: number;
@@ -280,6 +282,12 @@ export interface CampaignHours extends HoursAnalysis {
   timezone: string | null;
   currency: string | null;
   smartHours: boolean;
+  /** Smart hours on Autopilot: Advertix switches this daily-budget campaign off in these hours every day. */
+  autoWindow: { from: number; to: number; off: boolean; decidedAt: string; detail: { pctMore?: number; savedPerWeek?: number } | null } | null;
+  /** The campaign's client is on Autopilot (not "Ask first"). */
+  autopilot: boolean;
+  /** Data Autopilot needs before it switches hours off. */
+  autoNeeds: { days: number; conversions: number };
   syncedAt: string | null;
   apply: HoursApply;
   suggestion: { id: string; status: "OPEN" | "APPLIED"; title: string; appliedAt: string | null; payload: { from?: number; to?: number } | null } | null;

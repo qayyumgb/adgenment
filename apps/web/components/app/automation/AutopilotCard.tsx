@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import toast from "react-hot-toast";
-import { Gauge, PauseCircle, RefreshCw, Target as TargetIcon } from "lucide-react";
+import { Clock, Gauge, PauseCircle, RefreshCw, Target as TargetIcon } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import { useApiClient, type AutopilotClient, type PilotMode, type TargetResult } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -35,6 +35,7 @@ const MODES: { value: PilotMode; label: string }[] = [
   { value: "AUTOPILOT", label: "Autopilot" },
 ];
 
+const hh = (h: number) => `${String(h % 24).padStart(2, "0")}:00`;
 const field = "h-10 w-full rounded-ctl border border-line-2 bg-surface px-3 text-sm text-ink outline-none transition-colors focus:border-brand focus:ring-[3px] focus:ring-brand-soft disabled:cursor-not-allowed disabled:bg-surface-2";
 
 function targetText(c: AutopilotClient) {
@@ -49,7 +50,7 @@ function modeNote(c: AutopilotClient, autoApplyMaxPct: number, maxPct: number) {
   if (c.askFirst) return "“Ask first” is on for this client, so Advertix only suggests. Turn it off in Settings › Approvals to let it act.";
   if (c.mode === "OFF") return "Advertix suggests; someone clicks Apply.";
   if (c.mode === "SMALL") return `AI budget suggestions within ${autoApplyMaxPct}% apply on their own; everything else waits for a click.`;
-  return `Applies the target suggestions (budget moves up to ${maxPct}%, pausing clear losers), smart hours and A/B test winners on its own, plus small changes.${targetText(c) ? "" : " Set a target so it knows what good looks like."}`;
+  return `Applies the target suggestions (budget moves up to ${maxPct}%, pausing clear losers) and A/B test winners on its own, switches costly hours off and on for campaigns with Smart hours on, plus small changes.${targetText(c) ? "" : " Set a target so it knows what good looks like."}`;
 }
 
 export function AutopilotCard({ clientId }: { clientId: string | null }) {
@@ -188,6 +189,25 @@ export function AutopilotCard({ clientId }: { clientId: string | null }) {
                     </>
                   )}
                 </span>
+                {c.hours.length > 0 && (
+                  <div className="flex flex-col gap-1 rounded-lg bg-surface-2 px-3 py-2">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-ink-2">
+                      <Clock size={12} aria-hidden="true" /> Smart hours
+                    </span>
+                    <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+                      {c.hours.map((h) => (
+                        <li key={h.campaignId} className="flex items-baseline gap-2 text-[13px]">
+                          <Link href={`/campaigns/${h.campaignId}?tab=hours`} className="min-w-0 flex-1 truncate text-ink no-underline hover:underline">
+                            {h.campaignName}
+                          </Link>
+                          <span className="flex-none text-xs text-ink-3">
+                            off {hh(h.from)}–{hh(h.to)} daily{h.off ? " · off now" : ""}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {c.openCount > 0 && (
                   <div className="flex flex-col gap-1 rounded-lg bg-surface-2 px-3 py-2">
                     <span className="flex items-center gap-1.5 text-xs font-semibold text-ink-2">

@@ -11,6 +11,7 @@ import { computePacing } from "./pacing.service";
 import { notifyMembers } from "./notifications.service";
 import { addDays, localDay } from "./rules.service";
 import { listExperiments, scaleSuggestion } from "./experiments.service";
+import { refreshWindows } from "./dayparting.service";
 
 /**
  * Autopilot (Meta only). Each client can have a target: a cost per result
@@ -144,7 +145,8 @@ function unitOutcome(sets: AdSet[], objective: string | null): Outcome | null {
 
 async function loadUnits(workspaceId: string, clientId: string, now: Date): Promise<Unit[]> {
   const campaigns = (await prisma.campaign.findMany({
-    where: { workspaceId, platform: "META", status: "ACTIVE", externalId: { not: null }, adAccount: { clientId, isActive: true, archivedAt: null } },
+    // Running, or switched off for its costly hours by smart hours (it's back on after).
+    where: { workspaceId, platform: "META", OR: [{ status: "ACTIVE" }, { status: "PAUSED", hoursWindow: { pausedAt: { not: null } } }], externalId: { not: null }, adAccount: { clientId, isActive: true, archivedAt: null } },
     include: { adAccount: true, adSets: true },
   })) as unknown as Campaign[];
   const units: Unit[] = [];
@@ -367,8 +369,12 @@ async function pilotClient(workspaceId: string, client: ClientRow, now: Date): P
   for (const s of open) {
     const p = (s.actionPayload ?? {}) as { campaignId?: string; adSetId?: string };
     if (!p.campaignId) continue;
-    const c = await prisma.campaign.findFirst({ where: { id: p.campaignId, workspaceId }, include: { adAccount: true } });
-    if (!c || c.status !== "ACTIVE") continue;
+    const c = await prisma.campaign.findFirst({ where: { id: p.campaignId, workspaceId }, include: { adAccount: true, hoursWindow: { select: { pausedAt: true } } } });
+    if (!c || !(c.status === "ACTIVE" || (c.status === "PAUSED" && c.hoursWindow?.pausedAt))) continue;
+    if (s.actionType === "SET_STATUS" || s.actionType === "SET_ADSET_STATUS") {
+      // Pausing a campaign smart hours has switched off for the night: wait until it's back on.
+      if (c.status !== "ACTIVE") continue;
+    }
     // Only act on numbers synced today.
     const a = c.adAccount;
     if (!a.lastSyncedAt || now.getTime() - a.lastSyncedAt.getTime() > STALE_MS || localDay(a.timezone, a.lastSyncedAt) !== localDay(a.timezone, now)) continue;
@@ -478,7 +484,7 @@ const bad = (message: string, status = 400) => Object.assign(new Error(message),
 
 /** Autopilot settings for the Automation page: each client's target, mode and open target suggestions. */
 export async function autopilotSettings(access: Access) {
-  const [ws, clients, open, recent] = await Promise.all([
+  const [ws, clients, open, recent, windows] = await Promise.all([
     prisma.workspace.findUniqueOrThrow({ where: { id: access.workspaceId }, select: { autopilotMaxPct: true, autoApplyMaxPct: true, automationPaused: true } }),
     prisma.client.findMany({
       where: { workspaceId: access.workspaceId, ...(access.clientIds ? { id: { in: access.clientIds } } : {}) },
@@ -487,6 +493,7 @@ export async function autopilotSettings(access: Access) {
     }),
     prisma.suggestion.findMany({ where: { workspaceId: access.workspaceId, status: "OPEN", dedupeKey: { startsWith: "target:" } }, select: { id: true, clientId: true, title: true, impact: true }, orderBy: [{ priority: "asc" }, { createdAt: "desc" }] }),
     prisma.changeLog.findMany({ where: { workspaceId: access.workspaceId, actorType: "AI", actorUserId: null, summary: { contains: "Autopilot)" }, createdAt: { gte: new Date(Date.now() - 7 * DAY) } }, select: { clientId: true } }),
+    prisma.hoursWindow.findMany({ where: { workspaceId: access.workspaceId, retire: false }, select: { from: true, to: true, pausedAt: true, campaign: { select: { id: true, name: true, adAccount: { select: { clientId: true } } } } } }),
   ]);
   return {
     maxPct: ws.autopilotMaxPct,
@@ -506,6 +513,8 @@ export async function autopilotSettings(access: Access) {
       open: open.filter((s) => s.clientId === c.id).slice(0, 5).map(({ id, title, impact }) => ({ id, title, impact })),
       openCount: open.filter((s) => s.clientId === c.id).length,
       actions7d: recent.filter((r) => r.clientId === c.id).length,
+      /** Smart hours on Autopilot: campaigns switched off in their costly hours each day. */
+      hours: windows.filter((w) => w.campaign.adAccount.clientId === c.id).map((w) => ({ campaignId: w.campaign.id, campaignName: w.campaign.name, from: w.from, to: w.to, off: !!w.pausedAt })),
     })),
   };
 }
@@ -549,5 +558,7 @@ export async function savePilot(access: Access, body: Record<string, unknown>) {
     }
   });
   if (data.autopilotMaxPct !== undefined) await refreshTargets(access.workspaceId);
+  // Smart hours on Autopilot follows the client's mode.
+  if (rows.length) await refreshWindows(access.workspaceId).catch((err) => console.error("[autopilot] windows:", err instanceof Error ? err.message : err));
   return autopilotSettings(access);
 }

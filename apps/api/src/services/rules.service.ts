@@ -228,7 +228,8 @@ async function loadTargets(workspaceId: string, r: RuleInput, sinceDays: number,
     where: {
       workspaceId,
       platform: "META",
-      status: "ACTIVE",
+      // Running, or switched off for its costly hours by smart hours (it's back on after).
+      OR: [{ status: "ACTIVE" }, { status: "PAUSED", hoursWindow: { pausedAt: { not: null } } }],
       externalId: { not: null },
       adAccount: { isActive: true, archivedAt: null, ...(r.clientId ? { clientId: r.clientId } : {}) },
       ...(r.campaignIds.length ? { id: { in: r.campaignIds } } : {}),
@@ -450,6 +451,8 @@ async function runRule(rule: AutomationRule, now: Date, askFirst: Set<string>): 
 
   for (const t of targets) {
     if (waiting.has(t.id) || handsOff.has(t.id)) continue;
+    // Switched off for its costly hours by smart hours: a campaign pause waits until it is back on.
+    if (r.action === "PAUSE" && t.level === "CAMPAIGN" && t.campaign.status !== "ACTIVE") continue;
     const account = t.campaign.adAccount;
     // Only judge complete days the sync has already brought in.
     const today = localDay(account.timezone, now);
