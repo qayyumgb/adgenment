@@ -1,0 +1,194 @@
+"use client";
+
+import Link from "next/link";
+import { AlertTriangle, CalendarRange, Clock, PauseCircle, PlayCircle, RotateCcw, RefreshCw, Wallet } from "lucide-react";
+import type { CommandItem, CommandView } from "@/lib/api";
+import { cn } from "@/lib/cn";
+import { Button, Card, Pill, PlatformBadge, type PillTone, type PlatformKey } from "@/components/app/ui";
+
+/**
+ * One command's preview, then its outcome: one row per action with what
+ * changes, problems found before anything runs, whether it waits for an
+ * owner, and afterwards what happened (with the platform's error in plain
+ * words). Used for the command in progress and in the history.
+ */
+
+export type CommandAction = "confirm" | "retry" | "cancel" | "undo" | "edit";
+
+const ICON: Record<CommandItem["type"], typeof Wallet> = { pause: PauseCircle, resume: PlayCircle, update_budget: Wallet, update_schedule: CalendarRange };
+
+const ITEM: Record<CommandItem["status"], { label: string; tone: PillTone }> = {
+  ready: { label: "Ready", tone: "brand" },
+  blocked: { label: "Can't run", tone: "neg" },
+  skipped: { label: "Nothing to change", tone: "muted" },
+  running: { label: "Running", tone: "brand" },
+  done: { label: "Done", tone: "pos" },
+  failed: { label: "Failed", tone: "neg" },
+  waiting: { label: "Waiting for approval", tone: "warn" },
+};
+
+export const COMMAND_STATUS: Record<CommandView["status"], { label: string; tone: PillTone }> = {
+  QUESTION: { label: "Needs an answer", tone: "warn" },
+  PREVIEW: { label: "Not run yet", tone: "brand" },
+  RUNNING: { label: "Running", tone: "brand" },
+  DONE: { label: "Done", tone: "pos" },
+  PARTIAL: { label: "Partly done", tone: "warn" },
+  FAILED: { label: "Failed", tone: "neg" },
+  WAITING: { label: "Waiting for approval", tone: "warn" },
+  CANCELLED: { label: "Cancelled", tone: "muted" },
+  UNSUPPORTED: { label: "Can't do that yet", tone: "muted" },
+};
+
+function heading(c: CommandView) {
+  const ready = c.items.filter((i) => i.status === "ready").length;
+  switch (c.status) {
+    case "PREVIEW":
+      return { title: c.undoOfId ? "Check the undo before it runs" : "Check before it runs", sub: ready ? "Nothing changes until you confirm." : "Nothing here can run as it is. Edit the command and try again." };
+    case "RUNNING":
+      return { title: "Making the changes…", sub: "Each change runs on its own; this takes a few seconds." };
+    case "DONE":
+      return { title: "Done", sub: "Every change is in Activity, where each one can also be undone for 7 days." };
+    case "PARTIAL":
+      return { title: "Some changes didn't go through", sub: "The others are done. Retry the failed ones, or fix them on the campaign." };
+    case "FAILED":
+      return { title: "Nothing changed", sub: "The platform didn't accept these changes. See why below." };
+    case "WAITING":
+      return { title: "Sent for approval", sub: "An owner sees each change in Activity › Approvals; you'll get an email when it's decided." };
+    default:
+      return { title: COMMAND_STATUS[c.status].label, sub: "" };
+  }
+}
+
+function ItemRow({ it }: { it: CommandItem }) {
+  const Icon = ICON[it.type];
+  const s = ITEM[it.status];
+  return (
+    <li className="flex gap-3 border-t border-line px-4 py-3.5 first:border-t-0 sm:px-5">
+      <span className={cn("mt-0.5 flex h-9 w-9 flex-none items-center justify-center rounded-full", it.status === "blocked" || it.status === "failed" ? "bg-neg-soft text-neg" : it.status === "done" ? "bg-pos-soft text-pos" : "bg-brand-soft text-brand-ink")}>
+        <Icon size={18} aria-hidden="true" />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 break-words text-[15px] font-semibold">{it.title}</span>
+          <Pill tone={s.tone} className="text-[13px]">
+            {it.status === "running" && <span className="h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none" aria-hidden="true" />}
+            {s.label}
+          </Pill>
+        </div>
+        {(it.clientName || it.platform) && (
+          <span className="flex items-center gap-1.5 text-sm text-ink-2">
+            {it.platform && <PlatformBadge platform={it.platform as PlatformKey} size={20} />}
+            {it.clientName}
+          </span>
+        )}
+        {it.lines.map((l) => (
+          <span key={l} className="text-sm text-ink [text-wrap:pretty]">
+            {l}
+          </span>
+        ))}
+        {it.problems.map((p) => (
+          <span key={p} className="flex items-start gap-1.5 text-sm text-neg [text-wrap:pretty]">
+            <AlertTriangle size={15} className="mt-0.5 flex-none" aria-hidden="true" />
+            {p}
+          </span>
+        ))}
+        {it.error && (
+          <span className="flex items-start gap-1.5 text-sm text-neg [text-wrap:pretty]">
+            <AlertTriangle size={15} className="mt-0.5 flex-none" aria-hidden="true" />
+            {it.error}
+          </span>
+        )}
+        {it.approval && (it.status === "ready" || it.status === "running") && (
+          <span className="flex items-start gap-1.5 text-sm text-warn [text-wrap:pretty]">
+            <Clock size={15} className="mt-0.5 flex-none" aria-hidden="true" />
+            Waits for an owner: {it.approval}.
+          </span>
+        )}
+        {it.status === "waiting" && (
+          <Link href="/activity" className="self-start text-sm font-semibold text-brand no-underline hover:underline">
+            See it in Approvals
+          </Link>
+        )}
+        {it.notes.map((n) => (
+          <span key={n} className="text-sm text-ink-2 [text-wrap:pretty]">
+            {n}
+          </span>
+        ))}
+      </div>
+    </li>
+  );
+}
+
+export function CommandResult({
+  cmd,
+  busy,
+  onAction,
+  canAct,
+  flat = false,
+}: {
+  cmd: CommandView;
+  /** The action in flight, if any. */
+  busy: CommandAction | null;
+  onAction: (a: CommandAction) => void;
+  /** The person can change campaigns (and this is their command, or they're an owner). */
+  canAct: boolean;
+  /** In the history list: no card around it. */
+  flat?: boolean;
+}) {
+  const h = heading(cmd);
+  const ready = cmd.items.filter((i) => i.status === "ready");
+  const waiting = ready.length > 0 && ready.every((i) => i.approval);
+  const body = (
+    <>
+      {!flat && (
+        <div className="flex flex-col gap-1 border-b border-line px-4 py-4 sm:px-5">
+          <span className="text-lg font-semibold">{h.title}</span>
+          {h.sub && <span className="text-sm text-ink-2 [text-wrap:pretty]">{h.sub}</span>}
+        </div>
+      )}
+      <ul className="m-0 list-none p-0">
+        {cmd.items.map((it) => (
+          <ItemRow key={it.id} it={it} />
+        ))}
+      </ul>
+      {canAct && (cmd.status === "PREVIEW" || cmd.canRetry || cmd.canUndo || cmd.status === "RUNNING") && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3 sm:px-5 max-[599px]:[&>*]:flex-1">
+          {cmd.status === "PREVIEW" || cmd.status === "RUNNING" ? (
+            <>
+              <Button variant="primary" onClick={() => onAction("confirm")} loading={busy === "confirm" || cmd.status === "RUNNING"} disabled={!ready.length || (busy !== null && busy !== "confirm")}>
+                {waiting ? "Send for approval" : ready.length > 1 ? `Confirm ${ready.length} changes` : "Confirm"}
+              </Button>
+              {!cmd.undoOfId && (
+                <Button variant="secondary" onClick={() => onAction("edit")} disabled={busy !== null || cmd.status === "RUNNING"}>
+                  Edit
+                </Button>
+              )}
+              <Button variant="ghost" onClick={() => onAction("cancel")} loading={busy === "cancel"} disabled={(busy !== null && busy !== "cancel") || cmd.status === "RUNNING"}>
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <>
+              {cmd.canRetry && (
+                <Button variant="primary" icon={<RefreshCw size={15} />} onClick={() => onAction("retry")} loading={busy === "retry"} disabled={busy !== null && busy !== "retry"}>
+                  Retry failed
+                </Button>
+              )}
+              {cmd.canUndo && (
+                <Button variant="secondary" icon={<RotateCcw size={15} />} onClick={() => onAction("undo")} loading={busy === "undo"} disabled={busy !== null && busy !== "undo"}>
+                  Undo
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+  if (flat) return <div className="overflow-hidden rounded-ctl border border-line bg-surface">{body}</div>;
+  return (
+    <Card padded={false} className="overflow-hidden" aria-live="polite">
+      {body}
+    </Card>
+  );
+}

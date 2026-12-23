@@ -25,6 +25,7 @@ import invitesRouter from "./invites";
 import connectionsRouter from "./connections";
 import approvalsRouter from "./approvals";
 import automationRouter from "./automation";
+import commandsRouter from "./commands";
 import alertsRouter from "./alerts";
 import { publicPortalRouter, sharesRouter } from "./portal";
 import reportsRouter from "./reports";
@@ -35,7 +36,8 @@ import adminRouter from "./admin";
 import { assetsRouter, brandRouter, designsRouter } from "./designs";
 import { roleGuard } from "../lib/access";
 import { planGate } from "../lib/plan-gate";
-import { approvalGate, registerApprovalReplay } from "../services/approvals.service";
+import { approvalGate } from "../services/approvals.service";
+import { registerApiRouter } from "../lib/internal-request";
 
 const router = Router();
 
@@ -73,6 +75,7 @@ router.use("/change-log", changeLogRouter);
 router.use("/invites", invitesRouter);
 router.use("/approvals", approvalsRouter);
 router.use("/automation", automationRouter);
+router.use("/commands", commandsRouter);
 router.use("/alerts", alertsRouter);
 router.use("/shares", sharesRouter);
 router.use("/reports", reportsRouter);
@@ -89,7 +92,7 @@ router.use("/brand-kit", brandRouter);
 // Public (C4): the client portal; the token in the link is the only key.
 router.use("/portal", publicPortalRouter);
 
-// Approving replays the held request through this same router.
-registerApprovalReplay(router);
+// Approving replays a held request, and Command runs its actions, through this same router.
+registerApiRouter(router);
 
 export default router;

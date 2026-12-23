@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  Command as CommandIcon,
   CalendarRange,
   FlaskConical,
   ClipboardCheck,
@@ -46,6 +47,7 @@ export const WORKSPACE_NAV: NavItem[] = [
   { label: "Analytics", href: "/analytics", icon: BarChart3, match: ["/insights"] },
   { label: "Budgets", href: "/budgets", icon: Wallet, match: ["/budget-optimizer"] },
   { label: "Automation", href: "/automation", icon: Zap },
+  { label: "Command", href: "/command", icon: CommandIcon },
   { label: "AI Planner", href: "/ai-planner", icon: Sparkles, brandIcon: true },
 ];
 

@@ -1,0 +1,252 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import toast from "react-hot-toast";
+import { ChevronDown, Command as CommandIcon, MessageCircleQuestion } from "lucide-react";
+import { useApi } from "@/hooks/useApi";
+import { useApiClient, type CommandView, type MentionCampaign } from "@/lib/api";
+import { cn } from "@/lib/cn";
+import { timeAgo } from "@/lib/time";
+import { PageBody, PageHeader } from "@/components/app/shell/PageHeader";
+import { useClientScope } from "@/components/app/shell/ClientContext";
+import { useAccess } from "@/components/app/team/access";
+import { Button, Card, EmptyState, Pill, Skeleton } from "@/components/app/ui";
+import { CommandBox, type CommandBoxHandle } from "@/components/app/command/CommandBox";
+import { COMMAND_STATUS, CommandResult, type CommandAction } from "@/components/app/command/CommandResult";
+
+/**
+ * Advertix Command (V1): change campaigns by typing, e.g. "Pause /Winter
+ * Sale" or "Set /Spring Promo to $30 a day until 15 Jan". "/" picks a
+ * campaign. Advertix reads the command (1 AI credit), asks one question if
+ * something's missing, and shows a preview; nothing runs until Confirm. Each
+ * change goes through the normal campaign routes, so approvals, Activity and
+ * Undo work as they do for clicks. Meta only for now.
+ */
+
+const EXAMPLES: { label: string; text: string; caret: number }[] = [
+  { label: "Pause a campaign", text: "Pause /", caret: 7 },
+  { label: "Set a daily budget", text: "Set / to $50 a day", caret: 5 },
+  { label: "Raise a budget by 20%", text: "Raise the budget of / by 20%", caret: 20 },
+  { label: "Change the end date", text: "End / on 31 January", caret: 5 },
+];
+
+type Input = { text: string; mentions: MentionCampaign[] };
+
+export default function CommandPage() {
+  const api = useApiClient();
+  const access = useAccess();
+  const { clientId } = useClientScope();
+  const canEdit = access.can("edit");
+  const box = useRef<CommandBoxHandle>(null);
+  const top = useRef<HTMLDivElement>(null);
+
+  const [text, setText] = useState("");
+  const [mentions, setMentions] = useState<MentionCampaign[]>([]);
+  const [current, setCurrent] = useState<CommandView | null>(null);
+  const [lastInput, setLastInput] = useState<Input | null>(null);
+  const [busy, setBusy] = useState<CommandAction | "parse" | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+
+  const history = useApi((c) => c.getCommands(clientId), [clientId], { key: "commands", keepPrevious: true });
+
+  // From ⌘K: "Run as command" opens this page with the text filled in (sent only on Enter).
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get("q");
+    if (!q) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    setText(q.slice(0, 500));
+    requestAnimationFrame(() => box.current?.focus());
+  }, []);
+
+  const asking = current?.status === "QUESTION";
+
+  const send = async () => {
+    const value = text.trim();
+    if (!value || busy) return;
+    const picked = mentions.filter((m) => text.includes(`/${m.name}`)).map((m) => ({ id: m.id }));
+    setBusy("parse");
+    try {
+      const { command } = asking
+        ? await api.parseCommand({ commandId: current!.id, answer: value, mentions: picked })
+        : await api.parseCommand({ text: value, mentions: picked, clientId });
+      if (!asking) setLastInput({ text, mentions });
+      setCurrent(command);
+      setText("");
+      if (!asking) setMentions([]);
+      if (command.status !== "QUESTION") void history.refetch();
+      requestAnimationFrame(() => (command.status === "QUESTION" ? box.current?.focus() : top.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't read that command. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const act = async (cmd: CommandView, a: CommandAction) => {
+    if (a === "edit") {
+      // The command in progress keeps its picked campaigns; one from history comes back as text.
+      const own = cmd.id === current?.id && lastInput;
+      setText(own ? lastInput.text : cmd.text);
+      setMentions(own ? lastInput.mentions : []);
+      if (cmd.id === current?.id) setCurrent(null);
+      void api.commandAction(cmd.id, "cancel").then(() => history.refetch()).catch(() => undefined);
+      requestAnimationFrame(() => top.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
+      requestAnimationFrame(() => box.current?.focus());
+      return;
+    }
+    setBusy(a);
+    if (a === "confirm") setCurrent({ ...cmd, status: "RUNNING", items: cmd.items.map((i) => (i.status === "ready" ? { ...i, status: "running" } : i)) });
+    try {
+      const { command } = await api.commandAction(cmd.id, a);
+      if (a === "cancel") setCurrent(null);
+      else setCurrent(command);
+      if (a === "undo") requestAnimationFrame(() => top.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
+      if (a === "confirm" || a === "retry") {
+        if (command.status === "DONE") toast.success(command.items.filter((i) => i.status === "done").length > 1 ? "Changes made." : "Change made.");
+        else if (command.status === "WAITING") toast.success("Sent to an owner for approval.");
+        else if (command.status === "PARTIAL") toast.error("Some changes didn't go through.");
+        else if (command.status === "FAILED") toast.error("Nothing changed. See why below.");
+      }
+      void history.refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "That didn't work. Try again.");
+      if (a === "confirm") setCurrent(cmd);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const list = (history.data?.commands ?? []).filter((c) => c.id !== current?.id && c.status !== "QUESTION");
+  const ownerOrMine = (c: CommandView) => canEdit && (c.mine || access.role === "OWNER");
+
+  return (
+    <>
+      <PageHeader kicker="Your workspace · command" title="Command" summary="Type what to change. Advertix shows a preview, and nothing runs until you confirm." />
+      <PageBody className="mx-auto w-full max-w-[820px]">
+        <div ref={top} className="flex flex-col gap-4">
+          {!canEdit && !access.loading && (
+            <p className="m-0 rounded-ctl bg-surface-2 px-4 py-3 text-sm text-ink-2">Your role can see commands but not change campaigns. {access.why("edit")}</p>
+          )}
+
+          {current && current.status === "QUESTION" && (
+            <div className="flex items-start gap-3 rounded-card border border-line bg-surface px-4 py-3.5" aria-live="polite">
+              <MessageCircleQuestion size={20} className="mt-0.5 flex-none text-brand" aria-hidden="true" />
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <span className="text-sm text-ink-2">You asked: “{current.text}”</span>
+                <span className="text-[15px] font-semibold [text-wrap:pretty]">{current.question}</span>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => act(current, "cancel")} loading={busy === "cancel"}>
+                Start over
+              </Button>
+            </div>
+          )}
+
+          {current && current.status === "UNSUPPORTED" && (
+            <div className="flex flex-col gap-2 rounded-card border border-line bg-surface px-4 py-3.5" aria-live="polite">
+              <span className="text-sm text-ink-2">You asked: “{current.text}”</span>
+              <span className="text-[15px] [text-wrap:pretty]">{current.question}</span>
+              <span className="text-sm text-ink-2">For now, Command can pause and resume campaigns and change their daily budgets and dates.</span>
+            </div>
+          )}
+
+          {current && !["QUESTION", "UNSUPPORTED", "CANCELLED"].includes(current.status) && (
+            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a) => act(current, a)} canAct={ownerOrMine(current)} />
+          )}
+
+          {/* On phones the box sits at the bottom, under what it produced. */}
+          <div className="flex flex-col gap-3 max-[599px]:sticky max-[599px]:bottom-0 max-[599px]:z-20 max-[599px]:-mx-4 max-[599px]:border-t max-[599px]:border-line max-[599px]:bg-bg max-[599px]:px-4 max-[599px]:pb-[max(12px,env(safe-area-inset-bottom))] max-[599px]:pt-3">
+            <CommandBox
+              ref={box}
+              value={text}
+              onChange={setText}
+              mentions={mentions}
+              onMentionsChange={setMentions}
+              onSubmit={() => void send()}
+              busy={busy === "parse"}
+              disabled={!canEdit}
+              clientId={clientId}
+              label={asking ? "Your answer" : "Command"}
+              placeholder={asking ? "Type your answer…" : "e.g. Pause /Winter Sale, or set /Spring Promo to $30 a day"}
+            />
+            {!asking && !text && !current && canEdit && (
+              <div className="flex flex-wrap gap-2" aria-label="Examples">
+                {EXAMPLES.map((e) => (
+                  <button
+                    key={e.label}
+                    type="button"
+                    onClick={() => box.current?.fill(e.text, e.caret)}
+                    className="min-h-[40px] rounded-full border border-line-2 bg-surface px-3.5 text-sm text-ink-2 transition-colors hover:border-brand hover:text-ink"
+                  >
+                    {e.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="m-0 text-xs text-ink-3 max-[599px]:hidden">
+              Type <kbd className="rounded border border-line-2 px-1 font-sans">/</kbd> to pick a campaign · Enter to send · Each new command uses 1 AI credit · Meta campaigns for now
+            </p>
+          </div>
+        </div>
+
+        <section className="flex flex-col gap-3" aria-labelledby="cmd-history">
+          <h2 id="cmd-history" className="m-0 text-base font-semibold">
+            Recent commands
+          </h2>
+          {history.loading && !history.data ? (
+            <div className="flex flex-col gap-2">
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className="h-[68px]" />
+              ))}
+            </div>
+          ) : history.error && !history.data ? (
+            <Card className="flex flex-wrap items-center gap-3">
+              <span className="flex-1 text-sm text-ink-2">Couldn&apos;t load your recent commands.</span>
+              <Button size="sm" onClick={() => void history.refetch()}>
+                Try again
+              </Button>
+            </Card>
+          ) : !list.length ? (
+            <EmptyState icon={<CommandIcon size={28} />} title="No commands yet" body="Commands you run show up here, with what each one changed and an Undo for 7 days." dashed />
+          ) : (
+            <ul className="m-0 flex list-none flex-col gap-2 p-0">
+              {list.map((c) => {
+                const s = COMMAND_STATUS[c.status];
+                const expanded = open === c.id;
+                const changed = c.items.filter((i) => i.status === "done").length;
+                return (
+                  <li key={c.id} className="overflow-hidden rounded-card border border-line bg-surface">
+                    <button type="button" onClick={() => setOpen(expanded ? null : c.id)} aria-expanded={expanded} className="flex w-full items-start gap-3 px-4 py-3.5 text-left hover:bg-surface-2">
+                      <span className="flex min-w-0 flex-1 flex-col gap-1">
+                        <span className="line-clamp-2 break-words text-[15px] font-medium">{c.text}</span>
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-2">
+                          <Pill tone={s.tone} className="text-[13px]">
+                            {c.undone ? "Undone" : s.label}
+                          </Pill>
+                          {changed > 0 && <span>{changed} change{changed === 1 ? "" : "s"}</span>}
+                          <span className="text-xs text-ink-3">
+                            {timeAgo(c.createdAt)}
+                            {!c.mine && c.by ? ` · ${c.by}` : ""}
+                          </span>
+                        </span>
+                      </span>
+                      <ChevronDown size={18} className={cn("mt-1 flex-none text-ink-3 transition-transform", expanded && "rotate-180")} aria-hidden="true" />
+                    </button>
+                    {expanded && (
+                      <div className="border-t border-line bg-surface-2 p-3">
+                        {c.items.length ? (
+                          <CommandResult cmd={c} busy={null} onAction={(a) => void act(c, a)} canAct={ownerOrMine(c) && busy === null} flat />
+                        ) : (
+                          <p className="m-0 px-1 text-sm text-ink-2">{c.question ?? "Nothing to show."}</p>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </PageBody>
+    </>
+  );
+}

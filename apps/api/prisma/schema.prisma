@@ -108,6 +108,7 @@ model User {
   aiSessions         AiSession[]
   approvalsRequested ApprovalRequest[] @relation("ApprovalRequester")
   approvalsDecided   ApprovalRequest[] @relation("ApprovalDecider")
+  commands           CommandLog[]
 }
 
 model Workspace {
@@ -194,6 +195,7 @@ model Workspace {
   changeLogs            ChangeLog[]
   invites               Invite[]
   approvals             ApprovalRequest[]
+  commands              CommandLog[]
   alerts                Alert[]
   clientShares          ClientShare[]
   aiUsage               AiUsage[]
@@ -1103,6 +1105,39 @@ model ApprovalRequest {
   decidedBy   User?     @relation("ApprovalDecider", fields: [decidedById], references: [id], onDelete: SetNull)
 
   @@index([workspaceId, status, createdAt])
+}
+
+/// Advertix Command: one typed command, its preview and what happened to
+/// each action. Actions run through the normal routes, so the change log,
+/// approvals and undo work as they do for clicks.
+model CommandLog {
+  id          String    @id @default(cuid())
+  workspaceId String
+  /// The client in scope when it was typed (null = all clients).
+  clientId    String?
+  userId      String
+  /// What the person typed (with the mentions they picked).
+  text        String
+  /// QUESTION | PREVIEW | RUNNING | DONE | PARTIAL | FAILED | WAITING | CANCELLED
+  status      String
+  /// The follow-up question, while status is QUESTION.
+  question    String?
+  /// The validated plan from the model (kept for support).
+  plan        Json?
+  /// One entry per action: what it does, problems, and its outcome.
+  items       Json
+  /// Set on an undo command: the command it reverses.
+  undoOfId    String?
+  credits     Int       @default(0)
+  confirmedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([userId, createdAt])
 }
 
 enum AlertSeverity {

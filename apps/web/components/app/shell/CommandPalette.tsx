@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Building2, CornerDownLeft, Moon, Plug, Plus, Search, SlidersHorizontal, Sparkles, Sun, UserPlus, Upload, X } from "lucide-react";
+import { Building2, Command as CommandIcon, CornerDownLeft, Moon, Plug, Plus, Search, SlidersHorizontal, Sparkles, Sun, UserPlus, Upload, X } from "lucide-react";
 import { useAppRouter } from "@/hooks/useAppRouter";
 import { useApi } from "@/hooks/useApi";
 import { cn } from "@/lib/cn";
@@ -97,6 +97,7 @@ export function CommandPalette() {
     const clientName = (id: string | null | undefined) => (id ? clients.find((c) => c.id === id)?.name : undefined);
     const actions: Item[] = [
       ...(access.can("edit") ? [{ id: "a-new", group: "Actions", label: "New campaign", icon: <Plus size={16} />, keywords: "create launch publish", run: go("/campaigns/new") }] : []),
+      ...(access.can("edit") ? [{ id: "a-command", group: "Actions", label: "Type a command", sub: "Pause, resume, budgets and dates in plain words", icon: <CommandIcon size={16} />, keywords: "command pause resume budget schedule natural language", run: go("/command") }] : []),
       { id: "a-plan", group: "Actions", label: "Plan a campaign with AI", icon: <Sparkles size={16} />, keywords: "planner brief forecast", run: go("/ai-planner") },
       ...(access.can("edit") ? [{ id: "a-upload", group: "Actions", label: "Upload or generate creatives", icon: <Upload size={16} />, keywords: "creative studio image video", run: go("/creatives") }] : []),
       ...(access.can("connect") ? [{ id: "a-connect", group: "Actions", label: "Connect an ad account", icon: <Plug size={16} />, keywords: "meta google tiktok linkedin oauth", run: go("/connections") }] : []),
@@ -147,14 +148,26 @@ export function CommandPalette() {
       .map((i) => ({ i, s: score(q, i.label, `${i.keywords ?? ""} ${i.sub ?? ""}`) }))
       .filter((r) => r.s > 0);
     const order = q ? ["Campaigns", "Clients", "Pages", "Actions"] : ["Actions", "Pages", "Clients"];
-    return order.flatMap((g) =>
+    const found = order.flatMap((g) =>
       ranked
         .filter((r) => r.i.group === g)
         .sort((a, b) => b.s - a.s)
         .slice(0, LIMIT[g])
         .map((r) => r.i)
     );
-  }, [items, query]);
+    // A sentence ("pause winter sale") can run as a command: first when nothing else matches, last otherwise.
+    if (q.split(/\s+/).length < 2 || !access.can("edit")) return found;
+    const run: Item = {
+      id: "cmd-run",
+      group: "Command",
+      label: `Run as a command: “${q.length > 60 ? `${q.slice(0, 60)}…` : q}”`,
+      sub: "Advertix shows a preview; nothing runs until you confirm",
+      icon: <CommandIcon size={16} />,
+      run: () => (close(), router.push(`/command?q=${encodeURIComponent(q)}`)),
+    };
+    return found.length ? [...found, run] : [run];
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- close/router are stable
+  }, [items, query, access.role]);
 
   useEffect(() => setActive(0), [query]);
   useEffect(() => {

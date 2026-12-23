@@ -155,6 +155,19 @@ const aiLimiter = rateLimit({
   message: { error: "AI rate limit exceeded. Try again later." },
 });
 
+// Advertix Command: each parse is a Claude call (and a credit). 30 per 5 minutes per person.
+const commandLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const sub = tokenSubject(req);
+    return sub ? `user:${sub}` : `ip:${ipKeyGenerator(req.ip ?? "")}`;
+  },
+  message: { error: "That's a lot of commands in a few minutes. Try again shortly." },
+});
+
 // Client portal links (C4) are public: a tighter limit makes guessing tokens
 // pointless (they are 32 random bytes anyway) and caps scraping.
 const portalLimiter = rateLimit({
@@ -168,6 +181,7 @@ const portalLimiter = rateLimit({
 app.use("/api", ipCeiling);
 app.use("/api", globalLimiter);
 app.use("/api/ai", aiLimiter);
+app.use("/api/commands/parse", commandLimiter);
 app.use("/api/portal", portalLimiter);
 app.use("/api", router);
 

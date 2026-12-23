@@ -115,6 +115,58 @@ export interface AutopilotSettings {
   clients: AutopilotClient[];
 }
 
+/* Advertix Command (V1) */
+export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED";
+export type CommandItemStatus = "ready" | "blocked" | "skipped" | "running" | "done" | "failed" | "waiting";
+export interface CommandItem {
+  id: string;
+  type: "pause" | "resume" | "update_budget" | "update_schedule";
+  campaignId: string | null;
+  campaignName: string;
+  clientName: string | null;
+  platform: string | null;
+  title: string;
+  lines: string[];
+  problems: string[];
+  notes: string[];
+  /** Why it waits for an owner (Approvals), or null. */
+  approval: string | null;
+  status: CommandItemStatus;
+  error: string | null;
+  approvalId: string | null;
+  changeIds: string[];
+  runnable: boolean;
+  finishedAt: string | null;
+}
+export interface CommandView {
+  id: string;
+  text: string;
+  status: CommandStatus;
+  /** The follow-up question (QUESTION) or why it can't be done (UNSUPPORTED). */
+  question: string | null;
+  clientId: string | null;
+  items: CommandItem[];
+  undoOfId: string | null;
+  undone: boolean;
+  canUndo: boolean;
+  canRetry: boolean;
+  credits: number;
+  by: string | null;
+  mine: boolean;
+  createdAt: string;
+  confirmedAt: string | null;
+}
+export interface MentionCampaign {
+  id: string;
+  name: string;
+  platform: string;
+  status: CampaignStatus;
+  budget: number;
+  budgetType: string;
+  currency: string | null;
+  clientName: string | null;
+}
+
 /* Automation rules (Meta only) */
 export type RuleMetric = "spend" | "results" | "cost_per_result" | "roas" | "ctr" | "cpc" | "cpm" | "frequency";
 export type RuleLevel = "CAMPAIGN" | "AD_SET" | "AD";
@@ -513,7 +565,7 @@ export const CREDITS_EXHAUSTED_MESSAGE = "Out of AI credits.";
 export const CREDITS_EXHAUSTED_EVENT = "advertix:credits-exhausted";
 /** Fired after an AI action succeeds; the credit meter refetches. */
 export const CREDITS_CHANGED_EVENT = "advertix:credits-changed";
-const AI_ACTION = /^\/(ai\/(?!planner\/context|health)|insights\/generate|suggestions\/refresh|budget-optimizer\/analyze)/;
+const AI_ACTION = /^\/(ai\/(?!planner\/context|health)|insights\/generate|suggestions\/refresh|budget-optimizer\/analyze|commands\/parse)/;
 
 export class CreditsExhaustedError extends ApiError {
   constructor(readonly reason: string) {
@@ -2121,6 +2173,11 @@ export function useApiClient() {
     getSafetySettings: () => apiFetch<SafetySettings>("/automation/settings"),
     saveSafetySettings: (data: { maxCutPct?: number; autoApplyMaxPct?: number; automationPaused?: boolean; clients?: { id: string; pixel?: boolean; cap?: boolean; autoApply?: boolean }[] }) =>
       apiFetch<SafetySettings>("/automation/settings", { method: "PUT", body: JSON.stringify(data) }),
+    getCommands: (clientId?: string | null) => apiFetch<{ commands: CommandView[] }>(`/commands${buildQuery({ clientId: clientId ?? undefined })}`),
+    mentionCampaigns: (q: string, clientId?: string | null) => apiFetch<{ campaigns: MentionCampaign[] }>(`/commands/mentions${buildQuery({ q: q || undefined, clientId: clientId ?? undefined })}`),
+    parseCommand: (data: { text?: string; answer?: string; commandId?: string; mentions: { id: string }[]; clientId?: string | null }) =>
+      apiFetch<{ command: CommandView }>("/commands/parse", { method: "POST", body: JSON.stringify(data) }),
+    commandAction: (id: string, action: "confirm" | "retry" | "cancel" | "undo") => apiFetch<{ command: CommandView }>(`/commands/${id}/${action}`, { method: "POST" }),
     getAutopilot: () => apiFetch<AutopilotSettings>("/automation/autopilot"),
     saveAutopilot: (data: { maxPct?: number; clients?: { id: string; mode: PilotMode }[] }) => apiFetch<AutopilotSettings>("/automation/autopilot", { method: "PUT", body: JSON.stringify(data) }),
     saveClientTarget: (clientId: string, data: { targetResult: TargetResult | null; targetCpa: number | null; targetRoas: number | null }) =>

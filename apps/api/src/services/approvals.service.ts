@@ -13,13 +13,14 @@
  * hours are approved or rejected automatically.
  */
 
-import type { NextFunction, Request, Response, Router } from "express";
+import type { NextFunction, Request, Response } from "express";
 import { Prisma, type ApprovalRequest, type ApprovalTimeout } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { getAccess, type Access } from "../lib/access";
 import { hasFeature, lockedWorkspaceIds } from "../lib/plans";
 import { money } from "../lib/format";
 import { approvalContext } from "../lib/approval-context";
+import { internalRequest, type InternalResult } from "../lib/internal-request";
 import { allocatable } from "./allocator.service";
 import { notifyMembers } from "./notifications.service";
 
@@ -204,6 +205,12 @@ async function evaluate(workspaceId: string, method: string, path: string, body:
   return overLimit(from, to) ? held(summary, limitReason(from, to, cur)) : null;
 }
 
+/** Why this request would wait for an owner if this member sent it, or null (Command previews it). */
+export async function holdReason(access: Access, method: string, path: string, body: Record<string, unknown>): Promise<string | null> {
+  if (access.role !== "MEDIA_BUYER" || !hasFeature(access.billing, "approvals")) return null;
+  return (await evaluate(access.workspaceId, method, path, body))?.reason ?? null;
+}
+
 /* ── Gate ──────────────────────────────────────────────────────────────────── */
 
 const view = (a: ApprovalRequest & { requestedBy?: { name: string | null; email: string }; decidedBy?: { name: string | null; email: string } | null; client?: { name: string } | null }) => ({
@@ -265,67 +272,13 @@ export async function approvalGate(req: Request, res: Response, next: NextFuncti
 
 /* ── Replay ────────────────────────────────────────────────────────────────── */
 
-let apiRouter: Router | null = null;
-/** The /api router, so approvals can replay a request through it (routes/index.ts). */
-export function registerApprovalReplay(router: Router) {
-  apiRouter = router;
-}
-
 /** Run the held request again, as the person who asked, through the normal routes. */
-async function replay(a: ApprovalRequest, approvedById: string | null): Promise<{ status: number; body: unknown }> {
+async function replay(a: ApprovalRequest, approvedById: string | null): Promise<InternalResult> {
   const requester = await prisma.user.findUnique({ where: { id: a.requestedById } });
   if (!requester) return { status: 410, body: { error: "The person who asked is no longer in Advertix." } };
-  if (!apiRouter) return { status: 500, body: { error: "Approvals aren't ready yet. Try again in a moment." } };
-  const router = apiRouter;
-  return new Promise((resolve) => {
-    let code = 200;
-    const done = (body: unknown) => resolve({ status: code, body });
-    const req = {
-      method: a.method,
-      url: a.path,
-      originalUrl: `/api${a.path}`,
-      baseUrl: "",
-      // roleGuard only runs when a bearer header is present; with it, the
-      // requester's current role and client limits are checked again (the
-      // token itself isn't read: requireAuth sees dbUserId already set).
-      headers: { authorization: "Bearer approval-replay" },
-      query: {},
-      params: {},
-      body: (a.body ?? {}) as unknown,
-      dbUserId: requester.id,
-      user: requester,
-      approvalReplay: { id: a.id },
-      get: () => undefined,
-      header: () => undefined,
-    } as unknown as Request;
-    Object.defineProperty(req, "path", { get: () => String((req as { url: string }).url).split("?")[0] });
-    const res = {
-      statusCode: 200,
-      headersSent: false,
-      locals: {},
-      status(c: number) {
-        code = c;
-        (res as unknown as { statusCode: number }).statusCode = c;
-        return res;
-      },
-      json: done,
-      send: done,
-      end: () => done(null),
-      set: () => res,
-      header: () => res,
-      type: () => res,
-      setHeader: () => undefined,
-      getHeader: () => undefined,
-    } as unknown as Response;
-    approvalContext.run({ approvalId: a.id, approvedById }, () => {
-      router(req, res, (err?: unknown) => {
-        if (err) {
-          const e = err as { status?: number; statusCode?: number; message?: string };
-          resolve({ status: e.status ?? e.statusCode ?? 500, body: { error: e.message || "The change failed." } });
-        } else resolve({ status: 404, body: { error: "This change can't be run any more." } });
-      });
-    });
-  });
+  return approvalContext.run({ approvalId: a.id, approvedById }, () =>
+    internalRequest({ method: a.method, path: a.path, body: a.body ?? {}, user: requester, extra: { approvalReplay: { id: a.id } } })
+  );
 }
 
 /* ── Decide ────────────────────────────────────────────────────────────────── */

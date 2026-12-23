@@ -67,6 +67,7 @@ const MARKETING_ONLY_PATHS = [
 // is blocked cross-origin and the parent never refreshes after OAuth.
 const APP_ONLY_PREFIXES = [
   "/dashboard",
+  "/command",
   "/campaigns",
   "/analytics",
   "/audiences",

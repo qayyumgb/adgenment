@@ -12,6 +12,8 @@ const ANTHROPIC_VERSION = "2023-06-01";
 const MODEL = "claude-opus-4-8";
 // The AI Planner (A12) uses structured outputs on the current Opus.
 const PLANNER_MODEL = "claude-opus-5-5";
+// Advertix Command reads short typed commands: fast and cheap, structured outputs.
+const COMMAND_MODEL = "claude-haiku-5-5";
 // Where Claude processes requests. Campaign data from Meta is sent to Claude, and
 // Meta's App Review data-handling answer lists Anthropic as processing in the US,
 // so requests are pinned to US infrastructure ("us": 1.1x token pricing). Set
@@ -352,6 +354,57 @@ class AIService {
       .map((b) => b.text)
       .join("")
       .trim();
+    if (!json) throw new Error("AI_API_ERROR");
+    try {
+      JSON.parse(json);
+    } catch {
+      throw new Error("AI_PARSE_ERROR");
+    }
+    return { json, tokensUsed: (data.usage?.input_tokens ?? 0) + (data.usage?.output_tokens ?? 0) };
+  }
+
+  /**
+   * Advertix Command: one short command in, one plan out. The reply matches
+   * `schema` (structured outputs); the caller still validates it, since it
+   * names campaigns and amounts that must not be trusted as given.
+   */
+  async command(system: string, user: string, schema: object): Promise<{ json: string; tokensUsed: number }> {
+    const apiKey = process.env.ANTHROPIC_API_KEY;
+    if (!apiKey) throw new Error("AI_API_ERROR");
+    let response: Response;
+    try {
+      response = await fetch(ANTHROPIC_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION },
+        body: JSON.stringify({
+          model: COMMAND_MODEL,
+          max_tokens: 4000,
+          system,
+          messages: [{ role: "user", content: user }],
+          output_config: { effort: "low", format: { type: "json_schema", schema } },
+          ...GEO,
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch {
+      throw new Error("AI_API_ERROR");
+    }
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      console.error("[anthropic] command non-2xx", response.status, body.slice(0, 500));
+      throw new Error(response.status === 429 ? "AI_RATE_LIMIT" : "AI_API_ERROR");
+    }
+    let data: AnthropicResponse;
+    try {
+      data = (await response.json()) as AnthropicResponse;
+    } catch {
+      throw new Error("AI_API_ERROR");
+    }
+    if (data.stop_reason === "refusal") throw new Error("AI_REFUSAL");
+    // Cut off, or never matched the schema: the JSON can't be used.
+    if (data.stop_reason !== "end_turn") throw new Error("AI_PARSE_ERROR");
+    const texts = (data.content ?? []).filter((b) => b.type === "text" && typeof b.text === "string");
+    const json = (texts[texts.length - 1]?.text ?? "").trim();
     if (!json) throw new Error("AI_API_ERROR");
     try {
       JSON.parse(json);
