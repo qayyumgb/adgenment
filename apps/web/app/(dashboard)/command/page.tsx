@@ -10,7 +10,7 @@ import { timeAgo } from "@/lib/time";
 import { PageBody, PageHeader } from "@/components/app/shell/PageHeader";
 import { useClientScope } from "@/components/app/shell/ClientContext";
 import { useAccess } from "@/components/app/team/access";
-import { Button, Card, EmptyState, Pill, Skeleton } from "@/components/app/ui";
+import { Button, Card, EmptyState, Pill, PlatformBadge, Skeleton, type PlatformKey } from "@/components/app/ui";
 import { CommandBox, type CommandBoxHandle } from "@/components/app/command/CommandBox";
 import { COMMAND_STATUS, CommandResult, type CommandAction } from "@/components/app/command/CommandResult";
 
@@ -46,6 +46,8 @@ export default function CommandPage() {
   const [lastInput, setLastInput] = useState<Input | null>(null);
   const [busy, setBusy] = useState<CommandAction | "parse" | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  /** The tapped choice being sent. */
+  const [choosing, setChoosing] = useState<string | null>(null);
 
   const history = useApi((c) => c.getCommands(clientId), [clientId], { key: "commands", keepPrevious: true });
 
@@ -60,10 +62,12 @@ export default function CommandPage() {
 
   const asking = current?.status === "QUESTION";
 
-  const send = async () => {
-    const value = text.trim();
+  /** Send the box, or (for a tapped choice) the given answer. */
+  const send = async (chosen?: CommandView["options"][number]) => {
+    const value = chosen ? (chosen.campaignId ? `/${chosen.label}` : chosen.label) : text.trim();
     if (!value || busy) return;
-    const picked = mentions.filter((m) => text.includes(`/${m.name}`)).map((m) => ({ id: m.id }));
+    const picked = chosen ? (chosen.campaignId ? [{ id: chosen.campaignId }] : []) : mentions.filter((m) => text.includes(`/${m.name}`)).map((m) => ({ id: m.id }));
+    setChoosing(chosen ? (chosen.campaignId ?? chosen.label) : null);
     setBusy("parse");
     try {
       const { command } = asking
@@ -79,6 +83,7 @@ export default function CommandPage() {
       toast.error(err instanceof Error ? err.message : "Couldn't read that command. Try again.");
     } finally {
       setBusy(null);
+      setChoosing(null);
     }
   };
 
@@ -134,6 +139,38 @@ export default function CommandPage() {
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <span className="text-sm text-ink-2">You asked: “{current.text}”</span>
                 <span className="text-[15px] font-semibold [text-wrap:pretty]">{current.question}</span>
+                {current.options.length > 0 && canEdit && (
+                  <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Choose an answer">
+                    {current.options.map((o) => {
+                      const key = o.campaignId ?? o.label;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => void send(o)}
+                          disabled={busy !== null}
+                          aria-busy={choosing === key || undefined}
+                          className="flex min-h-[44px] max-w-full items-center gap-2 rounded-ctl border border-line-2 bg-surface px-3.5 py-2 text-left text-sm font-medium text-ink transition-colors hover:border-brand hover:bg-brand-soft hover:text-brand-ink disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-line-2 disabled:hover:bg-surface disabled:hover:text-ink"
+                        >
+                          {choosing === key ? (
+                            <span className="h-4 w-4 flex-none animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none" aria-hidden="true" />
+                          ) : (
+                            o.platform && <PlatformBadge platform={o.platform as PlatformKey} size={20} />
+                          )}
+                          <span className="min-w-0 break-words">{o.label}</span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => box.current?.focus()}
+                      disabled={busy !== null}
+                      className="min-h-[44px] rounded-ctl px-3.5 py-2 text-sm font-medium text-ink-2 hover:bg-surface-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      Something else…
+                    </button>
+                  </div>
+                )}
               </div>
               <Button variant="ghost" size="sm" onClick={() => act(current, "cancel")} loading={busy === "cancel"}>
                 Start over

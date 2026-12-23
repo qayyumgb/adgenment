@@ -144,6 +144,8 @@ export interface CommandView {
   status: CommandStatus;
   /** The follow-up question (QUESTION) or why it can't be done (UNSUPPORTED). */
   question: string | null;
+  /** Tappable answers to the question: a campaign (picked as with "/") or a short reply. */
+  options: { label: string; campaignId: string | null; platform: string | null }[];
   clientId: string | null;
   items: CommandItem[];
   undoOfId: string | null;

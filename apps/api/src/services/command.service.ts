@@ -38,6 +38,8 @@ const MAX_ANSWER = 300;
 const MAX_MENTIONS = 10;
 const MAX_ACTIONS = 10;
 const MAX_FOLLOW_UPS = 3;
+/** Clickable answers under a follow-up question. */
+const MAX_OPTIONS = 6;
 /** Campaigns listed for the model to match typed names against (most recently changed first). */
 const MAX_LISTED = 80;
 /** A preview older than this has to be run again (numbers may have moved). */
@@ -84,7 +86,9 @@ export type CommandItem = {
 };
 
 type Turn = { q: string; a: string };
-type Stored = { mentions: string[]; turns: Turn[]; model?: unknown };
+/** A clickable answer: a campaign (picked as if with "/") or a short reply. */
+export type CommandOption = { label: string; campaignId: string | null; platform: string | null };
+type Stored = { mentions: string[]; turns: Turn[]; model?: unknown; options?: CommandOption[] };
 
 /* ── The plan Claude returns ──────────────────────────────────────────────── */
 
@@ -92,10 +96,19 @@ const DATE = { anyOf: [{ type: "string", format: "date" }, { type: "null" }] };
 const PLAN_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["status", "question", "reason", "actions"],
+  required: ["status", "question", "options", "reason", "actions"],
   properties: {
     status: { type: "string", enum: ["ready", "question", "unsupported"] },
     question: { type: ["string", "null"] },
+    options: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["label", "campaignRef"],
+        properties: { label: { type: "string" }, campaignRef: { type: ["string", "null"] } },
+      },
+    },
     reason: { type: ["string", "null"] },
     actions: {
       type: "array",
@@ -122,6 +135,7 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(
 const PlanZ = z.object({
   status: z.enum(["ready", "question", "unsupported"]),
   question: z.string().nullable(),
+  options: z.array(z.object({ label: z.string(), campaignRef: z.string().nullable() })).default([]),
   reason: z.string().nullable(),
   actions: z
     .array(
@@ -146,12 +160,12 @@ const SYSTEM = `You turn a short typed command into actions on existing ad campa
 You can only produce these actions:
 - pause: stop a running campaign.
 - resume: switch a paused campaign back on.
-- update_budget: change a campaign's budget. budgetMode is "set" (amount is the new budget), "increase_amount"/"decrease_amount" (amount is the change in money), or "increase_percent"/"decrease_percent" (amount is the percent, 20 for 20%). period is "daily" for a per-day amount ("$50 a day", "daily budget") or "total" for a total over the whole run; null when the command doesn't say.
+- update_budget: change a campaign's budget. budgetMode is "set" (amount is the new budget), "increase_amount"/"decrease_amount" (amount is the change in money), or "increase_percent"/"decrease_percent" (amount is the percent, 20 for 20%). period is "daily" for a per-day amount ("$50 a day", "daily budget") or "total" for a total over the whole run; null when the command doesn't say. An amount means the campaign's own kind of budget (daily or total, as listed) unless they say otherwise, so never ask which.
 - update_schedule: change a campaign's start and/or end date. Dates are YYYY-MM-DD; null keeps that date as it is. Work out relative dates ("next Friday", "end of the month", "15 Jan") from today's date given below; a date without a year is the next one on or after today.
 
 <campaigns> lists the campaigns this person can change, each with a label like [C1]. Campaigns they picked with "/" appear in the command as "/Name [C1]". People also name campaigns in their own words: lower case, typos, part of the name, or with extra words such as "the", "campaign", "ads" or the platform ("on Meta", "on Facebook"). Find the campaign they mean in the list and use its label as campaignRef; use the platform they mention to tell campaigns apart. Advertix shows the person which campaign was matched before anything runs, so don't ask when one campaign clearly fits. If two or more fit equally, ask which one, naming them. If none fits, put just the name words in campaignName (without "the", "campaign" or the platform) and set campaignRef to null. Make one action per campaign per change: "pause A and B" is two actions; a new budget and a new end date for one campaign is two actions. Fields an action doesn't use are null.
 
-If something you need is missing or unclear (which campaign, how much, which date), set status "question", ask ONE short, plain question, and return no actions. Never guess an amount or a date. If they ask for every campaign of a client or a group without naming them, ask them to pick each campaign with "/".
+If something you need is missing or unclear (which campaign, how much, which date), set status "question", ask ONE short, plain question, and return no actions. Never guess an amount or a date. When the answer is a choice, also give the choices in options (at most 6), each a short answer the person can tap: for a campaign, campaignRef is its label and label is its name; otherwise campaignRef is null and label is the answer itself ("Daily budget", "Total budget", "Friday 9 January"). Don't add an "other" choice. When the question is open (an amount, say), options is empty; options is empty whenever status isn't "question". If they ask for every campaign of a client or a group without naming them, ask them to pick each campaign with "/".
 If the command asks for anything else (creating or launching campaigns, ads, creatives or audiences, targeting, deleting, reports), set status "unsupported", give the reason in one short sentence, and return no actions.
 Otherwise set status "ready" with the actions; question and reason are null.
 
@@ -234,7 +248,7 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
     if (!answer) throw bad("Type an answer first.");
     stored = (log.plan ?? { mentions: [], turns: [] }) as Stored;
     if (stored.turns.length >= MAX_FOLLOW_UPS) throw bad("Let's start over: type the whole command again with the details.", 409);
-    stored = { mentions: [...new Set([...stored.mentions, ...mentionIds])].slice(0, MAX_MENTIONS), turns: [...stored.turns, { q: log.question ?? "", a: answer }] };
+    stored = { mentions: [...new Set([...stored.mentions, ...mentionIds])].slice(0, MAX_MENTIONS), turns: [...stored.turns, { q: log.question ?? "", a: answer }], options: [] };
     text = log.text;
     clientId = log.clientId;
   } else {
@@ -289,9 +303,27 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
   if (plan.status === "question" || (plan.status === "ready" && plan.actions.length === 0)) {
     status = "QUESTION";
     question = clean(plan.question, 300) || "What should Advertix change, and on which campaign?";
+    // Campaign choices come from the scoped list (labels), so they're campaigns this member can change.
+    const seen = new Set<string>();
+    stored.options = plan.options
+      .map((o): CommandOption | null => {
+        if (o.campaignRef) {
+          const c = labels.get(o.campaignRef);
+          return c ? { label: c.name, campaignId: c.id, platform: c.platform } : null;
+        }
+        const label = clean(o.label, 80);
+        return label ? { label, campaignId: null, platform: null } : null;
+      })
+      .filter((o): o is CommandOption => o !== null && !seen.has(o.campaignId ?? o.label) && Boolean(seen.add(o.campaignId ?? o.label)))
+      .slice(0, MAX_OPTIONS);
   } else if (plan.status === "unsupported") {
     status = "UNSUPPORTED";
     question = clean(plan.reason, 300) || "Command can pause, resume, change budgets and change dates of existing campaigns for now.";
+  } else if (missingDetail(plan.actions, labels)) {
+    // The model left out an amount or a date: ask for it rather than preview a change with a blank.
+    status = "QUESTION";
+    question = missingDetail(plan.actions, labels);
+    stored.options = [];
   } else if (plan.actions.length > MAX_ACTIONS) {
     status = "UNSUPPORTED";
     question = `That's more than ${MAX_ACTIONS} changes. Split it into smaller commands.`;
@@ -310,6 +342,16 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
     ? await prisma.commandLog.update({ where: { id: log.id }, data })
     : await prisma.commandLog.create({ data: { ...data, workspaceId: access.workspaceId, clientId, userId: user.id, text, credits: CREDIT_COST.command } });
   return view(saved, user);
+}
+
+/** The question to ask when an action is missing its amount or date, else null. */
+function missingDetail(actions: PlanAction[], labels: Map<string, Loaded>): string | null {
+  for (const a of actions) {
+    const name = (a.campaignRef && labels.get(a.campaignRef)?.name) || clean(a.campaignName, 120) || "the campaign";
+    if (a.type === "update_budget" && (a.amount === null || !a.budgetMode)) return `What should the new budget for ${name} be? For example “$50 a day” or “raise it by 20%”.`;
+    if (a.type === "update_schedule" && !a.startDate && !a.endDate) return `Which date should ${name} start or end on?`;
+  }
+  return null;
 }
 
 /** Turn the plan's actions into preview items, checking each against the campaign as it is now. */
@@ -686,6 +728,8 @@ function view(log: LogRow, user: { id: string; name: string | null; email: strin
     text: log.text,
     status: log.status as CommandStatus,
     question: log.question,
+    /** Tappable answers to the question (only while it's open). */
+    options: log.status === "QUESTION" ? (((log.plan ?? {}) as Stored).options ?? []) : [],
     clientId: log.clientId,
     items,
     undoOfId: log.undoOfId,
