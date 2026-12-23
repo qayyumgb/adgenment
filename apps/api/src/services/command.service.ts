@@ -38,6 +38,8 @@ const MAX_ANSWER = 300;
 const MAX_MENTIONS = 10;
 const MAX_ACTIONS = 10;
 const MAX_FOLLOW_UPS = 3;
+/** Campaigns listed for the model to match typed names against (most recently changed first). */
+const MAX_LISTED = 80;
 /** A preview older than this has to be run again (numbers may have moved). */
 const PREVIEW_TTL_MS = 30 * 60 * 1000;
 const RUN_CONCURRENCY = 3;
@@ -147,7 +149,7 @@ You can only produce these actions:
 - update_budget: change a campaign's budget. budgetMode is "set" (amount is the new budget), "increase_amount"/"decrease_amount" (amount is the change in money), or "increase_percent"/"decrease_percent" (amount is the percent, 20 for 20%). period is "daily" for a per-day amount ("$50 a day", "daily budget") or "total" for a total over the whole run; null when the command doesn't say.
 - update_schedule: change a campaign's start and/or end date. Dates are YYYY-MM-DD; null keeps that date as it is. Work out relative dates ("next Friday", "end of the month", "15 Jan") from today's date given below; a date without a year is the next one on or after today.
 
-Campaigns the person picked appear in the command as "/Name [C1]". Use the bracketed label as campaignRef. If they name a campaign without picking it, put the name they typed in campaignName and set campaignRef to null. Words that could be a campaign's name count as naming it, even in lower case: pass them on rather than asking, because Advertix looks the name up and shows the person what it matched before anything runs. Make one action per campaign per change: "pause A and B" is two actions; a new budget and a new end date for one campaign is two actions. Fields an action doesn't use are null.
+<campaigns> lists the campaigns this person can change, each with a label like [C1]. Campaigns they picked with "/" appear in the command as "/Name [C1]". People also name campaigns in their own words: lower case, typos, part of the name, or with extra words such as "the", "campaign", "ads" or the platform ("on Meta", "on Facebook"). Find the campaign they mean in the list and use its label as campaignRef; use the platform they mention to tell campaigns apart. Advertix shows the person which campaign was matched before anything runs, so don't ask when one campaign clearly fits. If two or more fit equally, ask which one, naming them. If none fits, put just the name words in campaignName (without "the", "campaign" or the platform) and set campaignRef to null. Make one action per campaign per change: "pause A and B" is two actions; a new budget and a new end date for one campaign is two actions. Fields an action doesn't use are null.
 
 If something you need is missing or unclear (which campaign, how much, which date), set status "question", ask ONE short, plain question, and return no actions. Never guess an amount or a date. If they ask for every campaign of a client or a group without naming them, ask them to pick each campaign with "/".
 If the command asks for anything else (creating or launching campaigns, ads, creatives or audiences, targeting, deleting, reports), set status "unsupported", give the reason in one short sentence, and return no actions.
@@ -245,12 +247,20 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
   // Every mention must be a campaign this member can reach, checked here, not in the browser.
   const mentioned = stored.mentions.length ? await prisma.campaign.findMany({ where: { id: { in: stored.mentions }, ...scopeWhere(access, clientId) }, include: CAMPAIGN_INCLUDE }) : [];
   if (mentioned.length !== stored.mentions.length) throw bad("One of the campaigns you picked isn't available. Pick it again.", 404);
-  const labels = new Map(mentioned.map((c, i) => [`C${i + 1}`, c]));
+  // Every other campaign they can change, so a name typed in their own words (typos too) can be matched.
+  const others = await prisma.campaign.findMany({
+    where: { ...scopeWhere(access, clientId), id: { notIn: mentioned.map((c) => c.id) } },
+    include: CAMPAIGN_INCLUDE,
+    orderBy: { updatedAt: "desc" },
+    take: MAX_LISTED,
+  });
+  const labels = new Map([...mentioned, ...others].map((c, i) => [`C${i + 1}`, c]));
+  const picked = new Set(mentioned.map((c) => c.id));
 
   // "/Winter Sale" → "/Winter Sale [C1]", longest names first so one name inside another doesn't steal it.
   const withLabels = (s: string) => {
     let out = s;
-    for (const [label, c] of [...labels].sort((a, b) => b[1].name.length - a[1].name.length)) {
+    for (const [label, c] of [...labels].filter(([, c]) => picked.has(c.id)).sort((a, b) => b[1].name.length - a[1].name.length)) {
       out = out.split(`/${c.name}`).join(`/${c.name} [${label}]`);
     }
     return out;
@@ -260,7 +270,7 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
   const weekday = new Date(`${today}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
   const prompt = [
     `<today>${today} (${weekday})</today>`,
-    labels.size ? `<campaigns>\n${[...labels].map(([l, c]) => describeCampaign(c, l)).join("\n")}\n</campaigns>` : "<campaigns>none picked</campaigns>",
+    labels.size ? `<campaigns>\n${[...labels].map(([l, c]) => describeCampaign(c, l) + (picked.has(c.id) ? " · picked with /" : "")).join("\n")}\n</campaigns>` : "<campaigns>none</campaigns>",
     `<command>${withLabels(text)}</command>`,
     ...stored.turns.map((t) => `You asked: ${t.q}\n<answer>${withLabels(t.a)}</answer>`),
   ].join("\n\n");
@@ -287,7 +297,7 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
     question = `That's more than ${MAX_ACTIONS} changes. Split it into smaller commands.`;
   } else {
     status = "PREVIEW";
-    items = await buildItems(access, plan.actions, labels, clientId);
+    items = await buildItems(access, plan.actions, labels, picked, clientId);
   }
 
   const data = {
@@ -303,26 +313,19 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
 }
 
 /** Turn the plan's actions into preview items, checking each against the campaign as it is now. */
-async function buildItems(access: Access, actions: PlanAction[], labels: Map<string, Loaded>, clientId: string | null): Promise<CommandItem[]> {
+async function buildItems(access: Access, actions: PlanAction[], labels: Map<string, Loaded>, picked: Set<string>, clientId: string | null): Promise<CommandItem[]> {
   const byName = new Map<string, Loaded[]>();
   for (const a of actions) {
     if (a.campaignRef && labels.has(a.campaignRef)) continue;
     const name = clean(a.campaignName, 200);
     if (!name || byName.has(name.toLowerCase())) continue;
-    const found = await prisma.campaign.findMany({
-      where: { ...scopeWhere(access, clientId), name: { contains: name, mode: "insensitive" } },
-      include: CAMPAIGN_INCLUDE,
-      orderBy: { updatedAt: "desc" },
-      take: 6,
-    });
-    const exact = found.filter((c) => c.name.toLowerCase() === name.toLowerCase());
-    byName.set(name.toLowerCase(), exact.length ? exact : found);
+    byName.set(name.toLowerCase(), await findByName(access, clientId, name));
   }
 
   const items: CommandItem[] = [];
   for (const [i, a] of actions.entries()) {
     let c = a.campaignRef ? labels.get(a.campaignRef) ?? null : null;
-    let matchNote: string | null = null;
+    let matchNote: string | null = c && !picked.has(c.id) ? "Matched from your words. Check it's the campaign you meant." : null;
     let missing: string | null = null;
     if (!c) {
       const name = clean(a.campaignName, 200);
@@ -351,6 +354,37 @@ async function buildItems(access: Access, actions: PlanAction[], labels: Map<str
     } else if (key) seen.add(key);
   }
   return items;
+}
+
+const FILLER = new Set(["the", "a", "an", "my", "our", "this", "that", "campaign", "campaigns", "compaign", "compaigns", "campain", "campaing", "ad", "ads", "on", "in", "at", "for", "of", "please", "meta", "facebook", "fb", "instagram", "ig", "google", "tiktok", "linkedin"]);
+const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** Edit distance up to 2 (enough to forgive a typo), else 3. */
+function near(a: string, b: string) {
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return Math.min(prev[b.length], 3);
+}
+
+/**
+ * Campaigns whose name fits words typed for it, forgiving filler ("the …
+ * campaign on Meta") and small typos. An exact name wins outright.
+ */
+async function findByName(access: Access, clientId: string | null, typed: string): Promise<Loaded[]> {
+  const want = words(typed).filter((w) => !FILLER.has(w));
+  if (!want.length) return [];
+  const rows = await prisma.campaign.findMany({ where: scopeWhere(access, clientId), include: CAMPAIGN_INCLUDE, orderBy: { updatedAt: "desc" }, take: 500 });
+  const exact = rows.filter((c) => words(c.name).filter((w) => !FILLER.has(w)).join(" ") === want.join(" "));
+  if (exact.length) return exact;
+  return rows.filter((c) => {
+    const have = words(c.name);
+    return want.every((w) => have.some((h) => h === w || h.startsWith(w) || (w.length >= 4 && near(w, h) <= (w.length >= 7 ? 2 : 1))));
+  }).slice(0, 6);
 }
 
 const TITLE: Record<ActionType, string> = { pause: "Pause", resume: "Resume", update_budget: "Change budget of", update_schedule: "Change dates of" };
