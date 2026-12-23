@@ -1130,13 +1130,16 @@ class MetaAdsService {
   async updateCampaign(
     accessToken: string,
     metaCampaignId: string,
-    fields: { name?: string; status?: "ACTIVE" | "PAUSED"; dailyBudget?: number }
+    fields: { name?: string; status?: "ACTIVE" | "PAUSED"; dailyBudget?: number; lifetimeBudget?: number }
   ): Promise<{ success: boolean }> {
     const body = new URLSearchParams({ access_token: accessToken });
     if (fields.name) body.set("name", fields.name);
     if (fields.status) body.set("status", fields.status);
     if (fields.dailyBudget !== undefined) {
       body.set("daily_budget", String(Math.round(fields.dailyBudget * 100)));
+    }
+    if (fields.lifetimeBudget !== undefined) {
+      body.set("lifetime_budget", String(Math.round(fields.lifetimeBudget * 100)));
     }
     // Nothing to send — don't burn a call (or a rate-limit slot) on a no-op.
     if ([...body.keys()].length <= 1) return { success: true };

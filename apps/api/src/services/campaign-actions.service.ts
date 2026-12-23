@@ -50,6 +50,27 @@ export function budgetBlocker(c: CampaignWithAccount): string | null {
   return null;
 }
 
+/**
+ * The Meta ad set that holds this campaign's dates (a Meta campaign's start
+ * and end come from its ad sets). Published from Advertix → the one we made.
+ * Synced from Ads Manager → its only ad set; with several, each has its own
+ * dates, so there's no single change to make.
+ */
+export async function datesAdSet(c: CampaignWithAccount): Promise<{ adSetId: string } | { blocker: string }> {
+  const s = statusBlocker(c);
+  if (s) return { blocker: s };
+  if (c.externalAdSetId) return { adSetId: c.externalAdSetId };
+  const sets = await prisma.adSet.findMany({
+    // Not "NOT in": that would also skip rows with no delivery state yet.
+    where: { campaignId: c.id, OR: [{ effectiveStatus: null }, { effectiveStatus: { notIn: ["DELETED", "ARCHIVED"] } }] },
+    select: { externalId: true },
+    take: 2,
+  });
+  if (sets.length === 1) return { adSetId: sets[0].externalId };
+  if (!sets.length) return { blocker: "Advertix hasn't loaded this campaign's ad set yet. Sync the account (Connections → Sync now) and try again." };
+  return { blocker: "This campaign has several ad sets, each with its own dates. Change them per ad set in Meta Ads Manager." };
+}
+
 function platformError(err: unknown): ActionError {
   if (isMetaError(err)) {
     const f = friendlyMetaError(err);

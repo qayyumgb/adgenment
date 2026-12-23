@@ -27,7 +27,7 @@ import { money } from "../lib/format";
 import type { Access } from "../lib/access";
 import { internalRequest } from "../lib/internal-request";
 import { aiService } from "./ai.service";
-import { budgetBlocker, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
+import { budgetBlocker, datesAdSet, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
 import { holdReason } from "./approvals.service";
 import { CREDIT_COST, chargeCredits, requireCredits } from "./credits.service";
 import { CHANGE_UNDO_WINDOW_MS } from "./change-log.service";
@@ -495,9 +495,9 @@ async function itemFor(access: Access, id: string, a: PlanAction, c: Loaded): Pr
       }
     }
   } else {
-    block(statusBlocker(cwa));
-    // Published from Advertix: dates live on the ad set we made. Otherwise they're per ad set on Meta.
-    if (c.externalId && !c.externalAdSetId) block("This campaign's dates are set on its ad sets. Change them in Meta Ads Manager.");
+    // Dates live on the ad set: ours, or a synced campaign's only one.
+    const dates = await datesAdSet(cwa);
+    if ("blocker" in dates) block(dates.blocker);
     const fromStart = ymd(c.startDate);
     const fromEnd = ymd(c.endDate);
     const start = a.startDate && a.startDate !== fromStart ? a.startDate : null;
@@ -522,6 +522,7 @@ async function itemFor(access: Access, id: string, a: PlanAction, c: Loaded): Pr
       it.lines.push(`About ${money(Number(c.budget) * days, cur)} at ${money(Number(c.budget), cur)} a day until then.`);
     }
     if (end && c.budgetType === "LIFETIME") it.notes.push("It has a total budget, so Meta spreads what's left over the new dates.");
+    if (end && c.status === "ENDED" && fromEnd && fromEnd < today) it.notes.push(`It ended on ${niceDay(fromEnd)}. If it's switched on in Meta, a later end date starts it spending again straight away.`);
     it.before = { startDate: fromStart, endDate: fromEnd };
     it.after = { startDate: start ?? fromStart, endDate: end ?? fromEnd };
     it.call = { method: "PUT", path: `/campaigns/${c.id}`, body: { ...(start ? { startDate: start } : {}), ...(end ? { endDate: end } : {}) } };

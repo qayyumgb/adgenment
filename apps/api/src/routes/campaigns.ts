@@ -16,6 +16,7 @@ import { changeLog } from "../services/change-log.service";
 import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
 import { metaEndTime, metaStartTime } from "../lib/schedule-time";
+import { datesAdSet } from "../services/campaign-actions.service";
 
 /** Pull a just-published / launched campaign's ad sets and ads (B4). Never blocks the response. */
 function refreshStructure(campaignId: string) {
@@ -449,16 +450,39 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
         endDate !== undefined &&
         parseDate(endDate)?.getTime() !== existing.endDate?.getTime();
 
+      // Synced from Ads Manager (no ad set of ours): a campaign budget (CBO)
+      // is stored on the campaign, so it's changed there; dates live on the
+      // ad sets, so they're changed on its only ad set.
+      const campaignBudget = !existing.externalAdSetId && Number(existing.budget) > 0;
+      if (budgetChanged && !existing.externalAdSetId && !campaignBudget) {
+        return res.status(409).json({
+          error: "This campaign's budget is set on its ad sets. Change it per ad set in the Ad sets tab.",
+        });
+      }
+      let datesSetId: string | null = existing.externalAdSetId;
+      if ((startChanged || endChanged) && !datesSetId) {
+        const d = await datesAdSet(existing);
+        if ("blocker" in d) return res.status(409).json({ error: d.blocker });
+        datesSetId = d.adSetId;
+      }
+
       try {
-        if (nextName || nextStatus) {
+        const n = Number(budget);
+        const ownBudget =
+          budgetChanged && campaignBudget
+            ? effectiveBudgetType === "DAILY"
+              ? { dailyBudget: n }
+              : { lifetimeBudget: n }
+            : {};
+        if (nextName || nextStatus || budgetChanged && campaignBudget) {
           await metaService.updateCampaign(token, existing.externalId, {
             name: nextName,
             status: nextStatus,
+            ...ownBudget,
           });
         }
 
         if (existing.externalAdSetId) {
-          const n = Number(budget);
           await metaService.updateAdSet(token, existing.externalAdSetId, {
             name: nextName ? `${nextName} — Ad Set` : undefined,
             status: nextStatus,
@@ -476,12 +500,25 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
               ? { endTime: metaEndTime(parseDate(endDate), existing.adAccount.timezone) }
               : {}),
           });
-        } else if (budgetChanged) {
-          // Published before we tracked the ad set id — we can't reach the
-          // object that owns the budget, so don't pretend the change landed.
-          return res.status(409).json({
-            error:
-              "This campaign was published before Advertix started tracking its ad set, so the budget can't be changed from here. Update it in Meta Ads Manager, then run a sync.",
+        } else if (datesSetId && (startChanged || endChanged)) {
+          await metaService.updateAdSet(token, datesSetId, {
+            ...(startChanged
+              ? { startTime: metaStartTime(parseDate(startDate), existing.adAccount.timezone) }
+              : {}),
+            ...(endChanged
+              ? { endTime: metaEndTime(parseDate(endDate), existing.adAccount.timezone) }
+              : {}),
+          });
+        }
+        // A write that worked clears an earlier Meta security-check flag.
+        await noteMetaWrite(existing.adAccount, null);
+        if (datesSetId && (startChanged || endChanged)) {
+          await prisma.adSet.updateMany({
+            where: { campaignId: existing.id, externalId: datesSetId },
+            data: {
+              ...(startChanged ? { startTime: parseDate(startDate) } : {}),
+              ...(endChanged ? { endTime: parseDate(endDate) } : {}),
+            },
           });
         }
       } catch (err) {
