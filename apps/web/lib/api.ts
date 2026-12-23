@@ -115,12 +115,17 @@ export interface AutopilotSettings {
   clients: AutopilotClient[];
 }
 
-/* Advertix Command (V1) */
+/* Advertix Command (V1 + V2) */
+export type MentionKind = "campaign" | "creative" | "audience";
+export interface CommandMention {
+  id: string;
+  kind: MentionKind;
+}
 export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED";
 export type CommandItemStatus = "ready" | "blocked" | "skipped" | "running" | "done" | "failed" | "waiting";
 export interface CommandItem {
   id: string;
-  type: "pause" | "resume" | "update_budget" | "update_schedule";
+  type: "pause" | "resume" | "update_budget" | "update_schedule" | "launch_campaign" | "attach_creative" | "set_audience" | "duplicate_campaign";
   campaignId: string | null;
   campaignName: string;
   clientName: string | null;
@@ -137,6 +142,10 @@ export interface CommandItem {
   changeIds: string[];
   runnable: boolean;
   finishedAt: string | null;
+  /** After it ran: where to look (the new copy, the launched campaign). */
+  link: { href: string; label: string } | null;
+  /** After it ran: the obvious next command, ready to fill in. */
+  next: { label: string; text: string; mentions: { id: string; name: string; kind: MentionKind }[] } | null;
 }
 export interface CommandView {
   id: string;
@@ -144,8 +153,8 @@ export interface CommandView {
   status: CommandStatus;
   /** The follow-up question (QUESTION) or why it can't be done (UNSUPPORTED). */
   question: string | null;
-  /** Tappable answers to the question: a campaign (picked as with "/") or a short reply. */
-  options: { label: string; campaignId: string | null; platform: string | null }[];
+  /** Tappable answers: something to pick (as with "/", "@" or "#") or a short reply. */
+  options: { label: string; id: string | null; kind: MentionKind | null; platform: string | null }[];
   clientId: string | null;
   items: CommandItem[];
   undoOfId: string | null;
@@ -166,6 +175,23 @@ export interface MentionCampaign {
   budget: number;
   budgetType: string;
   currency: string | null;
+  clientName: string | null;
+}
+export interface MentionCreative {
+  id: string;
+  name: string;
+  type: CreativeType;
+  /** Has the media an ad needs. */
+  ready: boolean;
+  /** Has its own ad text (AI copy). */
+  hasText: boolean;
+  clientName: string | null;
+}
+export interface MentionAudience {
+  id: string;
+  name: string;
+  /** "Women 25–44 · US, CA · Skincare +2". */
+  summary: string;
   clientName: string | null;
 }
 
@@ -2177,7 +2203,9 @@ export function useApiClient() {
       apiFetch<SafetySettings>("/automation/settings", { method: "PUT", body: JSON.stringify(data) }),
     getCommands: (clientId?: string | null) => apiFetch<{ commands: CommandView[] }>(`/commands${buildQuery({ clientId: clientId ?? undefined })}`),
     mentionCampaigns: (q: string, clientId?: string | null) => apiFetch<{ campaigns: MentionCampaign[] }>(`/commands/mentions${buildQuery({ q: q || undefined, clientId: clientId ?? undefined })}`),
-    parseCommand: (data: { text?: string; answer?: string; commandId?: string; mentions: { id: string }[]; clientId?: string | null }) =>
+    mentionCreatives: (q: string, clientId?: string | null) => apiFetch<{ creatives: MentionCreative[] }>(`/commands/mentions${buildQuery({ kind: "creative", q: q || undefined, clientId: clientId ?? undefined })}`),
+    mentionAudiences: (q: string, clientId?: string | null) => apiFetch<{ audiences: MentionAudience[] }>(`/commands/mentions${buildQuery({ kind: "audience", q: q || undefined, clientId: clientId ?? undefined })}`),
+    parseCommand: (data: { text?: string; answer?: string; commandId?: string; mentions: CommandMention[]; clientId?: string | null }) =>
       apiFetch<{ command: CommandView }>("/commands/parse", { method: "POST", body: JSON.stringify(data) }),
     commandAction: (id: string, action: "confirm" | "retry" | "cancel" | "undo") => apiFetch<{ command: CommandView }>(`/commands/${id}/${action}`, { method: "POST" }),
     getAutopilot: () => apiFetch<AutopilotSettings>("/automation/autopilot"),

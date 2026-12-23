@@ -46,6 +46,7 @@ const WATCHED: { method: string; re: RegExp }[] = [
   { method: "POST", re: /^\/campaigns\/([^/]+)\/launch$/ },
   { method: "POST", re: /^\/campaigns\/([^/]+)\/publish$/ },
   { method: "POST", re: /^\/campaigns\/([^/]+)\/experiments$/ },
+  { method: "POST", re: /^\/campaigns\/([^/]+)\/ads$/ },
   { method: "DELETE", re: /^\/campaigns\/([^/]+)$/ },
   { method: "POST", re: /^\/campaigns\/([^/]+)\/adsets\/([^/]+)\/(budget|status)$/ },
   { method: "POST", re: /^\/campaigns\/([^/]+)\/ads\/([^/]+)\/status$/ },
@@ -161,6 +162,10 @@ async function evaluate(workspaceId: string, method: string, path: string, body:
   if (path.endsWith("/experiments")) {
     return client?.askFirst ? held(`Start the A/B test “${typeof body.name === "string" ? body.name : "A/B test"}”`, askFirstReason(client.name)) : null;
   }
+  // A new ad in a live campaign (Command V2): new creative spending the same budget.
+  if (path.endsWith("/ads")) {
+    return client?.askFirst && live ? held("Add a new ad", askFirstReason(client.name)) : null;
+  }
   if (method === "DELETE") {
     return client?.askFirst && live ? held("Delete the campaign (on Meta too)", askFirstReason(client.name)) : null;
   }
@@ -192,9 +197,9 @@ async function evaluate(workspaceId: string, method: string, path: string, body:
   if (!spendFields.length) return null;
   const from = Number(c.budget);
   const to = body.budget !== undefined ? Number(body.budget) : from;
-  // Published before we tracked the ad set: the route refuses budget changes
+  // Budget on the ad sets (synced, no campaign budget): the route refuses it
   // for everyone, so let it say so now rather than after an owner approves.
-  if (to !== from && !c.externalAdSetId) return null;
+  if (to !== from && !c.externalAdSetId && !(from > 0)) return null;
   const parts = [
     body.budget !== undefined && to !== from ? `change the budget from ${money(from, cur)} to ${money(to, cur)}` : null,
     status && status !== c.status ? (status === "PAUSED" ? "pause it" : status === "ACTIVE" ? "resume it" : `set it to ${status.toLowerCase()}`) : null,

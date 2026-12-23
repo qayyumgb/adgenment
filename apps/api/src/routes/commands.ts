@@ -2,7 +2,8 @@ import { Router, type Request, type Response, type NextFunction } from "express"
 import { getAccess } from "../lib/access";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
-import { cancelCommand, confirmCommand, listCommands, mentionCampaigns, parseCommand, retryCommand, undoCommand } from "../services/command.service";
+import { apiBase } from "../services/assets.service";
+import { cancelCommand, confirmCommand, listCommands, mentionCampaigns, mentionLibrary, parseCommand, retryCommand, undoCommand } from "../services/command.service";
 
 /**
  * Advertix Command (V1). Permissions are in lib/access (capabilityFor): the
@@ -38,10 +39,13 @@ router.get("/", async (req: Request, res: Response, next: NextFunction) => {
   }
 });
 
-/** GET /commands/mentions?q=&clientId= — campaigns to pick with "/". */
+/** GET /commands/mentions?kind=campaign|creative|audience&q=&clientId= — things to pick with "/", "@" or "#". */
 router.get("/mentions", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { access } = await ctx(req);
+    const kind = req.query.kind;
+    if (kind === "creative") return res.json({ creatives: await mentionLibrary(access, "creative", req.query.q, req.query.clientId, apiBase(req)) });
+    if (kind === "audience") return res.json({ audiences: await mentionLibrary(access, "audience", req.query.q, req.query.clientId) });
     res.json({ campaigns: await mentionCampaigns(access, req.query.q, req.query.clientId) });
   } catch (err) {
     next(err);
@@ -52,7 +56,8 @@ router.get("/mentions", async (req: Request, res: Response, next: NextFunction) 
 router.post("/parse", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { access, user } = await ctx(req);
-    res.json({ command: await parseCommand(access, user, (req.body ?? {}) as Record<string, unknown>) });
+    // The API's own address, so a studio design's image gets a link Meta can fetch (as the wizard does).
+    res.json({ command: await parseCommand(access, user, (req.body ?? {}) as Record<string, unknown>, apiBase(req)) });
   } catch (err) {
     const known = err instanceof Error ? AI_ERRORS[err.message] : undefined;
     if (known) return res.status(known[0]).json({ error: known[1] });

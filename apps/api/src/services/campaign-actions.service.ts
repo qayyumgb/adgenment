@@ -54,9 +54,9 @@ export function budgetBlocker(c: CampaignWithAccount): string | null {
  * The Meta ad set that holds this campaign's dates (a Meta campaign's start
  * and end come from its ad sets). Published from Advertix → the one we made.
  * Synced from Ads Manager → its only ad set; with several, each has its own
- * dates, so there's no single change to make.
+ * dates (and audience), so there's no single change to make.
  */
-export async function datesAdSet(c: CampaignWithAccount): Promise<{ adSetId: string } | { blocker: string }> {
+export async function datesAdSet(c: CampaignWithAccount, what: "dates" | "audience" | "ads" = "dates"): Promise<{ adSetId: string } | { blocker: string }> {
   const s = statusBlocker(c);
   if (s) return { blocker: s };
   if (c.externalAdSetId) return { adSetId: c.externalAdSetId };
@@ -68,7 +68,7 @@ export async function datesAdSet(c: CampaignWithAccount): Promise<{ adSetId: str
   });
   if (sets.length === 1) return { adSetId: sets[0].externalId };
   if (!sets.length) return { blocker: "Advertix hasn't loaded this campaign's ad set yet. Sync the account (Connections → Sync now) and try again." };
-  return { blocker: "This campaign has several ad sets, each with its own dates. Change them per ad set in Meta Ads Manager." };
+  return { blocker: what === "ads" ? "This campaign has several ad sets. Add the ad to the one you want in Meta Ads Manager." : `This campaign has several ad sets, each with its own ${what}. Change them per ad set in Meta Ads Manager.` };
 }
 
 function platformError(err: unknown): ActionError {

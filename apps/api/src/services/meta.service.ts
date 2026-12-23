@@ -1173,6 +1173,8 @@ class MetaAdsService {
       endTime?: string;
       /** Hour schedule (needs a lifetime budget): the blocks it runs in. */
       schedule?: MetaScheduleBlock[];
+      /** A new audience (replaces the whole spec). Meta restarts learning. */
+      targeting?: MetaTargeting;
     }
   ): Promise<{ success: boolean }> {
     const body = new URLSearchParams({ access_token: accessToken });
@@ -1189,6 +1191,11 @@ class MetaAdsService {
     if (fields.schedule) {
       body.set("pacing_type", JSON.stringify(["day_parting"]));
       body.set("adset_schedule", JSON.stringify(fields.schedule));
+    }
+    if (fields.targeting) {
+      // Same rule as createAdSet: Meta wants the Advantage+ audience flag stated.
+      const t = withoutRetiredPlacements(fields.targeting);
+      body.set("targeting", JSON.stringify({ ...t, targeting_automation: { advantage_audience: fields.targeting.targeting_automation?.advantage_audience ?? 0 } }));
     }
     if ([...body.keys()].length <= 1) return { success: true };
 

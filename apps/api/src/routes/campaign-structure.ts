@@ -6,10 +6,18 @@ import { requireWorkspace } from "../lib/workspace";
 import { changeLog } from "../services/change-log.service";
 import { adResults, zero, type Totals } from "../lib/ad-metrics";
 import { audienceLine } from "../lib/targeting";
+import { metaService } from "../services/meta.service";
+import { friendlyMetaError, isMetaError } from "../lib/meta-errors";
+import { noteMetaWrite } from "../services/meta-security.service";
+import { syncService } from "../services/sync.service";
+import { campaignPageId, createLibraryAd } from "../services/library-ad.service";
+import { apiBase } from "../services/assets.service";
 import {
   ActionError,
   adSetBudgetBlocker,
   childStatusBlocker,
+  datesAdSet,
+  statusBlocker,
   setAdSetDailyBudget,
   setAdSetStatus,
   setAdStatus,
@@ -203,6 +211,62 @@ router.post("/:id/ads/:adId/status", async (req: Request, res: Response, next: N
       platformPushed: true,
     });
     res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /campaigns/:id/ads { creativeId } — add a library creative to the
+ * campaign. Live on Meta: a new ad in its ad set, with the same text, link,
+ * button and Page as the ad already there (as A/B tests do). A draft: the
+ * creative is linked to it, to be used when it's published.
+ */
+router.post("/:id/ads", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const c = await loadCampaign(req);
+    const creativeId = typeof req.body?.creativeId === "string" ? req.body.creativeId : "";
+    const accountClient = c.adAccount.clientId;
+    const lib = creativeId
+      ? await prisma.creative.findFirst({ where: { id: creativeId, workspaceId: c.workspaceId, ...(accountClient ? { OR: [{ clientId: null }, { clientId: accountClient }] } : {}) } })
+      : null;
+    if (!lib) return res.status(404).json({ error: "Creative not found." });
+    if (c.platform !== "META") return res.status(409).json({ error: "Advertix can add ads on Meta only for now." });
+    const entry = { workspaceId: c.workspaceId, campaignId: c.id, campaignName: c.name, clientId: accountClient, actorType: "USER" as const, userId: req.dbUserId };
+
+    if (!c.externalId) {
+      await prisma.creative.update({ where: { id: lib.id }, data: { campaignId: c.id } });
+      await changeLog.record({ ...entry, action: "campaign.creative", after: { creativeId: lib.id, creative: lib.name } });
+      return res.json({ ok: true, draft: true });
+    }
+
+    const blocker = statusBlocker(c);
+    if (blocker) return res.status(409).json({ error: blocker });
+    const set = await datesAdSet(c, "ads");
+    if ("blocker" in set) return res.status(409).json({ error: set.blocker });
+    const base = await prisma.ad.findFirst({ where: { campaignId: c.id, adSet: { externalId: set.adSetId }, status: { in: ["ACTIVE", "PAUSED"] } }, orderBy: { createdAt: "asc" } });
+    if (!base) return res.status(409).json({ error: "This campaign has no ad to copy the text and link from yet. Sync the account (Connections → Sync now) and try again." });
+    if (!base.linkUrl) return res.status(409).json({ error: "The current ad doesn't open a website, so Advertix can't copy it. Add this ad in Meta Ads Manager." });
+
+    const token = metaService.decryptToken(c.adAccount.accessToken);
+    let made: { adId: string };
+    try {
+      const pageId = await campaignPageId(c, base, token);
+      if (!pageId) return res.status(409).json({ error: "Advertix couldn't find which Facebook Page this campaign's ad uses. Sync the account (Connections → Sync now) and try again." });
+      const name = `${c.name} — ${lib.name}`;
+      made = await createLibraryAd(token, c, { adSetId: set.adSetId, pageId, base, lib, creativeName: name, adName: name, status: base.status === "ACTIVE" ? "ACTIVE" : "PAUSED", apiBase: apiBase(req) });
+    } catch (err) {
+      if (err instanceof ActionError) throw err;
+      await noteMetaWrite(c.adAccount, err);
+      const f = isMetaError(err) ? friendlyMetaError(err) : { status: 502, message: "Couldn't add the ad on Meta. Nothing was changed.", detail: err instanceof Error ? err.message : String(err) };
+      console.error(`[campaigns/ads] add ad to ${c.id} failed: ${f.detail}`);
+      return res.status(f.status).json({ error: f.message });
+    }
+    await noteMetaWrite(c.adAccount, null);
+    await prisma.creative.update({ where: { id: lib.id }, data: { campaignId: c.id, status: "APPROVED" } });
+    await changeLog.record({ ...entry, action: "ad.create", after: { adId: made.adId, creative: lib.name }, platformPushed: true });
+    void syncService.syncMetaCampaignStructure(c.id).catch((err) => console.error(`[campaigns/ads] refresh ${c.id}:`, err instanceof Error ? err.message : err));
+    res.status(201).json({ ok: true, adId: made.adId });
   } catch (err) {
     next(err);
   }

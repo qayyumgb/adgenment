@@ -6,6 +6,7 @@ import { changeLog } from "./change-log.service";
 import { suggestionsService } from "./suggestions.service";
 import { winnerCampaignId } from "./experiment-actions.service";
 import { money as fmtMoney } from "../lib/format";
+import { campaignPageId, createLibraryAd } from "./library-ad.service";
 
 /**
  * Experiments (plan C9a): Meta A/B tests (ad studies) on the workspace's ad
@@ -284,13 +285,8 @@ export async function startCreativeTest(workspaceId: string, userId: string, cam
   if (creatives.length !== creativeIds.length) throw bad(404, "One of the creatives no longer exists.");
 
   const token = metaService.decryptToken(c.adAccount.accessToken);
-  // The Page the new versions post as: known when Advertix published the
-  // campaign; for synced ones, read it from the current ad and remember it.
-  let pageId = c.externalPageId;
-  if (!pageId && base.creativeExternalId) {
-    pageId = await metaService.getCreativePageId(token, base.creativeExternalId).catch(() => null);
-    if (pageId) await prisma.campaign.update({ where: { id: c.id }, data: { externalPageId: pageId } });
-  }
+  // The Page the new versions post as.
+  const pageId = await campaignPageId(c, base, token);
   if (!pageId) throw bad(409, "Advertix couldn't find which Facebook Page this campaign's ad uses. Sync the account (Connections → Sync now) and try again.");
   // The Business when there is one; a personal ad account's tests belong to the person.
   const owner = await studyOwner(c.adAccount, token);
@@ -306,32 +302,17 @@ export async function startCreativeTest(workspaceId: string, userId: string, cam
   };
   try {
     for (const lib of creatives) {
-      const content = (lib.content ?? {}) as Record<string, unknown>;
-      const str = (k: string) => (typeof content[k] === "string" && (content[k] as string).trim() ? (content[k] as string) : null);
-      let imageHash: string | undefined;
-      let videoId: string | undefined;
-      if (lib.type === "VIDEO") {
-        videoId = str("videoId") ?? undefined;
-        if (!videoId) throw bad(409, `“${lib.name}” isn't uploaded to Meta yet. Open it in Creatives and upload it first.`);
-      } else {
-        imageHash = str("imageHash") ?? undefined;
-        const url = str("imageUrl") ?? str("url");
-        if (!imageHash && url) imageHash = (await metaService.uploadImageFromUrl(token, c.adAccount.accountId, url)).hash;
-        if (!imageHash) throw bad(409, `“${lib.name}” has no image. Pick an image or video creative.`);
-      }
-      const creative = await metaService.createAdCreative(token, c.adAccount.accountId, {
-        name: `${name} — ${lib.name}`.slice(0, 200),
-        pageId,
-        message: base.body ?? "",
-        headline: base.headline ?? undefined,
-        linkUrl: base.linkUrl,
-        callToAction: (base.callToAction ?? undefined) as never,
-        imageHash,
-        videoId,
-        thumbnailUrl: str("thumbnailUrl") ?? undefined,
-      });
-      const ad = await metaService.createAd(token, c.adAccount.accountId, { name: `${c.name} — ${lib.name}`.slice(0, 200), adSetId: c.externalAdSetId, creativeId: creative.id, status: base.status === "ACTIVE" ? "ACTIVE" : "PAUSED" });
-      created.push({ adId: ad.id, creativeId: creative.id });
+      created.push(
+        await createLibraryAd(token, c, {
+          adSetId: c.externalAdSetId,
+          pageId,
+          base,
+          lib,
+          creativeName: `${name} — ${lib.name}`,
+          adName: `${c.name} — ${lib.name}`,
+          status: base.status === "ACTIVE" ? "ACTIVE" : "PAUSED",
+        })
+      );
     }
     const names = ["Current ad", ...creatives.map((x) => x.name)];
     const adIds = [base.externalId, ...created.map((x) => x.adId)];

@@ -4,33 +4,34 @@ import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { ChevronDown, Command as CommandIcon, MessageCircleQuestion } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
-import { useApiClient, type CommandView, type MentionCampaign } from "@/lib/api";
+import { useApiClient, type CommandItem, type CommandView } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { timeAgo } from "@/lib/time";
 import { PageBody, PageHeader } from "@/components/app/shell/PageHeader";
 import { useClientScope } from "@/components/app/shell/ClientContext";
 import { useAccess } from "@/components/app/team/access";
-import { Button, Card, EmptyState, Pill, PlatformBadge, Skeleton, type PlatformKey } from "@/components/app/ui";
-import { CommandBox, type CommandBoxHandle } from "@/components/app/command/CommandBox";
+import { Button, Card, EmptyState, Pill, Skeleton } from "@/components/app/ui";
+import { CommandBox, MARK, PickedIcon, type CommandBoxHandle, type Picked } from "@/components/app/command/CommandBox";
 import { COMMAND_STATUS, CommandResult, type CommandAction } from "@/components/app/command/CommandResult";
 
 /**
- * Advertix Command (V1): change campaigns by typing, e.g. "Pause /Winter
- * Sale" or "Set /Spring Promo to $30 a day until 15 Jan". "/" picks a
- * campaign. Advertix reads the command (1 AI credit), asks one question if
- * something's missing, and shows a preview; nothing runs until Confirm. Each
- * change goes through the normal campaign routes, so approvals, Activity and
- * Undo work as they do for clicks. Meta only for now.
+ * Advertix Command: change campaigns by typing, e.g. "Pause /Winter Sale",
+ * "Set /Spring Promo to $30 a day until 15 Jan" or "Launch /Winter UK with
+ * @Snow Banner and #UK 25-40". "/" picks a campaign, "@" a creative, "#" a
+ * saved audience. Advertix reads the command (1 AI credit), asks when
+ * something's missing (with choices to tap), and shows a preview; nothing runs
+ * until Confirm. Each change goes through the normal campaign routes, so
+ * approvals, Activity and Undo work as they do for clicks. Meta only for now.
  */
 
 const EXAMPLES: { label: string; text: string; caret: number }[] = [
   { label: "Pause a campaign", text: "Pause /", caret: 7 },
   { label: "Set a daily budget", text: "Set / to $50 a day", caret: 5 },
-  { label: "Raise a budget by 20%", text: "Raise the budget of / by 20%", caret: 20 },
-  { label: "Change the end date", text: "End / on 31 January", caret: 5 },
+  { label: "Launch a draft", text: "Launch /", caret: 8 },
+  { label: "Add a creative", text: "Add @ to /", caret: 5 },
 ];
 
-type Input = { text: string; mentions: MentionCampaign[] };
+type Input = { text: string; mentions: Picked[] };
 
 export default function CommandPage() {
   const api = useApiClient();
@@ -41,7 +42,7 @@ export default function CommandPage() {
   const top = useRef<HTMLDivElement>(null);
 
   const [text, setText] = useState("");
-  const [mentions, setMentions] = useState<MentionCampaign[]>([]);
+  const [mentions, setMentions] = useState<Picked[]>([]);
   const [current, setCurrent] = useState<CommandView | null>(null);
   const [lastInput, setLastInput] = useState<Input | null>(null);
   const [busy, setBusy] = useState<CommandAction | "parse" | null>(null);
@@ -64,10 +65,14 @@ export default function CommandPage() {
 
   /** Send the box, or (for a tapped choice) the given answer. */
   const send = async (chosen?: CommandView["options"][number]) => {
-    const value = chosen ? (chosen.campaignId ? `/${chosen.label}` : chosen.label) : text.trim();
+    const value = chosen ? (chosen.id && chosen.kind ? `${MARK[chosen.kind]}${chosen.label}` : chosen.label) : text.trim();
     if (!value || busy) return;
-    const picked = chosen ? (chosen.campaignId ? [{ id: chosen.campaignId }] : []) : mentions.filter((m) => text.includes(`/${m.name}`)).map((m) => ({ id: m.id }));
-    setChoosing(chosen ? (chosen.campaignId ?? chosen.label) : null);
+    const picked = chosen
+      ? chosen.id && chosen.kind
+        ? [{ id: chosen.id, kind: chosen.kind }]
+        : []
+      : mentions.filter((m) => text.includes(`${MARK[m.kind]}${m.name}`)).map((m) => ({ id: m.id, kind: m.kind }));
+    setChoosing(chosen ? (chosen.id ?? chosen.label) : null);
     setBusy("parse");
     try {
       const { command } = asking
@@ -121,6 +126,12 @@ export default function CommandPage() {
     }
   };
 
+  /** "Launch the copy": fill the box with the next command, its campaign already picked. */
+  const next = (n: NonNullable<CommandItem["next"]>) => {
+    setMentions(n.mentions.map((m) => ({ id: m.id, name: m.name, kind: m.kind, platform: "META" })));
+    box.current?.fill(n.text);
+  };
+
   const list = (history.data?.commands ?? []).filter((c) => c.id !== current?.id && c.status !== "QUESTION");
   const ownerOrMine = (c: CommandView) => canEdit && (c.mine || access.role === "OWNER");
 
@@ -142,7 +153,7 @@ export default function CommandPage() {
                 {current.options.length > 0 && canEdit && (
                   <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Choose an answer">
                     {current.options.map((o) => {
-                      const key = o.campaignId ?? o.label;
+                      const key = o.id ?? o.label;
                       return (
                         <button
                           key={key}
@@ -155,7 +166,7 @@ export default function CommandPage() {
                           {choosing === key ? (
                             <span className="h-4 w-4 flex-none animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none" aria-hidden="true" />
                           ) : (
-                            o.platform && <PlatformBadge platform={o.platform as PlatformKey} size={20} />
+                            o.kind && <PickedIcon item={{ kind: o.kind, platform: o.platform }} />
                           )}
                           <span className="min-w-0 break-words">{o.label}</span>
                         </button>
@@ -182,12 +193,12 @@ export default function CommandPage() {
             <div className="flex flex-col gap-2 rounded-card border border-line bg-surface px-4 py-3.5" aria-live="polite">
               <span className="text-sm text-ink-2">You asked: “{current.text}”</span>
               <span className="text-[15px] [text-wrap:pretty]">{current.question}</span>
-              <span className="text-sm text-ink-2">For now, Command can pause and resume campaigns and change their daily budgets and dates.</span>
+              <span className="text-sm text-ink-2">For now, Command can pause, resume, launch and duplicate Meta campaigns, change their budgets, dates and audiences, and add creatives you&apos;ve saved.</span>
             </div>
           )}
 
           {current && !["QUESTION", "UNSUPPORTED", "CANCELLED"].includes(current.status) && (
-            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a) => act(current, a)} canAct={ownerOrMine(current)} />
+            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a) => act(current, a)} onNext={next} canAct={ownerOrMine(current)} />
           )}
 
           {/* On phones the box sits at the bottom, under what it produced. */}
@@ -203,7 +214,7 @@ export default function CommandPage() {
               disabled={!canEdit}
               clientId={clientId}
               label={asking ? "Your answer" : "Command"}
-              placeholder={asking ? "Type your answer…" : "e.g. Pause /Winter Sale, or set /Spring Promo to $30 a day"}
+              placeholder={asking ? "Type your answer…" : "e.g. Pause /Winter Sale, or launch /Spring Promo with @Banner"}
             />
             {!asking && !text && !current && canEdit && (
               <div className="flex flex-wrap gap-2" aria-label="Examples">
@@ -220,7 +231,7 @@ export default function CommandPage() {
               </div>
             )}
             <p className="m-0 text-xs text-ink-3 max-[599px]:hidden">
-              Type <kbd className="rounded border border-line-2 px-1 font-sans">/</kbd> to pick a campaign · Enter to send · Each new command uses 1 AI credit · Meta campaigns for now
+              Type <kbd className="rounded border border-line-2 px-1 font-sans">/</kbd> for a campaign, <kbd className="rounded border border-line-2 px-1 font-sans">@</kbd> for a creative, <kbd className="rounded border border-line-2 px-1 font-sans">#</kbd> for an audience · Enter to send · Each new command uses 1 AI credit · Meta campaigns for now
             </p>
           </div>
         </div>
@@ -271,7 +282,7 @@ export default function CommandPage() {
                     {expanded && (
                       <div className="border-t border-line bg-surface-2 p-3">
                         {c.items.length ? (
-                          <CommandResult cmd={c} busy={null} onAction={(a) => void act(c, a)} canAct={ownerOrMine(c) && busy === null} flat />
+                          <CommandResult cmd={c} busy={null} onAction={(a) => void act(c, a)} onNext={next} canAct={ownerOrMine(c) && busy === null} flat />
                         ) : (
                           <p className="m-0 px-1 text-sm text-ink-2">{c.question ?? "Nothing to show."}</p>
                         )}

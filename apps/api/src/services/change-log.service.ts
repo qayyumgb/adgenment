@@ -87,6 +87,10 @@ export function describe(action: string, before: Record<string, unknown> | null,
     }
     case "ad.status":
       return `${after?.status === "PAUSED" ? "Paused" : "Resumed"} ad “${after?.name ?? before?.name}”`;
+    case "ad.create":
+      return `Added a new ad with the creative “${after?.creative}”`;
+    case "campaign.creative":
+      return `Added the creative “${after?.creative}” to the draft`;
     case "experiment.create":
       return `Started the A/B test “${after?.test}” (${after?.versions} versions, ${money(Number(after?.dailyBudget ?? 0), currency)} a day for ${after?.days} days)`;
     case "experiment.end":

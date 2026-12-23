@@ -459,15 +459,32 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
           error: "This campaign's budget is set on its ad sets. Change it per ad set in the Ad sets tab.",
         });
       }
+      // A new audience (targeting sent explicitly) replaces the ad set's on
+      // Meta. Sending only audienceId keeps its old meaning: a label here.
+      const targetingChanged =
+        targeting !== undefined &&
+        targeting !== null &&
+        typeof targeting === "object" &&
+        !Array.isArray(targeting) &&
+        JSON.stringify(targeting) !== JSON.stringify(existing.targeting ?? null);
+      if (targetingChanged) {
+        const t = targeting as MetaTargeting;
+        const geo = t.geo_locations;
+        const hasGeo = (geo?.countries?.length ?? 0) + (geo?.cities?.length ?? 0) + (geo?.regions?.length ?? 0) + (geo?.zips?.length ?? 0) > 0;
+        if (!hasGeo && !(t.custom_audiences?.length ?? 0) && !(t.saved_audiences?.length ?? 0)) {
+          return res.status(400).json({ error: "This audience has no location or custom audience, so Meta wouldn't know where to show the ads. Add a country or city to it first." });
+        }
+      }
       let datesSetId: string | null = existing.externalAdSetId;
-      if ((startChanged || endChanged) && !datesSetId) {
-        const d = await datesAdSet(existing);
+      if ((startChanged || endChanged || targetingChanged) && !datesSetId) {
+        const d = await datesAdSet(existing, startChanged || endChanged ? "dates" : "audience");
         if ("blocker" in d) return res.status(409).json({ error: d.blocker });
         datesSetId = d.adSetId;
       }
 
       try {
         const n = Number(budget);
+        const newTargeting = targetingChanged ? (await resolveGeoOverlaps(token, targeting as MetaTargeting)).targeting : undefined;
         const ownBudget =
           budgetChanged && campaignBudget
             ? effectiveBudgetType === "DAILY"
@@ -499,9 +516,11 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
             ...(endChanged
               ? { endTime: metaEndTime(parseDate(endDate), existing.adAccount.timezone) }
               : {}),
+            ...(newTargeting ? { targeting: newTargeting } : {}),
           });
-        } else if (datesSetId && (startChanged || endChanged)) {
+        } else if (datesSetId && (startChanged || endChanged || newTargeting)) {
           await metaService.updateAdSet(token, datesSetId, {
+            ...(newTargeting ? { targeting: newTargeting } : {}),
             ...(startChanged
               ? { startTime: metaStartTime(parseDate(startDate), existing.adAccount.timezone) }
               : {}),
@@ -512,12 +531,13 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
         }
         // A write that worked clears an earlier Meta security-check flag.
         await noteMetaWrite(existing.adAccount, null);
-        if (datesSetId && (startChanged || endChanged)) {
+        if (datesSetId && (startChanged || endChanged || newTargeting)) {
           await prisma.adSet.updateMany({
             where: { campaignId: existing.id, externalId: datesSetId },
             data: {
               ...(startChanged ? { startTime: parseDate(startDate) } : {}),
               ...(endChanged ? { endTime: parseDate(endDate) } : {}),
+              ...(newTargeting ? { targeting: newTargeting as unknown as Prisma.InputJsonValue } : {}),
             },
           });
         }
@@ -554,7 +574,7 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
 });
 
 /**
- * POST /campaigns/:id/duplicate  { name?, budget? }
+ * POST /campaigns/:id/duplicate  { name?, budget?, audienceId?, startDate?, endDate? }
  *
  * Copies a campaign as a local DRAFT in the same ad account — nothing is
  * created on the platform until the copy is published, so a duplicate never
@@ -585,6 +605,21 @@ router.post("/:id/duplicate", async (req: Request, res: Response, next: NextFunc
     }
     const now = Date.now();
     const keepFuture = (d: Date | null) => (d && d.getTime() > now ? d : null);
+    // A saved audience for the copy (its targeting too, as the wizard would).
+    const audienceId = await parseAudienceId(req.body?.audienceId, workspace.id);
+    const audience = audienceId ? await prisma.audience.findUnique({ where: { id: audienceId }, select: { id: true, targeting: true } }) : null;
+    // Synced from Ads Manager: the targeting is on its ad set, not the campaign.
+    let targeting = source.targeting;
+    if (targeting === null && !audience) {
+      const sets = await prisma.adSet.findMany({ where: { campaignId: source.id, targeting: { not: Prisma.AnyNull } }, select: { targeting: true }, take: 2 });
+      if (sets.length === 1) targeting = sets[0].targeting;
+    }
+    if (audience) targeting = audience.targeting;
+    const startDate = req.body?.startDate !== undefined ? parseDate(req.body.startDate) : keepFuture(source.startDate);
+    const endDate = req.body?.endDate !== undefined ? parseDate(req.body.endDate) : keepFuture(source.endDate);
+    if (startDate && endDate && endDate <= startDate) {
+      return res.status(400).json({ error: "The end date has to be after the start date." });
+    }
 
     const copy = await prisma.campaign.create({
       data: {
@@ -596,9 +631,10 @@ router.post("/:id/duplicate", async (req: Request, res: Response, next: NextFunc
         objective: source.objective,
         budget: copyBudget,
         budgetType: source.budgetType,
-        startDate: keepFuture(source.startDate),
-        endDate: keepFuture(source.endDate),
-        targeting: source.targeting === null ? Prisma.JsonNull : (source.targeting as Prisma.InputJsonValue),
+        startDate,
+        endDate,
+        targeting: targeting === null ? Prisma.JsonNull : (targeting as Prisma.InputJsonValue),
+        ...(audience ? { audienceId: audience.id } : {}),
       },
       include: { adAccount: { select: AD_ACCOUNT_PUBLIC_SELECT } },
     });

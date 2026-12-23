@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { AlertTriangle, CalendarRange, Clock, PauseCircle, PlayCircle, RotateCcw, RefreshCw, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowRight, CalendarRange, Clock, Copy, ImagePlus, PauseCircle, PlayCircle, Rocket, RotateCcw, RefreshCw, Users, Wallet } from "lucide-react";
 import type { CommandItem, CommandView } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, Pill, PlatformBadge, type PillTone, type PlatformKey } from "@/components/app/ui";
@@ -15,7 +15,16 @@ import { Button, Card, Pill, PlatformBadge, type PillTone, type PlatformKey } fr
 
 export type CommandAction = "confirm" | "retry" | "cancel" | "undo" | "edit";
 
-const ICON: Record<CommandItem["type"], typeof Wallet> = { pause: PauseCircle, resume: PlayCircle, update_budget: Wallet, update_schedule: CalendarRange };
+const ICON: Record<CommandItem["type"], typeof Wallet> = {
+  pause: PauseCircle,
+  resume: PlayCircle,
+  update_budget: Wallet,
+  update_schedule: CalendarRange,
+  launch_campaign: Rocket,
+  attach_creative: ImagePlus,
+  set_audience: Users,
+  duplicate_campaign: Copy,
+};
 
 const ITEM: Record<CommandItem["status"], { label: string; tone: PillTone }> = {
   ready: { label: "Ready", tone: "brand" },
@@ -59,7 +68,9 @@ function heading(c: CommandView) {
   }
 }
 
-function ItemRow({ it }: { it: CommandItem }) {
+type NextStep = NonNullable<CommandItem["next"]>;
+
+function ItemRow({ it, onNext }: { it: CommandItem; onNext?: (n: NextStep) => void }) {
   const Icon = ICON[it.type];
   const s = ITEM[it.status];
   return (
@@ -114,6 +125,20 @@ function ItemRow({ it }: { it: CommandItem }) {
             {n}
           </span>
         ))}
+        {it.status === "done" && (it.link || (it.next && onNext)) && (
+          <span className="mt-1 flex flex-wrap items-center gap-2">
+            {it.next && onNext && (
+              <Button variant="secondary" size="sm" icon={<ArrowRight size={15} />} onClick={() => onNext(it.next!)}>
+                {it.next.label}
+              </Button>
+            )}
+            {it.link && (
+              <Link href={it.link.href} className="flex min-h-[36px] items-center px-1 text-sm font-semibold text-brand no-underline hover:underline">
+                {it.link.label}
+              </Link>
+            )}
+          </span>
+        )}
       </div>
     </li>
   );
@@ -123,6 +148,7 @@ export function CommandResult({
   cmd,
   busy,
   onAction,
+  onNext,
   canAct,
   flat = false,
 }: {
@@ -130,6 +156,8 @@ export function CommandResult({
   /** The action in flight, if any. */
   busy: CommandAction | null;
   onAction: (a: CommandAction) => void;
+  /** "Launch the copy": put the next command in the box. */
+  onNext?: (n: NextStep) => void;
   /** The person can change campaigns (and this is their command, or they're an owner). */
   canAct: boolean;
   /** In the history list: no card around it. */
@@ -138,6 +166,9 @@ export function CommandResult({
   const h = heading(cmd);
   const ready = cmd.items.filter((i) => i.status === "ready");
   const waiting = ready.length > 0 && ready.every((i) => i.approval);
+  const launches = ready.some((i) => i.type === "launch_campaign");
+  // A launch is "Publish" + "Start" (its id ends in "s"); kept paused, it's only the publish.
+  const starts = ready.some((i) => i.type === "launch_campaign" && i.id.endsWith("s"));
   const body = (
     <>
       {!flat && (
@@ -148,7 +179,7 @@ export function CommandResult({
       )}
       <ul className="m-0 list-none p-0">
         {cmd.items.map((it) => (
-          <ItemRow key={it.id} it={it} />
+          <ItemRow key={it.id} it={it} onNext={canAct ? onNext : undefined} />
         ))}
       </ul>
       {canAct && (cmd.status === "PREVIEW" || cmd.canRetry || cmd.canUndo || cmd.status === "RUNNING") && (
@@ -156,7 +187,7 @@ export function CommandResult({
           {cmd.status === "PREVIEW" || cmd.status === "RUNNING" ? (
             <>
               <Button variant="primary" onClick={() => onAction("confirm")} loading={busy === "confirm" || cmd.status === "RUNNING"} disabled={!ready.length || (busy !== null && busy !== "confirm")}>
-                {waiting ? "Send for approval" : ready.length > 1 ? `Confirm ${ready.length} changes` : "Confirm"}
+                {waiting ? "Send for approval" : launches ? (starts ? "Confirm and launch" : "Confirm and publish") : ready.length > 1 ? `Confirm ${ready.length} changes` : "Confirm"}
               </Button>
               {!cmd.undoOfId && (
                 <Button variant="secondary" onClick={() => onAction("edit")} disabled={busy !== null || cmd.status === "RUNNING"}>

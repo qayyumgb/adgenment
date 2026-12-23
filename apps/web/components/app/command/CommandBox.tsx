@@ -1,17 +1,18 @@
 "use client";
 
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
-import { ArrowUp, X } from "lucide-react";
-import { useApiClient, type MentionCampaign } from "@/lib/api";
+import { ArrowUp, Film, Image as ImageIcon, LayoutGrid, Type, Users, X } from "lucide-react";
+import { useApiClient, type CreativeType, type MentionKind } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { PlatformBadge, type PlatformKey } from "@/components/app/ui";
 
 /**
- * The Command input: plain text, and "/" to pick a campaign. A picked
- * campaign stays in the text as "/Name" and is listed as a chip below, holding
- * its id, so Advertix never has to guess which campaign was meant. Enter
- * sends, Shift+Enter adds a line.
+ * The Command input: plain text, "/" to pick a campaign, "@" a creative and
+ * "#" a saved audience. A picked item stays in the text ("/Winter Sale",
+ * "@Snow Banner", "#UK 25-40") and is listed as a chip below, holding its id,
+ * so Advertix never has to guess what was meant. Enter sends, Shift+Enter
+ * adds a line.
  */
 
 export type CommandBoxHandle = {
@@ -20,30 +21,60 @@ export type CommandBoxHandle = {
   fill: (text: string, caret?: number) => void;
 };
 
-type Query = { start: number; text: string };
+/** Something picked with "/", "@" or "#". */
+export type Picked = {
+  id: string;
+  name: string;
+  kind: MentionKind;
+  /** Campaigns: their platform, for the badge. */
+  platform?: string | null;
+  /** Creatives: image, video… for the icon. */
+  creativeType?: CreativeType;
+};
+
+export const MARK: Record<MentionKind, string> = { campaign: "/", creative: "@", audience: "#" };
+const KIND_OF: Record<string, MentionKind> = { "/": "campaign", "@": "creative", "#": "audience" };
+const NOUN: Record<MentionKind, string> = { campaign: "campaign", creative: "creative", audience: "audience" };
+
+type Query = { start: number; text: string; kind: MentionKind };
+type Row = Picked & { sub: string };
 
 const STATUS_WORD: Record<string, string> = { ACTIVE: "Active", PAUSED: "Paused", DRAFT: "Draft", ENDED: "Ended" };
 
-/** The "/…" being typed at the caret, if any. */
-function queryAt(value: string, caret: number, picked: MentionCampaign[]): Query | null {
+/** The "/…", "@…" or "#…" being typed at the caret, if any. */
+function queryAt(value: string, caret: number, picked: Picked[]): Query | null {
   const before = value.slice(0, caret);
-  const slash = before.lastIndexOf("/");
-  if (slash < 0) return null;
-  if (slash > 0 && !/\s/.test(before[slash - 1])) return null;
-  const text = before.slice(slash + 1);
+  const at = Math.max(before.lastIndexOf("/"), before.lastIndexOf("@"), before.lastIndexOf("#"));
+  if (at < 0) return null;
+  // Only at the start of a word, so links ("https://…") and emails don't open the list.
+  if (at > 0 && !/\s/.test(before[at - 1])) return null;
+  const kind = KIND_OF[before[at]];
+  const text = before.slice(at + 1);
   if (text.length > 40 || /\n/.test(text) || text.split(" ").length > 4) return null;
-  // Already a picked campaign ("/Winter Sale …"): not a new search.
-  if (picked.some((m) => value.slice(slash + 1).startsWith(m.name) && text.length >= m.name.length)) return null;
-  return { start: slash, text };
+  // Already a picked item ("/Winter Sale …"): not a new search.
+  if (picked.some((m) => m.kind === kind && value.slice(at + 1).startsWith(m.name) && text.length >= m.name.length)) return null;
+  return { start: at, text, kind };
 }
+
+export function PickedIcon({ item, size = 20 }: { item: Pick<Picked, "kind" | "platform" | "creativeType">; size?: number }) {
+  if (item.kind === "campaign") return <PlatformBadge platform={(item.platform ?? "META") as PlatformKey} size={size as 20 | 22} />;
+  const Icon = item.kind === "audience" ? Users : item.creativeType === "VIDEO" ? Film : item.creativeType === "CAROUSEL" ? LayoutGrid : item.creativeType === "TEXT" ? Type : ImageIcon;
+  return (
+    <span className="flex flex-none items-center justify-center rounded-full bg-surface-3 text-ink-2" style={{ width: size, height: size }} aria-hidden="true">
+      <Icon size={Math.round(size * 0.6)} />
+    </span>
+  );
+}
+
+const CREATIVE_WORD: Record<string, string> = { IMAGE: "Image", VIDEO: "Video", CAROUSEL: "Carousel", TEXT: "Text" };
 
 export const CommandBox = forwardRef<
   CommandBoxHandle,
   {
     value: string;
     onChange: (v: string) => void;
-    mentions: MentionCampaign[];
-    onMentionsChange: (m: MentionCampaign[]) => void;
+    mentions: Picked[];
+    onMentionsChange: (m: Picked[]) => void;
     onSubmit: () => void;
     busy?: boolean;
     disabled?: boolean;
@@ -57,7 +88,7 @@ export const CommandBox = forwardRef<
   const listId = useId();
   const [query, setQuery] = useState<Query | null>(null);
   const [dismissed, setDismissed] = useState<number | null>(null);
-  const [results, setResults] = useState<MentionCampaign[]>([]);
+  const [results, setResults] = useState<Row[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState(false);
   const [active, setActive] = useState(0);
@@ -80,8 +111,7 @@ export const CommandBox = forwardRef<
         el.focus();
         const at = caret ?? text.length;
         el.setSelectionRange(at, at);
-        const q = queryAt(text, at, mentions);
-        setQuery(q);
+        setQuery(queryAt(text, at, mentions));
       });
     },
   }));
@@ -94,17 +124,41 @@ export const CommandBox = forwardRef<
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [value]);
 
-  // Campaign search for the "/…" being typed.
+  // Search for the "/…", "@…" or "#…" being typed.
   const q = query?.text ?? null;
+  const kind = query?.kind ?? null;
   useEffect(() => {
-    if (q === null) return;
+    if (q === null || kind === null) return;
     let live = true;
     setSearching(true);
     setSearchError(false);
+    const load = async (): Promise<Row[]> => {
+      if (kind === "creative") {
+        const r = await api.mentionCreatives(q.trim(), clientId);
+        return r.creatives.map((c) => ({
+          id: c.id,
+          name: c.name,
+          kind,
+          creativeType: c.type,
+          sub: [c.clientName ?? "Shared", CREATIVE_WORD[c.type] ?? c.type, !c.ready ? (c.type === "VIDEO" ? "Not uploaded to Meta yet" : "No image") : c.hasText ? "Has ad text" : null].filter(Boolean).join(" · "),
+        }));
+      }
+      if (kind === "audience") {
+        const r = await api.mentionAudiences(q.trim(), clientId);
+        return r.audiences.map((a) => ({ id: a.id, name: a.name, kind, sub: [a.clientName ?? "Shared", a.summary].filter(Boolean).join(" · ") }));
+      }
+      const r = await api.mentionCampaigns(q.trim(), clientId);
+      return r.campaigns.map((c) => ({
+        id: c.id,
+        name: c.name,
+        kind,
+        platform: c.platform,
+        sub: [c.clientName, STATUS_WORD[c.status] ?? c.status, c.budget > 0 ? `${fmtMoney(c.budget, c.currency)}${c.budgetType === "DAILY" ? " a day" : " total"}` : null].filter(Boolean).join(" · "),
+      }));
+    };
     const t = setTimeout(() => {
-      api
-        .mentionCampaigns(q.trim(), clientId)
-        .then((r) => live && (setResults(r.campaigns), setActive(0)))
+      load()
+        .then((rows) => live && (setResults(rows), setActive(0)))
         .catch(() => live && setSearchError(true))
         .finally(() => live && setSearching(false));
     }, 150);
@@ -112,18 +166,21 @@ export const CommandBox = forwardRef<
       live = false;
       clearTimeout(t);
     };
-  }, [q, clientId, api]);
+  }, [q, kind, clientId, api]);
 
   const open = query !== null && !disabled;
 
-  const pick = (c: MentionCampaign) => {
+  const pick = (row: Row) => {
     const el = area.current;
     if (!el || !query) return;
     const caret = el.selectionStart ?? value.length;
-    const insert = `/${c.name} `;
+    const insert = `${MARK[row.kind]}${row.name} `;
     const next = value.slice(0, query.start) + insert + value.slice(caret).replace(/^ /, "");
     onChange(next);
-    if (!mentions.some((m) => m.id === c.id)) onMentionsChange([...mentions, c]);
+    if (!mentions.some((m) => m.id === row.id)) {
+      const { sub: _sub, ...picked } = row;
+      onMentionsChange([...mentions, picked]);
+    }
     setQuery(null);
     requestAnimationFrame(() => {
       el.focus();
@@ -132,9 +189,9 @@ export const CommandBox = forwardRef<
     });
   };
 
-  const unlink = (c: MentionCampaign) => {
-    onMentionsChange(mentions.filter((m) => m.id !== c.id));
-    onChange(value.split(`/${c.name}`).join(c.name));
+  const unlink = (m: Picked) => {
+    onMentionsChange(mentions.filter((x) => x.id !== m.id));
+    onChange(value.split(`${MARK[m.kind]}${m.name}`).join(m.name));
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -162,7 +219,8 @@ export const CommandBox = forwardRef<
     }
   };
 
-  const linked = mentions.filter((m) => value.includes(`/${m.name}`));
+  const linked = mentions.filter((m) => value.includes(`${MARK[m.kind]}${m.name}`));
+  const noun = query ? NOUN[query.kind] : "campaign";
 
   return (
     <div className="relative">
@@ -181,7 +239,7 @@ export const CommandBox = forwardRef<
           aria-activedescendant={open && results[active] ? `${listId}-${active}` : undefined}
           onChange={(e) => {
             onChange(e.target.value);
-            if (dismissed !== null && !e.target.value.includes("/")) setDismissed(null);
+            if (dismissed !== null && !/[/@#]/.test(e.target.value)) setDismissed(null);
             requestAnimationFrame(() => sync(e.target.value));
           }}
           onKeyDown={onKeyDown}
@@ -203,10 +261,10 @@ export const CommandBox = forwardRef<
       </div>
 
       {linked.length > 0 && (
-        <ul aria-label="Picked campaigns" className="m-0 mt-2 flex list-none flex-wrap gap-1.5 p-0">
+        <ul aria-label="Picked items" className="m-0 mt-2 flex list-none flex-wrap gap-1.5 p-0">
           {linked.map((m) => (
             <li key={m.id} className="flex min-h-[36px] max-w-full items-center gap-1.5 rounded-full border border-line bg-surface-2 py-1 pl-1.5 pr-1 text-sm">
-              <PlatformBadge platform={m.platform as PlatformKey} size={20} />
+              <PickedIcon item={m} />
               <span className="min-w-0 truncate font-medium">{m.name}</span>
               <button type="button" onClick={() => unlink(m)} aria-label={`Unlink ${m.name}`} className="flex h-7 w-7 flex-none items-center justify-center rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink">
                 <X size={14} />
@@ -220,33 +278,31 @@ export const CommandBox = forwardRef<
         <div
           id={listId}
           role="listbox"
-          aria-label="Campaigns"
+          aria-label={`${noun[0].toUpperCase()}${noun.slice(1)}s`}
           className="absolute inset-x-0 top-full z-30 mt-2 max-h-[320px] overflow-y-auto rounded-card border border-line bg-surface p-1.5 shadow-pop max-[599px]:bottom-full max-[599px]:top-auto max-[599px]:mb-2 max-[599px]:mt-0"
         >
           {searching && !results.length ? (
-            <p className="m-0 px-3 py-3 text-sm text-ink-2">Searching campaigns…</p>
+            <p className="m-0 px-3 py-3 text-sm text-ink-2">Searching {noun}s…</p>
           ) : searchError ? (
-            <p className="m-0 px-3 py-3 text-sm text-neg">Couldn&apos;t load campaigns. Keep typing to try again.</p>
+            <p className="m-0 px-3 py-3 text-sm text-neg">Couldn&apos;t load {noun}s. Keep typing to try again.</p>
           ) : !results.length ? (
-            <p className="m-0 px-3 py-3 text-sm text-ink-2">{query?.text.trim() ? `No campaign matches “${query.text.trim()}”.` : "No campaigns yet."}</p>
+            <p className="m-0 px-3 py-3 text-sm text-ink-2">{query?.text.trim() ? `No ${noun} matches “${query.text.trim()}”.` : `No ${noun}s yet.`}</p>
           ) : (
-            results.map((c, i) => (
+            results.map((row, i) => (
               <div
-                key={c.id}
+                key={row.id}
                 id={`${listId}-${i}`}
                 role="option"
                 aria-selected={i === active}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => pick(c)}
+                onClick={() => pick(row)}
                 onMouseMove={() => setActive(i)}
                 className={cn("flex min-h-[48px] cursor-pointer items-center gap-3 rounded-ctl px-3 py-2", i === active ? "bg-brand-soft text-brand-ink" : "text-ink")}
               >
-                <PlatformBadge platform={c.platform as PlatformKey} size={22} />
+                <PickedIcon item={row} size={22} />
                 <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                  <span className="truncate text-sm font-medium">{c.name}</span>
-                  <span className={cn("truncate text-[13px]", i === active ? "text-brand-ink" : "text-ink-2")}>
-                    {[c.clientName, STATUS_WORD[c.status] ?? c.status, c.budget > 0 ? `${fmtMoney(c.budget, c.currency)}${c.budgetType === "DAILY" ? " a day" : " total"}` : null].filter(Boolean).join(" · ")}
-                  </span>
+                  <span className="truncate text-sm font-medium">{row.name}</span>
+                  <span className={cn("truncate text-[13px]", i === active ? "text-brand-ink" : "text-ink-2")}>{row.sub}</span>
                 </span>
               </div>
             ))
