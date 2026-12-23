@@ -137,8 +137,8 @@ export interface CommandMention {
   id: string;
   kind: MentionKind;
 }
-export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED";
-export type CommandItemStatus = "ready" | "blocked" | "skipped" | "running" | "done" | "failed" | "waiting";
+export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED" | "SCHEDULED";
+export type CommandItemStatus = "ready" | "blocked" | "skipped" | "running" | "done" | "failed" | "waiting" | "scheduled" | "cancelled";
 export interface CommandItem {
   id: string;
   type: "pause" | "resume" | "update_budget" | "update_schedule" | "launch_campaign" | "attach_creative" | "set_audience" | "duplicate_campaign" | "create_creative" | "create_audience" | "create_campaign";
@@ -162,6 +162,8 @@ export interface CommandItem {
   link: { href: string; label: string } | null;
   /** After it ran: the obvious next command, ready to fill in. */
   next: { label: string; text: string; mentions: { id: string; name: string; kind: MentionKind }[] } | null;
+  /** When it runs, if not straight away (ISO). */
+  runAt?: string | null;
 }
 export interface CommandView {
   id: string;
@@ -2223,7 +2225,7 @@ export function useApiClient() {
     mentionCampaigns: (q: string, clientId?: string | null) => apiFetch<{ campaigns: MentionCampaign[] }>(`/commands/mentions${buildQuery({ q: q || undefined, clientId: clientId ?? undefined })}`),
     mentionCreatives: (q: string, clientId?: string | null) => apiFetch<{ creatives: MentionCreative[] }>(`/commands/mentions${buildQuery({ kind: "creative", q: q || undefined, clientId: clientId ?? undefined })}`),
     mentionAudiences: (q: string, clientId?: string | null) => apiFetch<{ audiences: MentionAudience[] }>(`/commands/mentions${buildQuery({ kind: "audience", q: q || undefined, clientId: clientId ?? undefined })}`),
-    parseCommand: (data: { text?: string; answer?: string; commandId?: string; mentions: CommandMention[]; clientId?: string | null; created?: CommandMention }) =>
+    parseCommand: (data: { text?: string; answer?: string; commandId?: string; mentions: CommandMention[]; clientId?: string | null; created?: CommandMention; tz?: string }) =>
       apiFetch<{ command: CommandView }>("/commands/parse", { method: "POST", body: JSON.stringify(data) }),
     commandAction: (id: string, action: "confirm" | "retry" | "cancel" | "undo") => apiFetch<{ command: CommandView }>(`/commands/${id}/${action}`, { method: "POST" }),
     getAutopilot: () => apiFetch<AutopilotSettings>("/automation/autopilot"),

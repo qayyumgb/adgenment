@@ -37,6 +37,8 @@ const ITEM: Record<CommandItem["status"], { label: string; tone: PillTone }> = {
   done: { label: "Done", tone: "pos" },
   failed: { label: "Failed", tone: "neg" },
   waiting: { label: "Waiting for approval", tone: "warn" },
+  scheduled: { label: "Scheduled", tone: "brand" },
+  cancelled: { label: "Cancelled", tone: "muted" },
 };
 
 export const COMMAND_STATUS: Record<CommandView["status"], { label: string; tone: PillTone }> = {
@@ -49,6 +51,7 @@ export const COMMAND_STATUS: Record<CommandView["status"], { label: string; tone
   WAITING: { label: "Waiting for approval", tone: "warn" },
   CANCELLED: { label: "Cancelled", tone: "muted" },
   UNSUPPORTED: { label: "Can't do that yet", tone: "muted" },
+  SCHEDULED: { label: "Scheduled", tone: "brand" },
 };
 
 function heading(c: CommandView) {
@@ -64,6 +67,8 @@ function heading(c: CommandView) {
       return { title: "Some changes didn't go through", sub: "The others are done. Retry the failed ones, or fix them on the campaign." };
     case "FAILED":
       return { title: "Nothing changed", sub: "The platform didn't accept these changes. See why below." };
+    case "SCHEDULED":
+      return { title: "Scheduled", sub: "Each change runs at its time, checked again then. Keep this page or close it; it runs either way." };
     case "WAITING":
       return { title: "Sent for approval", sub: "An owner sees each change in Activity › Approvals; you'll get an email when it's decided." };
     default:
@@ -172,6 +177,9 @@ export function CommandResult({
   const launches = ready.some((i) => i.type === "launch_campaign");
   // A launch is "Publish" + "Start" (its id ends in "s"); kept paused, it's only the publish.
   const starts = ready.some((i) => i.type === "launch_campaign" && i.id.endsWith("s"));
+  // Every change is for later: confirming schedules them.
+  const later = ready.length > 0 && ready.every((i) => i.runAt);
+  const scheduled = cmd.status === "SCHEDULED" && cmd.items.some((i) => i.status === "scheduled");
   const body = (
     <>
       {!flat && (
@@ -185,12 +193,12 @@ export function CommandResult({
           <ItemRow key={it.id} it={it} onNext={canAct ? onNext : undefined} />
         ))}
       </ul>
-      {canAct && (cmd.status === "PREVIEW" || cmd.canRetry || cmd.canUndo || cmd.status === "RUNNING") && (
+      {canAct && (cmd.status === "PREVIEW" || cmd.canRetry || cmd.canUndo || cmd.status === "RUNNING" || scheduled) && (
         <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3 sm:px-5 max-[599px]:[&>*]:flex-1">
           {cmd.status === "PREVIEW" || cmd.status === "RUNNING" ? (
             <>
               <Button variant="primary" onClick={() => onAction("confirm")} loading={busy === "confirm" || cmd.status === "RUNNING"} disabled={!ready.length || (busy !== null && busy !== "confirm")}>
-                {waiting ? "Send for approval" : launches ? (starts ? "Confirm and launch" : "Confirm and publish") : ready.length > 1 ? `Confirm ${ready.length} changes` : "Confirm"}
+                {later ? (ready.length > 1 ? `Schedule ${ready.length} changes` : "Schedule") : waiting ? "Send for approval" : launches ? (starts ? "Confirm and launch" : "Confirm and publish") : ready.length > 1 ? `Confirm ${ready.length} changes` : "Confirm"}
               </Button>
               {!cmd.undoOfId && (
                 <Button variant="secondary" onClick={() => onAction("edit")} disabled={busy !== null || cmd.status === "RUNNING"}>
@@ -211,6 +219,11 @@ export function CommandResult({
               {cmd.canUndo && (
                 <Button variant="secondary" icon={<RotateCcw size={15} />} onClick={() => onAction("undo")} loading={busy === "undo"} disabled={busy !== null && busy !== "undo"}>
                   Undo
+                </Button>
+              )}
+              {scheduled && (
+                <Button variant="ghost" onClick={() => onAction("cancel")} loading={busy === "cancel"} disabled={busy !== null && busy !== "cancel"}>
+                  Cancel scheduled
                 </Button>
               )}
             </>

@@ -11,6 +11,7 @@ import { daypartTick, startDaypartScheduler } from "./dayparting.service";
 import { retentionTick, startRetentionScheduler } from "./retention.service";
 import { cleanupDesigns, startDesignCleanupScheduler } from "./designs.service";
 import { billingReconcileTick, startBillingReconcileScheduler } from "./billing.service";
+import { runScheduledCommands, startCommandScheduler } from "./command.service";
 import { startSyncScheduler, syncQueues, syncSchedulerEnabled, syncTick } from "./sync-scheduler.service";
 
 /**
@@ -30,6 +31,8 @@ export const RECURRING: Recurring[] = [
   { name: "sync-due-accounts", cron: "7,22,37,52 * * * *", enabled: syncSchedulerEnabled(), run: syncTick, timer: startSyncScheduler, expireInMinutes: 10 },
   // Held changes past 24 hours (Approvals, C1).
   { name: "approval-timeouts", cron: "*/10 * * * *", enabled: on("APPROVALS_TIMEOUT_ENABLED"), run: runApprovalTimeouts, timer: startApprovalScheduler, expireInMinutes: 10 },
+  // Advertix Command changes scheduled for a time ("resume /X at 1:10 AM"), checked every minute.
+  { name: "command-schedule", cron: "* * * * *", enabled: on("COMMAND_SCHEDULE_ENABLED"), run: () => runScheduledCommands(), timer: startCommandScheduler, expireInMinutes: 5 },
   // Email alerts and the morning briefing (A14, C12); nothing is sent without RESEND_API_KEY.
   { name: "email-alerts", cron: "0 * * * *", enabled: on("NOTIFICATIONS_ENABLED"), run: notificationsTick, timer: startNotificationScheduler },
   // Scheduled client reports (C4b), 09:00 workspace time.

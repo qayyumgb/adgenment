@@ -86,7 +86,7 @@ export default function CommandPage() {
     try {
       const { command } = asking
         ? await api.parseCommand({ commandId: current!.id, answer: value, mentions: picked, ...(made ? { created: { id: made.id, kind: made.kind } } : {}) })
-        : await api.parseCommand({ text: value, mentions: picked, clientId });
+        : await api.parseCommand({ text: value, mentions: picked, clientId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone });
       if (!asking) setLastInput({ text, mentions });
       setCurrent(command);
       setText("");
@@ -114,14 +114,17 @@ export default function CommandPage() {
       return;
     }
     setBusy(a);
-    if (a === "confirm") setCurrent({ ...cmd, status: "RUNNING", items: cmd.items.map((i) => (i.status === "ready" ? { ...i, status: "running" } : i)) });
+    if (a === "confirm") setCurrent({ ...cmd, status: "RUNNING", items: cmd.items.map((i) => (i.status === "ready" && !i.runAt ? { ...i, status: "running" } : i)) });
     try {
       const { command } = await api.commandAction(cmd.id, a);
-      if (a === "cancel") setCurrent(null);
+      // A scheduled command stays in view once cancelled, with what already ran.
+      if (a === "cancel") setCurrent((c) => (cmd.status === "SCHEDULED" && c?.id === cmd.id ? command : c?.id === cmd.id ? null : c));
       else setCurrent(command);
+      if (a === "cancel" && cmd.status === "SCHEDULED") toast.success("Cancelled. Nothing else runs.");
       if (a === "undo") requestAnimationFrame(() => top.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
       if (a === "confirm" || a === "retry") {
-        if (command.status === "DONE") toast.success(command.items.filter((i) => i.status === "done").length > 1 ? "Changes made." : "Change made.");
+        if (command.status === "SCHEDULED") toast.success(command.items.some((i) => i.status === "done") ? "Done, and the rest is scheduled." : "Scheduled.");
+        else if (command.status === "DONE") toast.success(command.items.filter((i) => i.status === "done").length > 1 ? "Changes made." : "Change made.");
         else if (command.status === "WAITING") toast.success("Sent to an owner for approval.");
         else if (command.status === "PARTIAL") toast.error("Some changes didn't go through.");
         else if (command.status === "FAILED") toast.error("Nothing changed. See why below.");
