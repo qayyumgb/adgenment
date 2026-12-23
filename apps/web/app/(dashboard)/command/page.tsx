@@ -55,8 +55,8 @@ export default function CommandPage() {
   const [open, setOpen] = useState<string | null>(null);
   /** The tapped choice being sent. */
   const [choosing, setChoosing] = useState<string | null>(null);
-  /** The create panel that's open (V3). */
-  const [creating, setCreating] = useState<CommandCreateOffer | null>(null);
+  /** The create modal that's open: for a command's question, or "Create new…" under a chip. */
+  const [creating, setCreating] = useState<{ offer: CommandCreateOffer; source: "command" | "pick" } | null>(null);
 
   const history = useApi((c) => c.getCommands(clientId), [clientId], { key: "commands", keepPrevious: true });
 
@@ -170,7 +170,7 @@ export default function CommandPage() {
                       <Button
                         variant="primary"
                         icon={current.create.kind === "campaign" ? <FilePlus size={16} /> : <Sparkles size={16} />}
-                        onClick={() => setCreating(current.create)}
+                        onClick={() => setCreating({ offer: current.create!, source: "command" })}
                         disabled={busy !== null}
                         loading={busy === "parse" && choosing !== null && !current.options.some((o) => (o.id ?? o.label) === choosing)}
                       >
@@ -244,6 +244,7 @@ export default function CommandPage() {
               busy={busy === "parse"}
               disabled={!canEdit}
               clientId={clientId}
+              onCreate={(kind, q) => setCreating({ offer: { kind, name: q || null, brief: q || null, clientId }, source: "pick" })}
               label={asking ? "Your answer" : "Command"}
               placeholder={asking ? "Type your answer…" : "e.g. Pause /Winter Sale, or launch /Spring Promo with @Banner"}
             />
@@ -328,12 +329,16 @@ export default function CommandPage() {
       </PageBody>
       {creating && (
         <CreateSheet
-          offer={creating}
+          offer={creating.offer}
+          source={creating.source}
           fallbackClientId={clientId}
           onClose={() => setCreating(null)}
-          onCreated={(item) => {
+          onCreated={(items) => {
+            const via = creating.source;
             setCreating(null);
-            void send(undefined, item);
+            // A command's question: the new item is the answer. From a chip: it goes into the box.
+            if (via === "command" && items[0]) void send(undefined, items[0]);
+            else box.current?.insert(items.map((i) => ({ id: i.id, name: i.name, kind: i.kind, platform: i.platform ?? (i.kind === "campaign" ? "META" : null) })));
           }}
         />
       )}

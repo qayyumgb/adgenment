@@ -73,6 +73,12 @@ export default function AudiencesPage() {
   const [types, setTypes] = useState<string[]>([]);
   const [sources, setSources] = useState<string[]>([]);
   const [dialog, setDialog] = useState<{ tab: DialogTab; editing: AudienceBoardItem | null; seedKey: string | null } | null>(null);
+  // ?create=build (Command's "Create manually"): open the dialog on "Build it".
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("create") !== "build") return;
+    window.history.replaceState(null, "", window.location.pathname);
+    setDialog({ tab: "build", editing: null, seedKey: null });
+  }, []);
   const [busy, setBusy] = useState<string | null>(null);
 
   const items = useMemo(() => board.data?.items ?? [], [board.data]);

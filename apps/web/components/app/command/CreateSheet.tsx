@@ -3,38 +3,52 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import toast from "react-hot-toast";
+import { useUser } from "@clerk/nextjs";
 import { useApi } from "@/hooks/useApi";
-import { useApiClient, type CommandCreateOffer, type MentionKind } from "@/lib/api";
+import { useApiClient, type CommandCreateOffer, type MentionKind, type PlannerStarter } from "@/lib/api";
 import { currencySymbol } from "@/lib/money";
-import { Button, Dialog, Drawer, Segmented, Skeleton, useConfirm } from "@/components/app/ui";
+import { Button, ButtonLink, Dialog, Segmented, Skeleton, useConfirm } from "@/components/app/ui";
 import { Studio } from "@/components/app/creatives/Studio";
 import { AudienceDialog } from "@/components/app/audiences/AudienceDialog";
+import { useAccess } from "@/components/app/team/access";
+import { ChatPanel } from "@/components/app/planner/Chat";
+import { PlanPlaceholder, PlanView } from "@/components/app/planner/PlanView";
+import { refinements } from "@/components/app/planner/format";
+import { usePlanner } from "@/components/app/planner/usePlanner";
 
 /**
- * Command V3: make what a command needs and doesn't have yet, with the flow
- * Advertix already has for it, prefilled from the command's words. A creative
- * opens the creative studio in a side panel; an audience opens the audience
- * drafter ("Describe it"); a campaign opens a short new-draft form. Saving
- * hands the new item back to the command, which carries on with it.
+ * Make what a command needs, in a modal, with the AI flow Advertix already has
+ * for it: a creative in the creative studio, an audience in the audience
+ * drafter ("Describe it"), a campaign in the AI Planner (from the Campaigns
+ * chip) or a short new-draft form prefilled from the command (when a command
+ * asks for a new campaign). Each has "Create manually", which opens that
+ * item's own page. Saving hands the new item back to the command.
  */
 
-export type Created = { id: string; name: string; kind: MentionKind };
+export type Created = { id: string; name: string; kind: MentionKind; platform?: string | null };
+
+/** Where "Create manually" goes. */
+const MANUAL: Record<MentionKind, string> = { campaign: "/campaigns/new", creative: "/creatives?upload=1", audience: "/audiences?create=build" };
 
 export function CreateSheet({
   offer,
+  source = "command",
   fallbackClientId,
   onClose,
   onCreated,
 }: {
   offer: CommandCreateOffer;
+  /** "command": a command asked for it; "pick": "Create new…" under a chip. */
+  source?: "command" | "pick";
   /** The client in scope, when the command didn't say. */
   fallbackClientId: string | null;
   onClose: () => void;
-  onCreated: (item: Created) => void;
+  /** One item, or several (a plan can make more than one draft). */
+  onCreated: (items: Created[]) => void;
 }) {
   const clientId = offer.clientId ?? fallbackClientId;
   const start = offer.brief ?? offer.name ?? "";
-  if (offer.kind === "creative") return <CreativePanel clientId={clientId} prompt={start} onClose={onClose} onCreated={(c) => onCreated({ ...c, kind: "creative" })} />;
+  if (offer.kind === "creative") return <CreativePanel clientId={clientId} prompt={start} onClose={onClose} onCreated={(c) => onCreated([{ ...c, kind: "creative" }])} />;
   if (offer.kind === "audience")
     return (
       <AudienceDialog
@@ -46,14 +60,16 @@ export function CreateSheet({
         clientId={clientId}
         initialPrompt={start}
         hideLookalike
+        manualHref={MANUAL.audience}
         onClose={onClose}
-        onSaved={(a) => a && onCreated({ ...a, kind: "audience" })}
+        onSaved={(a) => a && onCreated([{ ...a, kind: "audience" }])}
       />
     );
-  return <NewDraftDialog offer={offer} clientId={clientId} onClose={onClose} onCreated={(c) => onCreated({ ...c, kind: "campaign" })} />;
+  if (source === "pick") return <PlannerModal clientId={clientId} prompt={start} onClose={onClose} onCreated={onCreated} />;
+  return <NewDraftDialog offer={offer} clientId={clientId} onClose={onClose} onCreated={(c) => onCreated([{ ...c, kind: "campaign", platform: "META" }])} />;
 }
 
-/** The creative studio in a side panel (full width on phones). Drafts cost credits, so closing with some asks first. */
+/** The creative studio in a modal (a bottom sheet on phones). Drafts cost credits, so closing with some asks first. */
 function CreativePanel({ clientId, prompt, onClose, onCreated }: { clientId: string | null; prompt: string; onClose: () => void; onCreated: (c: { id: string; name: string }) => void }) {
   const [dirty, setDirty] = useState(false);
   const { confirm, dialog } = useConfirm();
@@ -62,10 +78,126 @@ function CreativePanel({ clientId, prompt, onClose, onCreated }: { clientId: str
     onClose();
   };
   return (
-    <Drawer open onClose={() => void close()} title="New creative" sub="Generate drafts, then pick the one this command uses" width={680}>
+    <Dialog
+      open
+      onClose={() => void close()}
+      title="New creative"
+      sub="Describe the ad and generate drafts with AI, then pick the one to use"
+      width={760}
+      footer={
+        <>
+          <ButtonLink href={MANUAL.creative} variant="ghost" className="mr-auto">
+            Create manually
+          </ButtonLink>
+          <Button variant="secondary" onClick={() => void close()}>
+            Cancel
+          </Button>
+        </>
+      }
+    >
       <Studio embedded board={null} clientId={clientId} clientName={null} initialPrompt={prompt} onClose={() => void close()} onSaved={() => undefined} onCreated={onCreated} onDirtyChange={setDirty} />
       {dialog}
-    </Drawer>
+    </Dialog>
+  );
+}
+
+/**
+ * The AI Planner in a modal: describe the goal, Advertix drafts the
+ * campaigns (saved like any plan), "Create campaigns as drafts" makes them,
+ * and the Meta drafts go into the command.
+ */
+function PlannerModal({ clientId, prompt, onClose, onCreated }: { clientId: string | null; prompt: string; onClose: () => void; onCreated: (items: Created[]) => void }) {
+  const { user } = useUser();
+  const access = useAccess();
+  const canEdit = access.can("edit");
+  const [picked, setPicked] = useState<string | null>(null);
+  const [draft, setDraft] = useState(prompt);
+  const requested = clientId ?? picked;
+  const ctx = useApi((c) => c.getPlannerContext(requested), [requested], { key: "planner-context" });
+  const planClient = requested ?? ctx.data?.client?.id ?? null;
+  const planner = usePlanner({ clientId: planClient });
+
+  const pickClient = (id: string) => {
+    if (id === planClient) return;
+    if (planner.messages.length) planner.reset();
+    setPicked(id);
+  };
+  const onStarter = (s: PlannerStarter) => {
+    if (!clientId && s.clientId !== planClient) {
+      if (planner.messages.length) planner.reset();
+      setPicked(s.clientId);
+    }
+    if (s.send) void planner.send(s.brief, { clientId: s.clientId });
+    else setDraft(s.brief);
+  };
+  const made = planner.created?.created ?? [];
+  const meta = made.filter((c) => c.platform === "META");
+  const clientName = ctx.data?.clients.find((c) => c.id === planClient)?.name ?? null;
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="New campaign"
+      sub="Describe the goal. Advertix plans the campaigns with AI and saves them as paused drafts. Plans are kept in AI Planner."
+      width={1120}
+      footer={
+        <>
+          <ButtonLink href={MANUAL.campaign} variant="ghost" className="mr-auto">
+            Create manually
+          </ButtonLink>
+          {made.length > 0 && !meta.length && <span className="text-sm text-ink-2">Command works with Meta campaigns for now.</span>}
+          <Button variant="secondary" onClick={onClose}>
+            {made.length ? "Close" : "Cancel"}
+          </Button>
+          {meta.length > 0 && (
+            <Button variant="primary" onClick={() => onCreated(meta.map((c) => ({ id: c.id, name: c.name, kind: "campaign", platform: c.platform })))}>
+              {meta.length === 1 ? `Use “${meta[0].name}”` : `Use the ${meta.length} Meta drafts`}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="flex flex-row flex-wrap items-start gap-4">
+        <ChatPanel
+          className="h-[min(620px,64vh)] min-h-[440px] min-[900px]:static"
+          firstName={user?.firstName ?? null}
+          context={ctx.data ?? null}
+          contextLoading={ctx.loading}
+          messages={planner.messages}
+          thinking={planner.thinking}
+          chips={planner.plan ? refinements(planner.plan) : []}
+          usedChips={planner.used}
+          suggestions={planner.suggestions}
+          canEdit={canEdit}
+          cannotReason={access.why("edit")}
+          draft={draft}
+          setDraft={setDraft}
+          onSend={(t) => void planner.send(t)}
+          onChip={(r) => void planner.send(r.message, { chip: r.label })}
+          onRetry={planner.retry}
+          onStarter={onStarter}
+          pickClient={clientId ? null : { value: planClient, onChange: pickClient }}
+        />
+        <div className="flex min-w-0 flex-[1.2_1_420px] flex-col gap-4">
+          {planner.plan && !planner.thinking ? (
+            <PlanView
+              plan={planner.plan}
+              version={planner.version}
+              versions={planner.versions}
+              onVersion={planner.showVersion}
+              created={planner.created}
+              creating={planner.creating}
+              canEdit={canEdit}
+              cannotReason={access.why("edit")}
+              onCreate={() => void planner.createDrafts()}
+            />
+          ) : (
+            <PlanPlaceholder thinking={planner.thinking} clientName={clientName} />
+          )}
+        </div>
+      </div>
+    </Dialog>
   );
 }
 
@@ -144,6 +276,9 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
       sub="On Meta. Nothing goes live or spends until it's launched."
       footer={
         <>
+          <ButtonLink href={MANUAL.campaign} variant="ghost" className="mr-auto">
+            Create manually
+          </ButtonLink>
           <Button variant="secondary" onClick={onClose} disabled={busy}>
             Cancel
           </Button>

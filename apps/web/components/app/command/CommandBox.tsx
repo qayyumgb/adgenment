@@ -1,24 +1,27 @@
 "use client";
 
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
-import { ArrowUp, Film, Image as ImageIcon, LayoutGrid, Type, Users, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Film, Image as ImageIcon, LayoutGrid, Megaphone, Plus, Search, Type, Users, X } from "lucide-react";
 import { useApiClient, type CreativeType, type MentionKind } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
-import { PlatformBadge, type PlatformKey } from "@/components/app/ui";
+import { Menu, PlatformBadge, type PlatformKey } from "@/components/app/ui";
 
 /**
  * The Command input: plain text, "/" to pick a campaign, "@" a creative and
  * "#" a saved audience. A picked item stays in the text ("/Winter Sale",
  * "@Snow Banner", "#UK 25-40") and is listed as a chip below, holding its id,
  * so Advertix never has to guess what was meant. Enter sends, Shift+Enter
- * adds a line.
+ * adds a line. The Campaigns, Creatives and Audiences chips at the bottom of
+ * the box do the same by click: a searchable list, and "Create new…".
  */
 
 export type CommandBoxHandle = {
   focus: () => void;
   /** Replace the text and put the caret at `caret` (default: the end). */
   fill: (text: string, caret?: number) => void;
+  /** Put picked items in the text where the caret was ("/Winter Sale "). */
+  insert: (items: Picked | Picked[]) => void;
 };
 
 /** Something picked with "/", "@" or "#". */
@@ -66,7 +69,132 @@ export function PickedIcon({ item, size = 20 }: { item: Pick<Picked, "kind" | "p
   );
 }
 
+type ApiClient = ReturnType<typeof useApiClient>;
+
 const CREATIVE_WORD: Record<string, string> = { IMAGE: "Image", VIDEO: "Video", CAROUSEL: "Carousel", TEXT: "Text" };
+
+/** Search what can be picked: the same lists "/", "@" and "#" open. */
+async function loadRows(api: ApiClient, kind: MentionKind, q: string, clientId: string | null): Promise<Row[]> {
+  if (kind === "creative") {
+    const r = await api.mentionCreatives(q.trim(), clientId);
+    return r.creatives.map((c) => ({
+      id: c.id,
+      name: c.name,
+      kind,
+      creativeType: c.type,
+      sub: [c.clientName ?? "Shared", CREATIVE_WORD[c.type] ?? c.type, !c.ready ? (c.type === "VIDEO" ? "Not uploaded to Meta yet" : "No image") : c.hasText ? "Has ad text" : null].filter(Boolean).join(" · "),
+    }));
+  }
+  if (kind === "audience") {
+    const r = await api.mentionAudiences(q.trim(), clientId);
+    return r.audiences.map((a) => ({ id: a.id, name: a.name, kind, sub: [a.clientName ?? "Shared", a.summary].filter(Boolean).join(" · ") }));
+  }
+  const r = await api.mentionCampaigns(q.trim(), clientId);
+  return r.campaigns.map((c) => ({
+    id: c.id,
+    name: c.name,
+    kind,
+    platform: c.platform,
+    sub: [c.clientName, STATUS_WORD[c.status] ?? c.status, c.budget > 0 ? `${fmtMoney(c.budget, c.currency)}${c.budgetType === "DAILY" ? " a day" : " total"}` : null].filter(Boolean).join(" · "),
+  }));
+}
+
+/** One result: icon, name, and a line about it. */
+function RowView({ row, active }: { row: Row; active: boolean }) {
+  return (
+    <>
+      <PickedIcon item={row} size={22} />
+      <span className="flex min-w-0 flex-1 flex-col leading-tight">
+        <span className="truncate text-sm font-medium">{row.name}</span>
+        <span className={cn("truncate text-[13px]", active ? "text-brand-ink" : "text-ink-2")}>{row.sub}</span>
+      </span>
+    </>
+  );
+}
+
+const CHIPS: { kind: MentionKind; label: string; icon: typeof Users }[] = [
+  { kind: "campaign", label: "Campaigns", icon: Megaphone },
+  { kind: "creative", label: "Creatives", icon: ImageIcon },
+  { kind: "audience", label: "Audiences", icon: Users },
+];
+
+/** A chip's list: search, pick, or create a new one. */
+function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKind; clientId: string | null; onPick: (row: Row) => void; onCreate?: (kind: MentionKind, q: string) => void; close: () => void }) {
+  const api = useApiClient();
+  const [q, setQ] = useState("");
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [error, setError] = useState(false);
+  const noun = NOUN[kind];
+  useEffect(() => {
+    let live = true;
+    setError(false);
+    const t = setTimeout(() => {
+      loadRows(api, kind, q, clientId)
+        .then((r) => live && setRows(r))
+        .catch(() => live && setError(true));
+    }, q ? 200 : 0);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [api, kind, q, clientId]);
+  return (
+    <div className="flex flex-col">
+      <label className="mb-1 flex h-10 items-center gap-2 rounded-ctl border border-line-2 bg-surface px-3 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft">
+        <Search size={16} className="flex-none text-ink-3" aria-hidden="true" />
+        <input
+          autoFocus
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && rows?.[0]) {
+              e.preventDefault();
+              onPick(rows[0]);
+              close();
+            }
+          }}
+          placeholder={`Search ${noun}s`}
+          aria-label={`Search ${noun}s`}
+          className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-ink-3"
+        />
+      </label>
+      <div className="max-h-[280px] overflow-y-auto">
+        {error ? (
+          <p className="m-0 px-3 py-3 text-sm text-neg">Couldn&apos;t load {noun}s. Try again in a moment.</p>
+        ) : rows === null ? (
+          <p className="m-0 px-3 py-3 text-sm text-ink-2">Loading {noun}s…</p>
+        ) : !rows.length ? (
+          <p className="m-0 px-3 py-3 text-sm text-ink-2">{q.trim() ? `No ${noun} matches “${q.trim()}”.` : `No ${noun}s yet.`}</p>
+        ) : (
+          rows.map((row) => (
+            <button
+              key={row.id}
+              type="button"
+              role="menuitem"
+              onClick={() => (onPick(row), close())}
+              className="flex min-h-[48px] w-full items-center gap-3 rounded-ctl px-3 py-2 text-left text-ink hover:bg-brand-soft hover:text-brand-ink focus-visible:bg-brand-soft focus-visible:outline-none"
+            >
+              <RowView row={row} active={false} />
+            </button>
+          ))
+        )}
+      </div>
+      {onCreate && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => (close(), onCreate(kind, q.trim()))}
+          className="mt-1 flex min-h-[44px] w-full items-center gap-3 rounded-ctl border-t border-line px-3 pt-1 text-left text-sm font-semibold text-brand hover:bg-brand-soft focus-visible:bg-brand-soft focus-visible:outline-none"
+        >
+          <span className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full bg-brand-soft text-brand-ink" aria-hidden="true">
+            <Plus size={14} strokeWidth={2.5} />
+          </span>
+          Create new {noun}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export const CommandBox = forwardRef<
   CommandBoxHandle,
@@ -81,10 +209,14 @@ export const CommandBox = forwardRef<
     placeholder: string;
     clientId: string | null;
     label: string;
+    /** "Create new…" in a chip's list. */
+    onCreate?: (kind: MentionKind, q: string) => void;
   }
->(function CommandBox({ value, onChange, mentions, onMentionsChange, onSubmit, busy = false, disabled = false, placeholder, clientId, label }, ref) {
+>(function CommandBox({ value, onChange, mentions, onMentionsChange, onSubmit, busy = false, disabled = false, placeholder, clientId, label, onCreate }, ref) {
   const api = useApiClient();
   const area = useRef<HTMLTextAreaElement>(null);
+  /** Where the caret was when the box lost focus (a chip's list takes it). */
+  const caret = useRef<number | null>(null);
   const listId = useId();
   const [query, setQuery] = useState<Query | null>(null);
   const [dismissed, setDismissed] = useState<number | null>(null);
@@ -98,6 +230,27 @@ export const CommandBox = forwardRef<
     if (!el) return;
     const q = queryAt(v, el.selectionStart ?? v.length, mentions);
     setQuery(q && q.start !== dismissed ? q : null);
+  };
+
+  const insert = (picked: Picked | Picked[]) => {
+    const items = Array.isArray(picked) ? picked : [picked];
+    if (!items.length) return;
+    const at = Math.min(caret.current ?? value.length, value.length);
+    const before = value.slice(0, at);
+    const after = value.slice(at);
+    const text = `${before && !/\s$/.test(before) ? " " : ""}${items.map((i) => `${MARK[i.kind]}${i.name}`).join(" and ")} `;
+    onChange(before + text + after.replace(/^ /, ""));
+    const fresh = items.filter((i) => !mentions.some((m) => m.id === i.id));
+    if (fresh.length) onMentionsChange([...mentions, ...fresh]);
+    setQuery(null);
+    const end = before.length + text.length;
+    caret.current = end;
+    requestAnimationFrame(() => {
+      const el = area.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(end, end);
+    });
   };
 
   useImperativeHandle(ref, () => ({
@@ -114,6 +267,7 @@ export const CommandBox = forwardRef<
         setQuery(queryAt(text, at, mentions));
       });
     },
+    insert,
   }));
 
   // Grow with the text, up to a point.
@@ -132,32 +286,8 @@ export const CommandBox = forwardRef<
     let live = true;
     setSearching(true);
     setSearchError(false);
-    const load = async (): Promise<Row[]> => {
-      if (kind === "creative") {
-        const r = await api.mentionCreatives(q.trim(), clientId);
-        return r.creatives.map((c) => ({
-          id: c.id,
-          name: c.name,
-          kind,
-          creativeType: c.type,
-          sub: [c.clientName ?? "Shared", CREATIVE_WORD[c.type] ?? c.type, !c.ready ? (c.type === "VIDEO" ? "Not uploaded to Meta yet" : "No image") : c.hasText ? "Has ad text" : null].filter(Boolean).join(" · "),
-        }));
-      }
-      if (kind === "audience") {
-        const r = await api.mentionAudiences(q.trim(), clientId);
-        return r.audiences.map((a) => ({ id: a.id, name: a.name, kind, sub: [a.clientName ?? "Shared", a.summary].filter(Boolean).join(" · ") }));
-      }
-      const r = await api.mentionCampaigns(q.trim(), clientId);
-      return r.campaigns.map((c) => ({
-        id: c.id,
-        name: c.name,
-        kind,
-        platform: c.platform,
-        sub: [c.clientName, STATUS_WORD[c.status] ?? c.status, c.budget > 0 ? `${fmtMoney(c.budget, c.currency)}${c.budgetType === "DAILY" ? " a day" : " total"}` : null].filter(Boolean).join(" · "),
-      }));
-    };
     const t = setTimeout(() => {
-      load()
+      loadRows(api, kind, q, clientId)
         .then((rows) => live && (setResults(rows), setActive(0)))
         .catch(() => live && setSearchError(true))
         .finally(() => live && setSearching(false));
@@ -224,7 +354,8 @@ export const CommandBox = forwardRef<
 
   return (
     <div className="relative">
-      <div className={cn("flex items-end gap-2 rounded-card border border-line-2 bg-surface p-2 pl-4 shadow-sm transition-colors focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft", disabled && "bg-surface-2")}>
+      <div className={cn("flex flex-col rounded-card border border-line-2 bg-surface shadow-sm transition-colors focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft", disabled && "bg-surface-2")}>
+      <div className="flex items-end gap-2 p-2 pl-4">
         <textarea
           ref={area}
           rows={1}
@@ -245,7 +376,10 @@ export const CommandBox = forwardRef<
           onKeyDown={onKeyDown}
           onClick={() => sync()}
           onKeyUp={(e) => (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") && sync()}
-          onBlur={() => setTimeout(() => setQuery(null), 150)}
+          onBlur={(e) => {
+            caret.current = e.currentTarget.selectionStart;
+            setTimeout(() => setQuery(null), 150);
+          }}
           className="max-h-[200px] min-h-[44px] flex-1 resize-none border-0 bg-transparent py-2.5 text-[15px] leading-6 text-ink outline-none placeholder:text-ink-3 disabled:cursor-not-allowed"
         />
         <button
@@ -258,6 +392,33 @@ export const CommandBox = forwardRef<
         >
           {busy ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none" aria-hidden="true" /> : <ArrowUp size={18} />}
         </button>
+      </div>
+      {/* Pick by click: each chip opens its list, with "Create new…". */}
+      <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5" role="group" aria-label="Add to the command">
+        {CHIPS.map((c) => (
+          <Menu
+            key={c.kind}
+            width={360}
+            trigger={(p) => (
+              <button
+                {...p}
+                type="button"
+                disabled={disabled}
+                className={cn(
+                  "flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-surface px-3 text-sm font-medium text-ink-2 transition-colors hover:border-line-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-60",
+                  p.className
+                )}
+              >
+                <c.icon size={15} aria-hidden="true" />
+                {c.label}
+                <ChevronDown size={14} className="text-ink-3" aria-hidden="true" />
+              </button>
+            )}
+          >
+            {(close) => <PickList kind={c.kind} clientId={clientId} close={close} onCreate={onCreate} onPick={({ sub: _sub, ...item }) => insert(item)} />}
+          </Menu>
+        ))}
+      </div>
       </div>
 
       {linked.length > 0 && (
@@ -299,11 +460,7 @@ export const CommandBox = forwardRef<
                 onMouseMove={() => setActive(i)}
                 className={cn("flex min-h-[48px] cursor-pointer items-center gap-3 rounded-ctl px-3 py-2", i === active ? "bg-brand-soft text-brand-ink" : "text-ink")}
               >
-                <PickedIcon item={row} size={22} />
-                <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                  <span className="truncate text-sm font-medium">{row.name}</span>
-                  <span className={cn("truncate text-[13px]", i === active ? "text-brand-ink" : "text-ink-2")}>{row.sub}</span>
-                </span>
+                <RowView row={row} active={i === active} />
               </div>
             ))
           )}

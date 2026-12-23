@@ -5,7 +5,7 @@ import toast from "react-hot-toast";
 import { FileText, Sparkles } from "lucide-react";
 import { useApiClient, type AudienceBoard, type AudienceBoardItem, type AudienceType, type MetaTargetingSpec } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { AiNote, Button, Dialog, Menu, MenuItem, MenuLabel, Segmented, useConfirm } from "@/components/app/ui";
+import { AiNote, Button, ButtonLink, Dialog, Menu, MenuItem, MenuLabel, Segmented, useConfirm } from "@/components/app/ui";
 import {
   COMMON_COUNTRIES,
   CityPicker,
@@ -218,6 +218,7 @@ export function AudienceDialog({
   onSaved,
   initialPrompt,
   hideLookalike = false,
+  manualHref,
 }: {
   open: boolean;
   initialTab: DialogTab;
@@ -234,6 +235,8 @@ export function AudienceDialog({
   initialPrompt?: string;
   /** Command: only audiences saved in Advertix can be picked with "#". */
   hideLookalike?: boolean;
+  /** Command: "Create manually" opens the Audiences page. */
+  manualHref?: string;
 }) {
   const api = useApiClient();
   const [tab, setTab] = useState<DialogTab>(initialTab);
@@ -358,6 +361,11 @@ export function AudienceDialog({
       width={700}
       footer={
         <>
+          {manualHref && (
+            <ButtonLink href={manualHref} variant="ghost" className="mr-auto">
+              Create manually
+            </ButtonLink>
+          )}
           <Button variant="secondary" onClick={close} disabled={busy}>
             Cancel
           </Button>

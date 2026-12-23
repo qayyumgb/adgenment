@@ -120,6 +120,7 @@ export function ChatPanel({
   onRetry,
   onStarter,
   pickClient,
+  className,
 }: {
   firstName: string | null;
   context: PlannerContextData | null;
@@ -139,6 +140,8 @@ export function ChatPanel({
   onStarter: (s: PlannerStarter) => void;
   /** Under "All clients": choose who the plan is for (null hides the picker). */
   pickClient: { value: string | null; onChange: (id: string) => void } | null;
+  /** Size and position overrides (the planner in a modal isn't sticky). */
+  className?: string;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -167,7 +170,7 @@ export function ChatPanel({
   return (
     <section
       aria-label="Chat with Advertix"
-      className="flex h-[calc(100vh-210px)] min-h-[520px] min-w-0 flex-[1_1_420px] flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card min-[900px]:sticky min-[900px]:top-[180px]"
+      className={cn("flex h-[calc(100vh-210px)] min-h-[520px] min-w-0 flex-[1_1_420px] flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card min-[900px]:sticky min-[900px]:top-[180px]", className)}
     >
       {pickClient && clients.length > 1 && (
         <div className="flex items-center gap-2 whitespace-nowrap border-b border-line px-4 py-2.5 text-[13px] text-ink-2">

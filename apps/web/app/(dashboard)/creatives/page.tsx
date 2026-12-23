@@ -73,6 +73,12 @@ export default function CreativesPage() {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [editing, setEditing] = useState<CreativeBoardItem | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  // ?upload=1 (Command's "Create manually"): open the upload dialog.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("upload") !== "1") return;
+    window.history.replaceState(null, "", window.location.pathname);
+    setUploadOpen(true);
+  }, []);
   // Creative editor (C19): a new design, or one from a library image.
   const [designFrom, setDesignFrom] = useState<{ creativeId: string | null; name?: string; size: number } | null>(null);
   const studioRef = useRef<StudioHandle>(null);
