@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
-import { ChevronDown, Command as CommandIcon, MessageCircleQuestion } from "lucide-react";
+import { ChevronDown, Command as CommandIcon, FilePlus, MessageCircleQuestion, Sparkles } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
-import { useApiClient, type CommandItem, type CommandView } from "@/lib/api";
+import { useApiClient, type CommandCreateOffer, type CommandItem, type CommandView } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { timeAgo } from "@/lib/time";
 import { PageBody, PageHeader } from "@/components/app/shell/PageHeader";
@@ -13,6 +13,7 @@ import { useAccess } from "@/components/app/team/access";
 import { Button, Card, EmptyState, Pill, Skeleton } from "@/components/app/ui";
 import { CommandBox, MARK, PickedIcon, type CommandBoxHandle, type Picked } from "@/components/app/command/CommandBox";
 import { COMMAND_STATUS, CommandResult, type CommandAction } from "@/components/app/command/CommandResult";
+import { CreateSheet, type Created } from "@/components/app/command/CreateSheet";
 
 /**
  * Advertix Command: change campaigns by typing, e.g. "Pause /Winter Sale",
@@ -21,15 +22,20 @@ import { COMMAND_STATUS, CommandResult, type CommandAction } from "@/components/
  * saved audience. Advertix reads the command (1 AI credit), asks when
  * something's missing (with choices to tap), and shows a preview; nothing runs
  * until Confirm. Each change goes through the normal campaign routes, so
- * approvals, Activity and Undo work as they do for clicks. Meta only for now.
+ * approvals, Activity and Undo work as they do for clicks. Something the
+ * command needs that doesn't exist yet (a new ad, audience or campaign) is
+ * made with the usual AI flow in a panel, then the command carries on with
+ * it. Meta only for now.
  */
 
 const EXAMPLES: { label: string; text: string; caret: number }[] = [
   { label: "Pause a campaign", text: "Pause /", caret: 7 },
   { label: "Set a daily budget", text: "Set / to $50 a day", caret: 5 },
   { label: "Launch a draft", text: "Launch /", caret: 8 },
-  { label: "Add a creative", text: "Add @ to /", caret: 5 },
+  { label: "Launch with a new ad", text: "Launch / with a new ad about ", caret: 8 },
 ];
+
+const CREATE_LABEL: Record<CommandCreateOffer["kind"], string> = { creative: "Create it with AI", audience: "Create it with AI", campaign: "Create the draft" };
 
 type Input = { text: string; mentions: Picked[] };
 
@@ -49,6 +55,8 @@ export default function CommandPage() {
   const [open, setOpen] = useState<string | null>(null);
   /** The tapped choice being sent. */
   const [choosing, setChoosing] = useState<string | null>(null);
+  /** The create panel that's open (V3). */
+  const [creating, setCreating] = useState<CommandCreateOffer | null>(null);
 
   const history = useApi((c) => c.getCommands(clientId), [clientId], { key: "commands", keepPrevious: true });
 
@@ -63,20 +71,21 @@ export default function CommandPage() {
 
   const asking = current?.status === "QUESTION";
 
-  /** Send the box, or (for a tapped choice) the given answer. */
-  const send = async (chosen?: CommandView["options"][number]) => {
-    const value = chosen ? (chosen.id && chosen.kind ? `${MARK[chosen.kind]}${chosen.label}` : chosen.label) : text.trim();
+  /** Send the box, or (for a tapped choice, or something just made for the command) the given answer. */
+  const send = async (chosen?: Pick<CommandView["options"][number], "label" | "id" | "kind">, made?: Created) => {
+    const pick = made ? { label: made.name, id: made.id, kind: made.kind } : chosen;
+    const value = pick ? (pick.id && pick.kind ? `${MARK[pick.kind]}${pick.label}` : pick.label) : text.trim();
     if (!value || busy) return;
-    const picked = chosen
-      ? chosen.id && chosen.kind
-        ? [{ id: chosen.id, kind: chosen.kind }]
+    const picked = pick
+      ? pick.id && pick.kind
+        ? [{ id: pick.id, kind: pick.kind }]
         : []
       : mentions.filter((m) => text.includes(`${MARK[m.kind]}${m.name}`)).map((m) => ({ id: m.id, kind: m.kind }));
-    setChoosing(chosen ? (chosen.id ?? chosen.label) : null);
+    setChoosing(pick ? (pick.id ?? pick.label) : null);
     setBusy("parse");
     try {
       const { command } = asking
-        ? await api.parseCommand({ commandId: current!.id, answer: value, mentions: picked })
+        ? await api.parseCommand({ commandId: current!.id, answer: value, mentions: picked, ...(made ? { created: { id: made.id, kind: made.kind } } : {}) })
         : await api.parseCommand({ text: value, mentions: picked, clientId });
       if (!asking) setLastInput({ text, mentions });
       setCurrent(command);
@@ -150,6 +159,28 @@ export default function CommandPage() {
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <span className="text-sm text-ink-2">You asked: “{current.text}”</span>
                 <span className="text-[15px] font-semibold [text-wrap:pretty]">{current.question}</span>
+                {current.create && canEdit && (
+                  <div className="mt-2 flex flex-col gap-2 rounded-ctl border border-brand-mid bg-brand-soft p-3">
+                    {current.create.brief && (
+                      <span className="text-sm text-ink-2 [text-wrap:pretty]">
+                        From your words: <span className="text-ink">“{current.create.brief}”</span>
+                      </span>
+                    )}
+                    <span className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="primary"
+                        icon={current.create.kind === "campaign" ? <FilePlus size={16} /> : <Sparkles size={16} />}
+                        onClick={() => setCreating(current.create)}
+                        disabled={busy !== null}
+                        loading={busy === "parse" && choosing !== null && !current.options.some((o) => (o.id ?? o.label) === choosing)}
+                      >
+                        {CREATE_LABEL[current.create.kind]}
+                      </Button>
+                      <span className="text-sm text-ink-2">{current.create.kind === "campaign" ? "Free. You check it before it's saved." : "Uses AI credits, as in the studio. Nothing is saved until you pick it."}</span>
+                    </span>
+                  </div>
+                )}
+                {current.create && current.options.length > 0 && canEdit && <span className="mt-1 text-sm text-ink-2">Or pick one you have:</span>}
                 {current.options.length > 0 && canEdit && (
                   <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Choose an answer">
                     {current.options.map((o) => {
@@ -193,7 +224,7 @@ export default function CommandPage() {
             <div className="flex flex-col gap-2 rounded-card border border-line bg-surface px-4 py-3.5" aria-live="polite">
               <span className="text-sm text-ink-2">You asked: “{current.text}”</span>
               <span className="text-[15px] [text-wrap:pretty]">{current.question}</span>
-              <span className="text-sm text-ink-2">For now, Command can pause, resume, launch and duplicate Meta campaigns, change their budgets, dates and audiences, and add creatives you&apos;ve saved.</span>
+              <span className="text-sm text-ink-2">For now, Command can pause, resume, launch and duplicate Meta campaigns, change their budgets, dates and audiences, add creatives, and make new creatives, audiences and draft campaigns.</span>
             </div>
           )}
 
@@ -230,8 +261,8 @@ export default function CommandPage() {
                 ))}
               </div>
             )}
-            <p className="m-0 text-xs text-ink-3 max-[599px]:hidden">
-              Type <kbd className="rounded border border-line-2 px-1 font-sans">/</kbd> for a campaign, <kbd className="rounded border border-line-2 px-1 font-sans">@</kbd> for a creative, <kbd className="rounded border border-line-2 px-1 font-sans">#</kbd> for an audience · Enter to send · Each new command uses 1 AI credit · Meta campaigns for now
+            <p className="m-0 text-sm text-ink-3 max-[599px]:hidden">
+              Type <kbd className="rounded border border-line-2 px-1 font-sans">/</kbd> for a campaign, <kbd className="rounded border border-line-2 px-1 font-sans">@</kbd> for a creative, <kbd className="rounded border border-line-2 px-1 font-sans">#</kbd> for an audience · Ask for a new ad or audience and Advertix makes it with AI · Enter to send · Each new command uses 1 AI credit · Meta campaigns for now
             </p>
           </div>
         </div>
@@ -295,6 +326,17 @@ export default function CommandPage() {
           )}
         </section>
       </PageBody>
+      {creating && (
+        <CreateSheet
+          offer={creating}
+          fallbackClientId={clientId}
+          onClose={() => setCreating(null)}
+          onCreated={(item) => {
+            setCreating(null);
+            void send(undefined, item);
+          }}
+        />
+      )}
     </>
   );
 }

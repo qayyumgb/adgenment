@@ -15,7 +15,8 @@ import { unquote } from "./board";
  * format and tone, and Advertix writes four drafts (one for a carousel),
  * optionally with images. It builds on the best-returning hook in view when
  * there is one. Drafts are not saved until you save them; nothing is
- * invented when the AI call fails.
+ * invented when the AI call fails. Inside a command (embedded) it opens with
+ * the command's description, and saving a draft hands it back to the command.
  */
 
 type Kind = "IMAGE" | "VIDEO" | "CAROUSEL" | "TEXT";
@@ -109,11 +110,19 @@ export const Studio = forwardRef<
     clientName: string | null;
     onClose: () => void;
     onSaved: () => void;
+    /** Command: start from this description. */
+    initialPrompt?: string;
+    /** Command: the saved draft goes back to the command (one creative, not a batch). */
+    onCreated?: (c: { id: string; name: string }) => void;
+    /** In a panel that has its own header: no card, one column. */
+    embedded?: boolean;
+    /** Generating, or drafts not saved yet (so closing would lose them). */
+    onDirtyChange?: (dirty: boolean) => void;
   }
->(function Studio({ board, clientId, clientName, onClose, onSaved }, ref) {
+>(function Studio({ board, clientId, clientName, onClose, onSaved, initialPrompt, onCreated, embedded = false, onDirtyChange }, ref) {
   const api = useApiClient();
   const promptRef = useRef<HTMLTextAreaElement>(null);
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt ?? "");
   const [kind, setKind] = useState<Kind>("IMAGE");
   const [aspect, setAspect] = useState<Aspect>("square");
   const [tone, setTone] = useState<(typeof TONES)[number]>("Professional");
@@ -259,24 +268,27 @@ export const Studio = forwardRef<
   const save = async (draft: Draft) => {
     setSaving(draft.id);
     try {
-      await api.createCreative({
+      return await api.createCreative({
         name: headlineToName(draft.headline) || `AI ${draft.kind.toLowerCase()} · ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`,
         type: draft.kind as CreativeType,
         content: draft.content,
         aiGenerated: true,
         clientId,
+      }).then((created) => {
+        setDrafts((d) => d.filter((x) => x.id !== draft.id));
+        return created;
       });
-      setDrafts((d) => d.filter((x) => x.id !== draft.id));
-      return true;
     } catch (err) {
       toast.error(errorText(err));
-      return false;
+      return null;
     } finally {
       setSaving(null);
     }
   };
   const saveOne = async (draft: Draft) => {
-    if (await save(draft)) {
+    const created = await save(draft);
+    if (created && onCreated) return onCreated({ id: created.id, name: created.name });
+    if (created) {
       toast.success(draft.kind !== "TEXT" && !draft.image && !draft.cards.some((c) => c.image) ? "Saved as a draft. Add the image in Edit." : "Saved to your library");
       onSaved();
     }
@@ -293,10 +305,12 @@ export const Studio = forwardRef<
   useEffect(() => {
     if (kind === "TEXT" || kind === "VIDEO") setRefImage(null);
   }, [kind]);
+  useEffect(() => onDirtyChange?.(running || drafts.length > 0), [running, drafts.length, onDirtyChange]);
 
+  const Wrap = embedded ? "div" : Card;
   return (
-    <Card className="flex flex-col gap-4 p-5">
-      <div className="flex items-center gap-3">
+    <Wrap className={cn("flex flex-col gap-4", !embedded && "p-5")}>
+      {!embedded && <div className="flex items-center gap-3">
         <span className="flex h-9 w-9 flex-none items-center justify-center rounded-[10px] [background:var(--grad)] text-white">
           <Sparkles size={18} strokeWidth={2.25} aria-hidden="true" />
         </span>
@@ -307,7 +321,7 @@ export const Studio = forwardRef<
         <IconButton label="Hide studio" size={32} onClick={onClose}>
           <X size={16} />
         </IconButton>
-      </div>
+      </div>}
 
       {/* The brief: a roomy writing area with templates and a reference image under it. */}
       <div className="flex flex-col rounded-[14px] border border-line bg-surface-2 transition-colors focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft">
@@ -412,7 +426,7 @@ export const Studio = forwardRef<
       </div>
 
       {/* Settings, grouped and labelled. */}
-      <div className="grid gap-x-6 gap-y-4 min-[720px]:grid-cols-2 min-[1180px]:grid-cols-3">
+      <div className={cn("grid gap-x-6 gap-y-4", !embedded && "min-[720px]:grid-cols-2 min-[1180px]:grid-cols-3")}>
         <Field label="Type">
           <Segmented label="Type" size="sm" value={kind} onChange={setKind} options={KINDS} />
         </Field>
@@ -496,9 +510,11 @@ export const Studio = forwardRef<
             <Button variant="ghost" size="sm" onClick={() => setDrafts([])}>
               Discard all
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => void saveAll()} disabled={saving !== null}>
-              Save all
-            </Button>
+            {!onCreated && (
+              <Button variant="secondary" size="sm" onClick={() => void saveAll()} disabled={saving !== null}>
+                Save all
+              </Button>
+            )}
           </div>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
             {drafts.map((d) => (
@@ -521,7 +537,7 @@ export const Studio = forwardRef<
                   <span className="line-clamp-3 text-[13px] text-ink-2">{d.body}</span>
                   {d.cta && <span className="text-xs text-ink-3">CTA · {d.cta}</span>}
                   <Button variant="soft" size="sm" className="mt-auto self-start" loading={saving === d.id} onClick={() => void saveOne(d)}>
-                    Save to library
+                    {onCreated ? "Use this one" : "Save to library"}
                   </Button>
                 </div>
               </div>
@@ -529,6 +545,6 @@ export const Studio = forwardRef<
           </div>
         </div>
       )}
-    </Card>
+    </Wrap>
   );
 });

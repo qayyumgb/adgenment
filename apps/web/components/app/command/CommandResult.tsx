@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, CalendarRange, Clock, Copy, ImagePlus, PauseCircle, PlayCircle, Rocket, RotateCcw, RefreshCw, Users, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowRight, CalendarRange, Clock, Copy, FilePlus, ImagePlus, PauseCircle, PlayCircle, Rocket, RotateCcw, RefreshCw, Sparkles, UserPlus, Users, Wallet } from "lucide-react";
 import type { CommandItem, CommandView } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, Pill, PlatformBadge, type PillTone, type PlatformKey } from "@/components/app/ui";
@@ -24,6 +24,9 @@ const ICON: Record<CommandItem["type"], typeof Wallet> = {
   attach_creative: ImagePlus,
   set_audience: Users,
   duplicate_campaign: Copy,
+  create_creative: Sparkles,
+  create_audience: UserPlus,
+  create_campaign: FilePlus,
 };
 
 const ITEM: Record<CommandItem["status"], { label: string; tone: PillTone }> = {

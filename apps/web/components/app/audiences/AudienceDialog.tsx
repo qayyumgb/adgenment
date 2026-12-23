@@ -216,6 +216,8 @@ export function AudienceDialog({
   clientId,
   onClose,
   onSaved,
+  initialPrompt,
+  hideLookalike = false,
 }: {
   open: boolean;
   initialTab: DialogTab;
@@ -226,7 +228,12 @@ export function AudienceDialog({
   board: AudienceBoard | null;
   clientId: string | null;
   onClose: () => void;
-  onSaved: () => void;
+  /** Gets the new audience when one was created (a command attaches it). */
+  onSaved: (created?: { id: string; name: string }) => void;
+  /** Command: the description to draft from. */
+  initialPrompt?: string;
+  /** Command: only audiences saved in Advertix can be picked with "#". */
+  hideLookalike?: boolean;
 }) {
   const api = useApiClient();
   const [tab, setTab] = useState<DialogTab>(initialTab);
@@ -247,7 +254,7 @@ export function AudienceDialog({
     setF(editing ? formFrom(editing) : emptyForm());
     setDirty(false);
     setDrafted(false);
-    setPrompt("");
+    setPrompt(initialPrompt ?? "");
     setSeed(seedKey ?? seeds[0]?.key ?? "");
     setRatio(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the dialog opens
@@ -305,10 +312,11 @@ export function AudienceDialog({
         targeting: specFrom(f),
         approxSize: f.approxSize,
       };
+      let created: { id: string; name: string } | undefined;
       if (editing) await api.updateAudience(editing.id, data);
-      else await api.createAudience({ ...data, platforms: ["META"], aiGenerated: f.aiGenerated, clientId });
+      else created = await api.createAudience({ ...data, platforms: ["META"], aiGenerated: f.aiGenerated, clientId }).then((a) => ({ id: a.id, name: a.name }));
       toast.success(editing ? "Audience updated" : "Audience saved");
-      onSaved();
+      onSaved(created);
       onClose();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Save failed");
@@ -379,7 +387,7 @@ export function AudienceDialog({
             options={[
               { value: "describe" as DialogTab, label: "Describe it" },
               { value: "build" as DialogTab, label: "Build it" },
-              { value: "lookalike" as DialogTab, label: "Lookalike" },
+              ...(hideLookalike ? [] : [{ value: "lookalike" as DialogTab, label: "Lookalike" }]),
             ]}
           />
         )}

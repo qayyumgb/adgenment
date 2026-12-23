@@ -115,8 +115,24 @@ export interface AutopilotSettings {
   clients: AutopilotClient[];
 }
 
-/* Advertix Command (V1 + V2) */
+/* Advertix Command (V1–V3) */
 export type MentionKind = "campaign" | "creative" | "audience";
+/** V3: "No audience called X. Create it with AI?": what the create panel starts from. */
+export interface CommandCreateOffer {
+  kind: MentionKind;
+  /** The name typed in the command, if any. */
+  name: string | null;
+  /** What the command says it should be ("30% off winter coats"). */
+  brief: string | null;
+  /** The client it's for, or null for shared. */
+  clientId: string | null;
+  /** A new campaign: what the command says about it. */
+  goal?: "traffic" | "sales" | "leads" | "awareness" | null;
+  budget?: number | null;
+  budgetType?: "DAILY" | "LIFETIME" | null;
+  startDate?: string | null;
+  endDate?: string | null;
+}
 export interface CommandMention {
   id: string;
   kind: MentionKind;
@@ -125,7 +141,7 @@ export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTI
 export type CommandItemStatus = "ready" | "blocked" | "skipped" | "running" | "done" | "failed" | "waiting";
 export interface CommandItem {
   id: string;
-  type: "pause" | "resume" | "update_budget" | "update_schedule" | "launch_campaign" | "attach_creative" | "set_audience" | "duplicate_campaign";
+  type: "pause" | "resume" | "update_budget" | "update_schedule" | "launch_campaign" | "attach_creative" | "set_audience" | "duplicate_campaign" | "create_creative" | "create_audience" | "create_campaign";
   campaignId: string | null;
   campaignName: string;
   clientName: string | null;
@@ -155,6 +171,8 @@ export interface CommandView {
   question: string | null;
   /** Tappable answers: something to pick (as with "/", "@" or "#") or a short reply. */
   options: { label: string; id: string | null; kind: MentionKind | null; platform: string | null }[];
+  /** Something to make first, with AI (only while the question is open). */
+  create: CommandCreateOffer | null;
   clientId: string | null;
   items: CommandItem[];
   undoOfId: string | null;
@@ -2205,7 +2223,7 @@ export function useApiClient() {
     mentionCampaigns: (q: string, clientId?: string | null) => apiFetch<{ campaigns: MentionCampaign[] }>(`/commands/mentions${buildQuery({ q: q || undefined, clientId: clientId ?? undefined })}`),
     mentionCreatives: (q: string, clientId?: string | null) => apiFetch<{ creatives: MentionCreative[] }>(`/commands/mentions${buildQuery({ kind: "creative", q: q || undefined, clientId: clientId ?? undefined })}`),
     mentionAudiences: (q: string, clientId?: string | null) => apiFetch<{ audiences: MentionAudience[] }>(`/commands/mentions${buildQuery({ kind: "audience", q: q || undefined, clientId: clientId ?? undefined })}`),
-    parseCommand: (data: { text?: string; answer?: string; commandId?: string; mentions: CommandMention[]; clientId?: string | null }) =>
+    parseCommand: (data: { text?: string; answer?: string; commandId?: string; mentions: CommandMention[]; clientId?: string | null; created?: CommandMention }) =>
       apiFetch<{ command: CommandView }>("/commands/parse", { method: "POST", body: JSON.stringify(data) }),
     commandAction: (id: string, action: "confirm" | "retry" | "cancel" | "undo") => apiFetch<{ command: CommandView }>(`/commands/${id}/${action}`, { method: "POST" }),
     getAutopilot: () => apiFetch<AutopilotSettings>("/automation/autopilot"),
