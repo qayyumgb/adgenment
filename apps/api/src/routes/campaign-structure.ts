@@ -10,7 +10,7 @@ import { metaService } from "../services/meta.service";
 import { friendlyMetaError, isMetaError } from "../lib/meta-errors";
 import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
-import { campaignPageId, createLibraryAd } from "../services/library-ad.service";
+import { baseAdFor, campaignPageId, createLibraryAd } from "../services/library-ad.service";
 import { apiBase } from "../services/assets.service";
 import {
   ActionError,
@@ -244,9 +244,9 @@ router.post("/:id/ads", async (req: Request, res: Response, next: NextFunction) 
     if (blocker) return res.status(409).json({ error: blocker });
     const set = await datesAdSet(c, "ads");
     if ("blocker" in set) return res.status(409).json({ error: set.blocker });
-    const base = await prisma.ad.findFirst({ where: { campaignId: c.id, adSet: { externalId: set.adSetId }, status: { in: ["ACTIVE", "PAUSED"] } }, orderBy: { createdAt: "asc" } });
-    if (!base) return res.status(409).json({ error: "This campaign has no ad to copy the text and link from yet. Sync the account (Connections → Sync now) and try again." });
-    if (!base.linkUrl) return res.status(409).json({ error: "The current ad doesn't open a website, so Advertix can't copy it. Add this ad in Meta Ads Manager." });
+    const found = await baseAdFor(c.id, set.adSetId);
+    if ("problem" in found) return res.status(409).json({ error: found.problem });
+    const base = found.ad;
 
     const token = metaService.decryptToken(c.adAccount.accessToken);
     let made: { adId: string };
@@ -254,7 +254,7 @@ router.post("/:id/ads", async (req: Request, res: Response, next: NextFunction) 
       const pageId = await campaignPageId(c, base, token);
       if (!pageId) return res.status(409).json({ error: "Advertix couldn't find which Facebook Page this campaign's ad uses. Sync the account (Connections → Sync now) and try again." });
       const name = `${c.name} — ${lib.name}`;
-      made = await createLibraryAd(token, c, { adSetId: set.adSetId, pageId, base, lib, creativeName: name, adName: name, status: base.status === "ACTIVE" ? "ACTIVE" : "PAUSED", apiBase: apiBase(req), carousel: true });
+      made = await createLibraryAd(token, c, { adSetId: found.adSetId, pageId, base, lib, creativeName: name, adName: name, status: base.status === "ACTIVE" ? "ACTIVE" : "PAUSED", apiBase: apiBase(req), carousel: true });
     } catch (err) {
       if (err instanceof ActionError) throw err;
       await noteMetaWrite(c.adAccount, err);

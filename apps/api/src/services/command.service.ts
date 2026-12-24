@@ -57,7 +57,7 @@ import { CREDIT_COST, chargeCredits, requireCredits } from "./credits.service";
 import { CHANGE_UNDO_WINDOW_MS } from "./change-log.service";
 import { destinationsFor, metaService, normalizePhone, type MetaDestination, type MetaObjective, type MetaTargeting } from "./meta.service";
 import { metaPublishPreflight } from "./meta-publish.service";
-import { carouselCards, libraryMediaProblem, libraryPublishMedia } from "./library-ad.service";
+import { baseAdFor, baseAdNote, carouselCards, libraryMediaProblem, libraryPublishMedia } from "./library-ad.service";
 import { zonedInstant } from "../lib/schedule-time";
 import { enqueue } from "../lib/jobs";
 
@@ -1165,9 +1165,9 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
         const set = await datesAdSet(cwa, "ads");
         if ("blocker" in set) block(set.blocker);
         else {
-          const base = await prisma.ad.findFirst({ where: { campaignId: c.id, adSet: { externalId: set.adSetId }, status: { in: ["ACTIVE", "PAUSED"] } }, orderBy: { createdAt: "asc" } });
-          if (!base) block("This campaign has no ad to copy the text and link from yet. Sync the account (Connections → Sync now) and try again.");
-          else if (!base.linkUrl) block("The current ad doesn't open a website, so Advertix can't copy it. Add this ad in Meta Ads Manager.");
+          const found = await baseAdFor(c.id, set.adSetId);
+          const base = "ad" in found ? found.ad : null;
+          if (!base || !base.linkUrl) block("problem" in found ? found.problem : null);
           else if (lib.type === "CAROUSEL") {
             // Each card keeps its own image, headline and link; the text and button come from the current ad.
             const cards = carouselCards((lib.content ?? {}) as Record<string, unknown>);
@@ -1176,7 +1176,11 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
           } else {
             it.lines.push(`New ad with the same text, link and button as the current one${base.body ? `: “${short(base.body, 90)}”` : ""}`);
             it.lines.push(`Opens: ${base.linkUrl}`);
+          }
+          if (base?.linkUrl) {
             it.notes.push(base.status === "ACTIVE" && c.status === "ACTIVE" ? "It starts showing once Meta approves it, sharing the campaign's budget." : "It stays paused like the current ad.");
+            const state = baseAdNote(base);
+            if (state) it.notes.push(state);
           }
         }
       }

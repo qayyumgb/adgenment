@@ -107,6 +107,45 @@ export async function libraryMedia(token: string, accountId: string, lib: Creati
   return { imageHash };
 }
 
+const META_STATE: Record<string, string> = {
+  PENDING_REVIEW: "in review",
+  IN_PROCESS: "being processed",
+  WITH_ISSUES: "has issues",
+  DISAPPROVED: "was rejected",
+  PREAPPROVED: "is pre-approved",
+  PENDING_BILLING_INFO: "is waiting for billing details",
+};
+
+/**
+ * The ad a new ad copies its text, link, button and Page from, and the ad set
+ * it goes in. Active and paused ads come first; one in review or with issues
+ * still has the text and link, so it counts too. When the ad set on record
+ * has no ads left but one other ad set has, that's where the ads are now.
+ * Otherwise a problem that names the cause.
+ */
+export async function baseAdFor(campaignId: string, adSetId: string): Promise<{ ad: Ad; adSetId: string } | { problem: string }> {
+  const ads = await prisma.ad.findMany({ where: { campaignId }, include: { adSet: { select: { externalId: true, status: true } } }, orderBy: { createdAt: "asc" } });
+  if (!ads.length) return { problem: "Advertix hasn't loaded this campaign's ads yet. Sync the account (Connections → Sync now) and try again." };
+  const alive = ads.filter((a) => a.status !== "ENDED" && a.adSet.status !== "ENDED" && a.effectiveStatus !== "DELETED" && a.effectiveStatus !== "ARCHIVED");
+  if (!alive.length) return { problem: "This campaign's ads were deleted or archived on Meta. Add an ad to it in Meta Ads Manager first." };
+  const rank = (a: (typeof alive)[number]) => (a.status === "ACTIVE" ? 0 : a.status === "PAUSED" ? 1 : 2);
+  const sets = [...new Set(alive.map((a) => a.adSet.externalId))];
+  const here = alive.filter((a) => a.adSet.externalId === adSetId);
+  const pool = here.length ? here : sets.length === 1 ? alive : [];
+  if (!pool.length) return { problem: "This campaign's ads are in several ad sets. Add the ad to the one you want in Meta Ads Manager." };
+  const withLink = pool.filter((a) => a.linkUrl).sort((x, y) => rank(x) - rank(y));
+  if (!withLink.length) return { problem: "This campaign's ad doesn't open a website (it promotes a Page post, or sends people to messages or a call), so a new ad can't copy its link. Add the creative to a campaign whose ad opens a website." };
+  const ad = withLink[0];
+  return { ad, adSetId: ad.adSet.externalId };
+}
+
+/** "It's in review on Meta" for an ad that isn't running or paused yet, else null. */
+export function baseAdNote(ad: Pick<Ad, "status" | "effectiveStatus">): string | null {
+  if (ad.status === "ACTIVE" || ad.status === "PAUSED") return null;
+  const state = META_STATE[ad.effectiveStatus ?? ""];
+  return state ? `The current ad ${state} on Meta; the new ad copies its text and link anyway.` : null;
+}
+
 /**
  * The Page a campaign's ads post as: known when Advertix published it; for
  * synced ones, read from an existing ad's creative and remembered.
