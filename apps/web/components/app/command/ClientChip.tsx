@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Check, ChevronDown, Layers, Search } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import { cn } from "@/lib/cn";
-import { Menu } from "@/components/app/ui";
+import { Menu, useInSheet } from "@/components/app/ui";
 import { useClientScope } from "@/components/app/shell/ClientContext";
 
 /**
@@ -23,6 +23,7 @@ export function ClientChip({ disabled = false, disabledWhy, onSwitch }: { disabl
   return (
     <Menu
       width={300}
+      sheet="Client"
       trigger={(p) => (
         <button
           {...p}
@@ -76,6 +77,7 @@ function ClientList({
   onPick: (id: string | null) => void;
 }) {
   const [q, setQ] = useState("");
+  const sheet = useInSheet();
   const needle = q.trim().toLowerCase();
   const shown = needle ? clients.filter((c) => c.name.toLowerCase().includes(needle)) : clients;
   const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -86,19 +88,19 @@ function ClientList({
   return (
     <div className="flex flex-col">
       {clients.length > 6 && (
-        <label className="mb-1 flex h-9 items-center gap-2 rounded-ctl border border-line-2 bg-surface px-2.5 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft">
+        <label className={cn("mb-1 flex items-center gap-2 rounded-ctl border border-line-2 bg-surface px-2.5 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft", sheet ? "sticky top-0 z-[1] h-11" : "h-9")}>
           <Search size={15} className="flex-none text-ink-3" aria-hidden="true" />
           <span className="sr-only">Search clients</span>
           <input
-            autoFocus
+            autoFocus={!sheet}
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search clients"
-            className="h-full min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+            className={cn("h-full min-w-0 flex-1 border-0 bg-transparent text-ink outline-none placeholder:text-ink-3", sheet ? "text-base" : "text-[13px]")}
           />
         </label>
       )}
-      <div className="max-h-[300px] overflow-y-auto" role="menu" aria-label="Clients">
+      <div className={sheet ? "" : "max-h-[300px] overflow-y-auto"} role="menu" aria-label="Clients">
         {!rows.length && <p className="m-0 px-2.5 py-2.5 text-[13px] text-ink-2">No client matches “{q.trim()}”.</p>}
         {rows.map((r) => {
           const on = r.id === clientId;
@@ -110,16 +112,17 @@ function ClientList({
               aria-checked={on}
               onClick={() => onPick(r.id)}
               className={cn(
-                "flex min-h-[40px] w-full items-center gap-2.5 rounded-ctl px-2.5 py-1.5 text-left text-ink hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none",
-                on && "bg-brand-soft hover:bg-brand-soft"
+                "flex w-full items-center gap-2.5 rounded-ctl px-2.5 text-left text-ink hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none",
+                sheet ? "min-h-[56px] gap-3 py-2" : "min-h-[40px] py-1.5",
+                on && !sheet && "bg-brand-soft hover:bg-brand-soft"
               )}
             >
               <Mark short={r.short} />
-              <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                <span className="truncate text-[13px] font-medium">{r.name}</span>
-                <span className="truncate text-xs text-ink-3">{r.sub}</span>
+              <span className={cn("flex min-w-0 flex-1 flex-col", sheet ? "gap-0.5 leading-snug" : "leading-tight")}>
+                <span className={cn("truncate font-medium", sheet ? "text-[15px]" : "text-[13px]")}>{r.name}</span>
+                <span className={cn("truncate text-ink-3", sheet ? "text-[13px]" : "text-xs")}>{r.sub}</span>
               </span>
-              {on && <Check size={15} strokeWidth={2.5} className="flex-none text-brand-ink" aria-hidden="true" />}
+              {on && <Check size={sheet ? 18 : 15} strokeWidth={2.5} className={cn("flex-none", sheet ? "text-brand" : "text-brand-ink")} aria-hidden="true" />}
             </button>
           );
         })}

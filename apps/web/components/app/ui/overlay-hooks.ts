@@ -1,6 +1,40 @@
 "use client";
 
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+
+const PHONE = "(max-width: 599px)";
+const onPhoneChange = (cb: () => void) => {
+  const mq = window.matchMedia(PHONE);
+  mq.addEventListener("change", cb);
+  return () => mq.removeEventListener("change", cb);
+};
+
+/** True on phone-sized screens (under 600px), where menus open as bottom sheets. False while server rendering. */
+export function usePhone() {
+  return useSyncExternalStore(onPhoneChange, () => window.matchMedia(PHONE).matches, () => false);
+}
+
+/**
+ * How much of the bottom of the screen the on-screen keyboard covers while
+ * `active`, so a bottom sheet can sit just above it (iOS keeps fixed
+ * elements at the bottom of the page, under the keyboard).
+ */
+export function useKeyboardInset(active: boolean) {
+  const [inset, setInset] = useState(0);
+  useEffect(() => {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (!active || !vv) return setInset(0);
+    const update = () => setInset(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+    };
+  }, [active]);
+  return inset;
+}
 
 // Open overlays, newest last: Escape closes only the top one (a confirm over a dialog).
 const escapeStack: object[] = [];

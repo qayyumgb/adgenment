@@ -5,7 +5,7 @@ import { ArrowUp, ChevronDown, Film, Image as ImageIcon, LayoutGrid, Megaphone, 
 import { useApiClient, type CreativeType, type MentionKind } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
-import { Menu, PlatformBadge, type PlatformKey } from "@/components/app/ui";
+import { Menu, PlatformBadge, useInSheet, usePhone, type PlatformKey } from "@/components/app/ui";
 
 /**
  * The Command input: plain text, "/" to pick a campaign, "@" a creative and
@@ -99,14 +99,14 @@ async function loadRows(api: ApiClient, kind: MentionKind, q: string, clientId: 
   }));
 }
 
-/** One result: icon, name, and a line about it. */
-function RowView({ row, active }: { row: Row; active: boolean }) {
+/** One result: icon, name, and a line about it. Bigger on phones, for thumbs. */
+function RowView({ row, active, big = false }: { row: Row; active: boolean; big?: boolean }) {
   return (
     <>
-      <PickedIcon item={row} size={20} />
-      <span className="flex min-w-0 flex-1 flex-col leading-tight">
-        <span className="truncate text-[13px] font-medium">{row.name}</span>
-        <span className={cn("truncate text-xs", active ? "text-brand-ink" : "text-ink-2")}>{row.sub}</span>
+      <PickedIcon item={row} size={big ? 22 : 20} />
+      <span className={cn("flex min-w-0 flex-1 flex-col", big ? "gap-0.5 leading-snug" : "leading-tight")}>
+        <span className={cn("truncate font-medium", big ? "text-[15px]" : "text-[13px]")}>{row.name}</span>
+        <span className={cn("truncate", big ? "text-[13px]" : "text-xs", active ? "text-brand-ink" : "text-ink-2")}>{row.sub}</span>
       </span>
     </>
   );
@@ -125,6 +125,8 @@ function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKi
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState(false);
   const noun = NOUN[kind];
+  // In a phone sheet the list scrolls with the sheet, and the keyboard waits for a tap on Search.
+  const sheet = useInSheet();
   useEffect(() => {
     let live = true;
     setError(false);
@@ -140,10 +142,10 @@ function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKi
   }, [api, kind, q, clientId]);
   return (
     <div className="flex flex-col">
-      <label className="mb-1 flex h-9 items-center gap-2 rounded-ctl border border-line-2 bg-surface px-2.5 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft">
+      <label className={cn("mb-1 flex items-center gap-2 rounded-ctl border border-line-2 bg-surface px-2.5 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft", sheet ? "sticky top-0 z-[1] h-11" : "h-9")}>
         <Search size={15} className="flex-none text-ink-3" aria-hidden="true" />
         <input
-          autoFocus
+          autoFocus={!sheet}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
@@ -155,10 +157,10 @@ function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKi
           }}
           placeholder={`Search ${noun}s`}
           aria-label={`Search ${noun}s`}
-          className="h-full min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+          className={cn("h-full min-w-0 flex-1 border-0 bg-transparent text-ink outline-none placeholder:text-ink-3", sheet ? "text-base" : "text-[13px]")}
         />
       </label>
-      <div className="max-h-[260px] overflow-y-auto">
+      <div className={sheet ? "" : "max-h-[260px] overflow-y-auto"}>
         {error ? (
           <p className="m-0 px-2.5 py-2.5 text-[13px] text-neg">Couldn&apos;t load {noun}s. Try again in a moment.</p>
         ) : rows === null ? (
@@ -172,9 +174,9 @@ function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKi
               type="button"
               role="menuitem"
               onClick={() => (onPick(row), close())}
-              className="flex min-h-[40px] w-full items-center gap-2.5 rounded-ctl px-2.5 py-1.5 text-left text-ink hover:bg-brand-soft hover:text-brand-ink focus-visible:bg-brand-soft focus-visible:outline-none"
+              className={cn("flex w-full items-center gap-2.5 rounded-ctl px-2.5 text-left text-ink hover:bg-brand-soft hover:text-brand-ink focus-visible:bg-brand-soft focus-visible:outline-none", sheet ? "min-h-[56px] gap-3 py-2" : "min-h-[40px] py-1.5")}
             >
-              <RowView row={row} active={false} />
+              <RowView row={row} active={false} big={sheet} />
             </button>
           ))
         )}
@@ -184,7 +186,7 @@ function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKi
           type="button"
           role="menuitem"
           onClick={() => (close(), onCreate(kind, q.trim()))}
-          className="mt-1 flex min-h-[40px] w-full items-center gap-2.5 rounded-ctl border-t border-line px-2.5 pt-1 text-left text-[13px] font-semibold text-brand hover:bg-brand-soft focus-visible:bg-brand-soft focus-visible:outline-none"
+          className={cn("mt-1 flex w-full items-center gap-2.5 rounded-ctl border-t border-line px-2.5 pt-1 text-left font-semibold text-brand hover:bg-brand-soft focus-visible:bg-brand-soft focus-visible:outline-none", sheet ? "min-h-[56px] text-[15px]" : "min-h-[40px] text-[13px]")}
         >
           <span className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-brand-soft text-brand-ink" aria-hidden="true">
             <Plus size={14} strokeWidth={2.5} />
@@ -226,6 +228,7 @@ export const CommandBox = forwardRef<
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState(false);
   const [active, setActive] = useState(0);
+  const phone = usePhone();
 
   const sync = (v = value) => {
     const el = area.current;
@@ -396,9 +399,10 @@ export const CommandBox = forwardRef<
         </button>
       </div>
       {/* Pick by click: each chip opens its list, with "Create new…". */}
-      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5" role="group" aria-label="Add to the command">
+      {/* One line on phones: swipe sideways for the rest. */}
+      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5 max-[599px]:flex-nowrap max-[599px]:overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label="Add to the command">
         {scope && (
-          <span className="flex items-center gap-1.5 empty:hidden after:mx-0.5 after:h-5 after:w-px after:bg-line-2 after:content-['']">
+          <span className="flex flex-none items-center gap-1.5 empty:hidden after:mx-0.5 after:h-5 after:w-px after:bg-line-2 after:content-['']">
             {scope}
           </span>
         )}
@@ -406,6 +410,8 @@ export const CommandBox = forwardRef<
           <Menu
             key={c.kind}
             width={320}
+            sheet={c.label}
+            className="flex-none"
             trigger={(p) => (
               <button
                 {...p}
@@ -447,8 +453,10 @@ export const CommandBox = forwardRef<
           id={listId}
           role="listbox"
           aria-label={`${noun[0].toUpperCase()}${noun.slice(1)}s`}
-          className="absolute inset-x-0 bottom-full z-30 mb-2 max-h-[min(320px,50vh)] overflow-y-auto rounded-card border border-line bg-surface p-1.5 shadow-pop"
+          className="absolute inset-x-0 bottom-full z-30 mb-2 max-h-[min(320px,50vh)] overflow-y-auto rounded-card border border-line bg-surface p-1.5 shadow-pop max-[599px]:max-h-[min(360px,45dvh)] max-[599px]:rounded-[20px] max-[599px]:p-2"
         >
+          {/* On phones the keyboard is up, so the list rises from the box like a sheet, with bigger rows. */}
+          {phone && <p className="m-0 px-2.5 pb-1 pt-1.5 text-[13px] font-medium text-ink-2">{noun[0].toUpperCase()}{noun.slice(1)}s</p>}
           {searching && !results.length ? (
             <p className="m-0 px-3 py-3 text-sm text-ink-2">Searching {noun}s…</p>
           ) : searchError ? (
@@ -465,9 +473,9 @@ export const CommandBox = forwardRef<
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(row)}
                 onMouseMove={() => setActive(i)}
-                className={cn("flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-ctl px-2.5 py-1.5", i === active ? "bg-brand-soft text-brand-ink" : "text-ink")}
+                className={cn("flex cursor-pointer items-center gap-2.5 rounded-ctl px-2.5", phone ? "min-h-[56px] gap-3 py-2" : "min-h-[40px] py-1.5", i === active ? "bg-brand-soft text-brand-ink" : "text-ink")}
               >
-                <RowView row={row} active={i === active} />
+                <RowView row={row} active={i === active} big={phone} />
               </div>
             ))
           )}

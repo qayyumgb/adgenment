@@ -139,6 +139,17 @@ body {
     transform: translateY(12px);
   }
 }
+/* Phone bottom sheets (Menu with `sheet`): slide up from the bottom over a fading backdrop. */
+@keyframes adx-sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes adx-fade-in {
+  from {
+    opacity: 0;
+  }
+}
 @keyframes adx-drawer-in {
   from {
     transform: translateX(24px);

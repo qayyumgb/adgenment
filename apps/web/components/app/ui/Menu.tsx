@@ -1,10 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type KeyboardEvent, type TouchEvent } from "react";
 import { createPortal } from "react-dom";
 import { Check } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { useEscape, useOutsideClick } from "./overlay-hooks";
+import { useEscape, useKeyboardInset, useOutsideClick, usePhone, useScrollLock } from "./overlay-hooks";
+
+/** True inside a menu shown as a phone bottom sheet: rows are taller and a pick shows a check, not a tint. */
+const SheetContext = createContext(false);
+export const useInSheet = () => useContext(SheetContext);
 
 // useLayoutEffect warns during server rendering; menus only measure in the browser.
 const useBrowserLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -24,6 +28,10 @@ const useBrowserLayoutEffect = typeof window !== "undefined" ? useLayoutEffect :
  *   <Menu trigger={(p) => <Button {...p}>Sort · Spend</Button>}>
  *     {(close) => <MenuItem onSelect={() => { setSort("spend"); close(); }}>Spend</MenuItem>}
  *   </Menu>
+ *
+ * With `sheet` (its title), on phones it opens as a bottom sheet instead: a
+ * grab handle, the title, and the list; tap outside, Esc or swipe down to
+ * close. It stays above the on-screen keyboard.
  */
 type TriggerProps = {
   onClick: () => void;
@@ -43,21 +51,37 @@ export function Menu({
   align = "start",
   width = 240,
   className,
+  sheet,
 }: {
   trigger: (props: TriggerProps) => ReactNode;
   children: (close: () => void) => ReactNode;
   align?: "start" | "end";
   width?: number;
   className?: string;
+  /** Title of the bottom sheet it becomes on phones; without it, it stays a dropdown. */
+  sheet?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<Placement | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const close = () => setOpen(false);
+  const phone = usePhone();
+  const asSheet = Boolean(sheet) && phone;
 
   useEscape(open, close);
-  useOutsideClick(open, [wrapRef, panelRef], close);
+  // A sheet closes from its backdrop instead, so the tap doesn't also land on what's under it.
+  useOutsideClick(open && !asSheet, [wrapRef, panelRef], close);
+  useScrollLock(open && asSheet);
+  const keyboard = useKeyboardInset(open && asSheet);
+  // Swipe down on the handle or title to close.
+  const [drag, setDrag] = useState<{ from: number; by: number } | null>(null);
+  const onDragStart = (e: TouchEvent) => setDrag({ from: e.touches[0].clientY, by: 0 });
+  const onDragMove = (e: TouchEvent) => setDrag((d) => (d ? { ...d, by: Math.max(0, e.touches[0].clientY - d.from) } : d));
+  const onDragEnd = () => {
+    if (drag && drag.by > 80) close();
+    setDrag(null);
+  };
 
   const place = useCallback(() => {
     const t = wrapRef.current?.getBoundingClientRect();
@@ -82,12 +106,12 @@ export function Menu({
   }, [align, width]);
 
   useBrowserLayoutEffect(() => {
-    if (!open) return setPos(null);
+    if (!open || asSheet) return setPos(null);
     place();
-  }, [open, place]);
+  }, [open, place, asSheet]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || asSheet) return;
     let frame = 0;
     const onMove = () => {
       cancelAnimationFrame(frame);
@@ -104,7 +128,7 @@ export function Menu({
       window.removeEventListener("resize", onMove);
       window.removeEventListener("scroll", onMove, true);
     };
-  }, [open, place]);
+  }, [open, place, asSheet]);
 
   // Arrow keys move between items inside the panel.
   const onKey = (e: KeyboardEvent) => {
@@ -126,6 +150,35 @@ export function Menu({
         className: open ? "border-brand ring-[3px] ring-brand-soft" : "",
       })}
       {open &&
+        asSheet &&
+        createPortal(
+          <div className="fixed inset-0 z-[70]">
+            <div className="absolute inset-0 bg-black/40 animate-[adx-fade-in_.15s_ease-out] motion-reduce:animate-none" onClick={close} aria-hidden="true" />
+            <div
+              ref={panelRef}
+              role="menu"
+              aria-label={sheet}
+              onKeyDown={onKey}
+              className={cn(
+                "absolute inset-x-0 flex flex-col rounded-t-[20px] bg-surface text-ink shadow-pop pb-[max(12px,env(safe-area-inset-bottom))]",
+                "animate-[adx-sheet-up_.25s_cubic-bezier(.2,.8,.2,1)] motion-reduce:animate-none",
+                !drag && "transition-transform duration-200"
+              )}
+              style={{ bottom: keyboard, maxHeight: keyboard ? `calc(100dvh - ${keyboard}px - 24px)` : "80dvh", transform: drag?.by ? `translateY(${drag.by}px)` : undefined }}
+            >
+              <div className="flex-none touch-none px-5 pb-2 pt-2.5" onTouchStart={onDragStart} onTouchMove={onDragMove} onTouchEnd={onDragEnd} onTouchCancel={onDragEnd}>
+                <span className="mx-auto block h-1 w-10 rounded-full bg-line-2" aria-hidden="true" />
+                <p className="m-0 mt-4 text-[15px] font-medium text-ink-2">{sheet}</p>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-1">
+                <SheetContext.Provider value={true}>{children(close)}</SheetContext.Provider>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+      {open &&
+        !asSheet &&
         createPortal(
           <div
             ref={panelRef}
@@ -166,6 +219,7 @@ export function MenuItem({
   hint?: ReactNode;
   children: ReactNode;
 }) {
+  const inSheet = useInSheet();
   return (
     <button
       type="button"
@@ -177,13 +231,13 @@ export function MenuItem({
       className={cn(
         "flex w-full items-center gap-2.5 rounded-ctl px-2.5 py-[9px] text-left text-sm text-ink transition-colors",
         "hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
-        selected && "bg-brand-soft text-brand-ink hover:bg-brand-soft"
+        inSheet ? "min-h-[52px] py-3 text-[15px]" : selected && "bg-brand-soft text-brand-ink hover:bg-brand-soft"
       )}
     >
       {icon}
       <span className="min-w-0 flex-1 truncate">{children}</span>
       {hint && <span className="text-xs text-ink-3">{hint}</span>}
-      {selected && <Check size={15} strokeWidth={2.5} aria-hidden="true" />}
+      {selected && <Check size={inSheet ? 18 : 15} strokeWidth={2.5} className={inSheet ? "text-brand" : undefined} aria-hidden="true" />}
     </button>
   );
 }

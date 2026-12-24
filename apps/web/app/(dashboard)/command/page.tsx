@@ -422,13 +422,14 @@ export default function CommandPage() {
         {/* The box stays at the bottom of the screen (above the tab bar on phones). */}
         <div ref={dock} className="sticky bottom-[calc(66px+env(safe-area-inset-bottom))] z-20 mt-auto flex flex-col gap-2 bg-bg pb-4 pt-2 before:pointer-events-none before:absolute before:inset-x-0 before:-top-5 before:h-5 before:bg-gradient-to-t before:from-bg before:to-transparent min-[900px]:bottom-0">
           {!asking && !text && !current && canEdit && (
-            <div className="flex flex-wrap gap-1.5" aria-label="Examples">
+            // One line on phones: swipe sideways for more.
+            <div className="flex flex-wrap gap-1.5 max-[599px]:flex-nowrap max-[599px]:overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Examples">
               {EXAMPLES.map((e) => (
                 <button
                   key={e.label}
                   type="button"
                   onClick={() => box.current?.fill(e.text, e.caret)}
-                  className="h-8 rounded-full border border-line-2 bg-surface px-3 text-[13px] text-ink-2 transition-colors hover:border-brand hover:text-ink"
+                  className="h-8 flex-none whitespace-nowrap rounded-full border border-line-2 bg-surface px-3 text-[13px] text-ink-2 transition-colors hover:border-brand hover:text-ink"
                 >
                   {e.label}
                 </button>
