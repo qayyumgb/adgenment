@@ -195,6 +195,7 @@ export default function CommandPage() {
   }, [listRunning]);
 
   const act = async (cmd: CommandView, a: CommandAction, note?: string) => {
+    if (a === "keepPaused") return;
     if (a === "approve" || a === "reject" || a === "withdraw") {
       setBusy(a);
       try {
@@ -241,6 +242,21 @@ export default function CommandPage() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "That didn't work. Try again.");
       if (a === "confirm") setCurrent(cmd);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** The "Keep it paused" switch on a launch preview: flips at once, and goes back if it doesn't save. */
+  const keepPaused = async (cmd: CommandView, itemId: string, on: boolean) => {
+    setBusy("keepPaused");
+    setCurrent((c) => (c?.id === cmd.id ? { ...c, items: c.items.map((i) => (i.id === itemId ? { ...i, keepPaused: on } : i)) } : c));
+    try {
+      const { command } = await api.setKeepPaused(cmd.id, itemId, on);
+      setCurrent((c) => (c?.id === cmd.id ? command : c));
+    } catch (err) {
+      setCurrent((c) => (c?.id === cmd.id ? cmd : c));
+      toast.error(err instanceof Error ? err.message : "That didn't work. Try again.");
     } finally {
       setBusy(null);
     }
@@ -428,7 +444,7 @@ export default function CommandPage() {
           )}
 
           {current && !["QUESTION", "UNSUPPORTED", "CANCELLED"].includes(current.status) && (
-            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a, note) => act(current, a, note)} onNext={next} onLaunch={(d) => launch(current, d)} canAct={ownerOrMine(current)} decides={decides(current)} />
+            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a, note) => act(current, a, note)} onNext={next} onLaunch={(d) => launch(current, d)} onKeepPaused={(id, on) => void keepPaused(current, id, on)} canAct={ownerOrMine(current)} decides={decides(current)} />
           )}
         </div>
 

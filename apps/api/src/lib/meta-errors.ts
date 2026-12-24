@@ -21,6 +21,11 @@ export function isMetaError(err: unknown): err is MetaError {
   return err instanceof Error && typeof (err as MetaError).metaCode === "number";
 }
 
+/** No reply from Meta at all: the connection dropped or timed out (metaService.graphFetch marks it "code: NETWORK"). */
+export function isNetworkError(message: string): boolean {
+  return /\(code: NETWORK\)/.test(message);
+}
+
 /**
  * A dead Meta token (code 190). "APP_REMOVED" is subcode 458: the person
  * removed Advertix in Facebook settings → Business Integrations, so the token

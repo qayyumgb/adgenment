@@ -166,6 +166,8 @@ export interface CommandItem {
   next: { label: string; text: string; mentions: { id: string; name: string; kind: MentionKind }[] } | null;
   /** When it runs, if not straight away (ISO). */
   runAt?: string | null;
+  /** A launch preview's "Keep it paused" switch: on/off, or null when there's no switch. */
+  keepPaused?: boolean | null;
 }
 export interface CommandView {
   id: string;
@@ -2235,6 +2237,7 @@ export function useApiClient() {
       apiFetch<{ command: CommandView }>("/commands/parse", { method: "POST", body: JSON.stringify(data) }),
     decideCommand: (id: string, decision: "approve" | "reject", note?: string) => apiFetch<{ command: CommandView }>(`/commands/${id}/${decision}`, { method: "POST", body: JSON.stringify({ note: note || undefined }) }),
     getCommand: (id: string) => apiFetch<{ command: CommandView }>(`/commands/${id}`),
+    setKeepPaused: (id: string, itemId: string, on: boolean) => apiFetch<{ command: CommandView }>(`/commands/${id}/keep-paused`, { method: "POST", body: JSON.stringify({ itemId, on }) }),
     commandAction: (id: string, action: "confirm" | "retry" | "cancel" | "undo") => apiFetch<{ command: CommandView }>(`/commands/${id}/${action}`, { method: "POST" }),
     getAutopilot: () => apiFetch<AutopilotSettings>("/automation/autopilot"),
     saveAutopilot: (data: { maxPct?: number; clients?: { id: string; mode: PilotMode }[] }) => apiFetch<AutopilotSettings>("/automation/autopilot", { method: "PUT", body: JSON.stringify(data) }),

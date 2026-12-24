@@ -11,7 +11,7 @@ import { requireWorkspace } from "../lib/workspace";
 import { campaignClientWhere, parseClientScope } from "../lib/clients";
 import { META_DESTINATIONS, destinationsFor, metaService, needsInstagram, normalizePhone, type MetaDestination, type MetaTargeting } from "../services/meta.service";
 import { ensureImageOnAccount, resolveGeoOverlaps } from "../services/meta-publish.service";
-import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
+import { isMetaError, isNetworkError, friendlyMetaError } from "../lib/meta-errors";
 import { changeLog } from "../services/change-log.service";
 import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
@@ -1499,8 +1499,12 @@ router.post(
       // Meta's security lock: flag the account (Connections, alerts, email).
       await noteMetaWrite(campaign.adAccount, err);
       // …but show the user a plain, actionable message.
+      // No reply from Meta at all (the connection dropped): not something to fix, just try again.
+      const doing: Record<string, string> = { preparing: "getting the images ready", "check locations": "checking the locations", "create campaign": "creating the campaign", "create ad set": "creating the ad set", "create ad creative": "creating the ad", "create ad": "creating the ad" };
       const friendly = isMetaError(err)
         ? friendlyMetaError(err)
+        : isNetworkError(raw)
+        ? { status: 502, message: `Meta didn't respond while Advertix was ${doing[publishStep] ?? "publishing"}. Nothing was left on Meta, so it's safe to try again.`, detail: stepRaw }
         : { status: 502, message: stepRaw, detail: raw };
       try {
         await prisma.campaign.update({
@@ -1630,8 +1634,9 @@ router.post(
           ? friendlyMetaError(err)
           : {
               status: 502,
-              message:
-                target === "ACTIVE"
+              message: isNetworkError(err instanceof Error ? err.message : "")
+                ? "Meta didn't respond. Nothing was changed, so it's safe to try again."
+                : target === "ACTIVE"
                   ? "Meta wouldn't start this campaign. Nothing was changed — check your ad account in Meta Ads Manager and try again."
                   : "Meta wouldn't pause this campaign. Nothing was changed — try again in a moment.",
             };

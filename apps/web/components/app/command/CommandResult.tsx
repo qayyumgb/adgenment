@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AlertTriangle, ArrowRight, CalendarRange, Check, Clock, Copy, FilePlus, ImagePlus, PauseCircle, PlayCircle, Rocket, RotateCcw, RefreshCw, Sparkles, UserPlus, Users, Wallet } from "lucide-react";
 import type { CommandItem, CommandView } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { Button, Card, Pill, PlatformBadge, type PillTone, type PlatformKey } from "@/components/app/ui";
+import { Button, Card, Pill, PlatformBadge, Toggle, type PillTone, type PlatformKey } from "@/components/app/ui";
 
 /**
  * One command's preview, then its outcome: one row per action with what
@@ -14,7 +14,7 @@ import { Button, Card, Pill, PlatformBadge, type PillTone, type PlatformKey } fr
  * words). Used for the command in progress and in the history.
  */
 
-export type CommandAction = "confirm" | "retry" | "cancel" | "undo" | "edit" | "approve" | "reject" | "withdraw";
+export type CommandAction = "confirm" | "retry" | "cancel" | "undo" | "edit" | "approve" | "reject" | "withdraw" | "keepPaused";
 
 const ICON: Record<CommandItem["type"], typeof Wallet> = {
   pause: PauseCircle,
@@ -99,7 +99,7 @@ function heading(c: CommandView, decides: boolean) {
 
 type NextStep = NonNullable<CommandItem["next"]>;
 
-function ItemRow({ it, onNext, held = false }: { it: CommandItem; onNext?: (n: NextStep) => void; held?: boolean }) {
+function ItemRow({ it, onNext, held = false, onKeepPaused, busy = false }: { it: CommandItem; onNext?: (n: NextStep) => void; held?: boolean; onKeepPaused?: (on: boolean) => void; busy?: boolean }) {
   const Icon = ICON[it.type];
   const s = ITEM[it.status];
   return (
@@ -154,6 +154,15 @@ function ItemRow({ it, onNext, held = false }: { it: CommandItem; onNext?: (n: N
             {n}
           </span>
         ))}
+        {onKeepPaused && it.keepPaused != null && (
+          <label className="mt-1.5 flex min-h-[40px] cursor-pointer items-center gap-2.5 self-start rounded-ctl border border-line-2 bg-surface px-3 py-2 text-sm has-[:disabled]:cursor-not-allowed">
+            <Toggle checked={it.keepPaused} onChange={onKeepPaused} label="Keep it paused" disabled={busy} />
+            <span className="flex flex-col">
+              <span className="font-semibold text-ink">Keep it paused</span>
+              <span className="text-[13px] text-ink-2">Publish it without starting it. Resume it when you&apos;re ready.</span>
+            </span>
+          </label>
+        )}
         {it.status === "done" && (it.link || (it.next && onNext)) && (
           <span className="mt-1 flex flex-wrap items-center gap-2">
             {it.next && onNext && (
@@ -179,6 +188,7 @@ export function CommandResult({
   onAction,
   onNext,
   onLaunch,
+  onKeepPaused,
   canAct,
   flat = false,
   decides = false,
@@ -191,6 +201,8 @@ export function CommandResult({
   onNext?: (n: NextStep) => void;
   /** The command touched a draft: launch it (a new command, previewed before anything runs). */
   onLaunch?: (draft: { id: string; name: string }) => void;
+  /** A launch preview's "Keep it paused" switch (the command in progress only). */
+  onKeepPaused?: (itemId: string, on: boolean) => void;
   /** The person can change campaigns (and this is their command, or they're an owner). */
   canAct: boolean;
   /** In the history list: no card around it. */
@@ -221,7 +233,7 @@ export function CommandResult({
       )}
       <ul className="m-0 list-none p-0">
         {cmd.items.map((it) => (
-          <ItemRow key={it.id} it={it} onNext={canAct ? onNext : undefined} held={awaiting} />
+          <ItemRow key={it.id} it={it} onNext={canAct ? onNext : undefined} held={awaiting} onKeepPaused={canAct && onKeepPaused && cmd.status === "PREVIEW" ? (on) => onKeepPaused(it.id, on) : undefined} busy={busy !== null} />
         ))}
       </ul>
       {awaiting && (decides || (canAct && cmd.mine)) && (
