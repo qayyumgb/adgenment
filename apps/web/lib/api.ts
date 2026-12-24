@@ -179,6 +179,8 @@ export interface CommandView {
   create: CommandCreateOffer | null;
   clientId: string | null;
   items: CommandItem[];
+  /** What Edit puts back in the box: the command with its answers, picked items as chips (null for older commands). */
+  edit: { text: string; mentions: { id: string; name: string; kind: MentionKind; platform?: string | null; creativeType?: CreativeType | null }[] } | null;
   undoOfId: string | null;
   undone: boolean;
   canUndo: boolean;

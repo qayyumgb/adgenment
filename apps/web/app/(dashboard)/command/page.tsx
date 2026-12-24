@@ -205,10 +205,16 @@ export default function CommandPage() {
       return;
     }
     if (a === "edit") {
-      // The command in progress keeps its picked campaigns; one from history comes back as text.
+      // The command comes back with its answers folded in and everything picked as chips.
+      // Older commands (saved before that) bring back what was typed.
       const own = cmd.id === current?.id && lastInput;
-      setText(own ? lastInput.text : cmd.text);
-      setMentions(own ? lastInput.mentions : []);
+      if (cmd.edit) {
+        setText(cmd.edit.text);
+        setMentions(cmd.edit.mentions.map((m) => ({ id: m.id, name: m.name, kind: m.kind, platform: m.platform ?? (m.kind === "campaign" ? "META" : null), ...(m.creativeType ? { creativeType: m.creativeType } : {}) })));
+      } else {
+        setText(own ? lastInput.text : cmd.text);
+        setMentions(own ? lastInput.mentions : []);
+      }
       if (cmd.id === current?.id) setCurrent(null);
       void api.commandAction(cmd.id, "cancel").then(() => history.refetch()).catch(() => undefined);
       requestAnimationFrame(() => box.current?.focus());

@@ -50,7 +50,7 @@ import type { Access } from "../lib/access";
 import { audienceLine } from "../lib/targeting";
 import { internalRequest } from "../lib/internal-request";
 import { aiService } from "./ai.service";
-import { budgetBlocker, datesAdSet, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
+import { budgetBlocker, datesAdSet, ownStatus, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
 import { cancel as withdrawApproval, decide as decideApproval, holdReason, requestCommandApproval } from "./approvals.service";
 import { approvalContext } from "../lib/approval-context";
 import { CREDIT_COST, chargeCredits, requireCredits } from "./credits.service";
@@ -113,7 +113,7 @@ export type ItemStatus = "ready" | "blocked" | "skipped" | "queued" | "running" 
 export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED" | "SCHEDULED" | "AWAITING" | "REJECTED";
 export type MentionKind = "campaign" | "creative" | "audience";
 
-type ApiCall = { method: "POST" | "PUT"; path: string; body: Record<string, unknown> };
+type ApiCall = { method: "POST" | "PUT" | "DELETE"; path: string; body: Record<string, unknown> };
 
 export type CommandItem = {
   id: string;
@@ -148,9 +148,18 @@ export type CommandItem = {
   next?: { label: string; text: string; mentions: { id: string; name: string; kind: MentionKind }[] } | null;
   /** When it runs, if not straight away (ISO). */
   runAt?: string | null;
+  /** An Undo that deletes something: checked again just before it runs (never sent to the browser). */
+  guard?: Guard | null;
+  /** Runs after the changes to this campaign (an audience deleted once the draft using it is gone). */
+  runAfter?: string | null;
 };
+/** What an Undo deletes; allow: drafts deleted by the same Undo, which may still use it. */
+type Guard = { kind: "draft" | "creative" | "audience"; id: string; allow?: string[] };
 
-type Turn = { q: string; a: string };
+/** A follow-up answer; picks: what it picked with "/", "@" or "#" (or made with AI), for Edit. */
+type Turn = { q: string; a: string; picks?: string[] };
+/** Something picked in the command or an answer, by name, so Edit can put it back as a chip. */
+type Named = { id: string; name: string; kind: MentionKind; platform?: string | null; creativeType?: string | null };
 /** A clickable answer: something to pick (as if with "/", "@" or "#") or a short reply. */
 export type CommandOption = { label: string; id: string | null; kind: MentionKind | null; platform: string | null };
 /** "No audience called X. Create it with AI?": what the create panel starts from. */
@@ -172,6 +181,8 @@ export type CreateOffer = {
 /** Something made from a create offer during this command. */
 type Made = { kind: MentionKind; id: string };
 type Stored = { mentions: string[]; creatives?: string[]; audiences?: string[]; turns: Turn[]; model?: unknown; options?: CommandOption[]; create?: CreateOffer | null; created?: Made[]; tz?: string | null;
+  /** Everything picked so far, by name (Edit). */
+  names?: Named[];
   /** Approved as a whole by an owner: its changes skip the approval gate, and the change log notes the approval. */
   approval?: { id: string; approvedById: string | null } | null;
 };
@@ -452,17 +463,20 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
     const made = await madeItem(access, log.clientId, log.createdAt, body.created);
     if (made && !ids[made.kind].includes(made.id)) ids[made.kind].push(made.id);
     stored = (log.plan ?? { mentions: [], turns: [] }) as Stored;
+    const had = new Set([...stored.mentions, ...(stored.creatives ?? []), ...(stored.audiences ?? [])]);
+    const picks = [...ids.campaign, ...ids.creative, ...ids.audience].filter((id) => !had.has(id));
     if (stored.turns.length >= MAX_FOLLOW_UPS) throw bad("Let's start over: type the whole command again with the details.", 409);
     const merge = (a: string[] | undefined, b: string[]) => [...new Set([...(a ?? []), ...b])];
     stored = {
       mentions: merge(stored.mentions, ids.campaign),
       creatives: merge(stored.creatives, ids.creative),
       audiences: merge(stored.audiences, ids.audience),
-      turns: [...stored.turns, { q: log.question ?? "", a: made ? `Created ${answer}` : answer }],
+      turns: [...stored.turns, { q: log.question ?? "", a: made ? `Created ${answer}` : answer, ...(picks.length ? { picks } : {}) }],
       options: [],
       create: null,
       created: [...(stored.created ?? []), ...(made ? [made] : [])],
       tz: stored.tz ?? null,
+      names: stored.names,
     };
     if (stored.mentions.length + (stored.creatives?.length ?? 0) + (stored.audiences?.length ?? 0) > MAX_MENTIONS) throw bad("Let's start over: that's too many picked items for one command.", 409);
     text = log.text;
@@ -498,6 +512,11 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
     audiences: new Map([...pickedAudiences, ...otherAudiences].map((a, i) => [`A${i + 1}`, a])),
     picked: new Set([...mentioned, ...pickedCreatives, ...pickedAudiences].map((x) => x.id)),
   };
+  stored.names = [
+    ...mentioned.map((c): Named => ({ id: c.id, name: c.name, kind: "campaign", platform: c.platform })),
+    ...pickedCreatives.map((r): Named => ({ id: r.id, name: r.name, kind: "creative", creativeType: r.type })),
+    ...pickedAudiences.map((a): Named => ({ id: a.id, name: a.name, kind: "audience" })),
+  ];
 
   // "/Winter Sale" → "/Winter Sale [C1]" (and "@…", "#…"), longest names first so one name inside another doesn't steal it.
   const marks: [string, string, string][] = [
@@ -793,12 +812,12 @@ function madeSet(created: Made[], ctx: Ctx): MadeSet {
       const r = find(ctx.creatives, m.id);
       if (!r) continue;
       out.creative = r;
-      out.items.push({ ...blank(nid, { type: "create_creative" }, r.name, ""), title: `New creative “${r.name}”`, clientName: r.client?.name ?? null, status: "done", lines: [`${r.type.charAt(0)}${r.type.slice(1).toLowerCase()}, saved to your library`], finishedAt: r.createdAt.toISOString(), link: { href: "/creatives", label: "See it in Creatives" } });
+      out.items.push({ ...blank(nid, { type: "create_creative" }, r.name, ""), after: { creativeId: r.id }, title: `New creative “${r.name}”`, clientName: r.client?.name ?? null, status: "done", lines: [`${r.type.charAt(0)}${r.type.slice(1).toLowerCase()}, saved to your library`], finishedAt: r.createdAt.toISOString(), link: { href: "/creatives", label: "See it in Creatives" } });
     } else if (m.kind === "audience") {
       const au = find(ctx.audiences, m.id);
       if (!au) continue;
       out.audience = au;
-      out.items.push({ ...blank(nid, { type: "create_audience" }, au.name, ""), title: `New audience “${au.name}”`, clientName: au.client?.name ?? null, status: "done", lines: [audienceLine(au.targeting) || "Saved targeting"], finishedAt: au.createdAt.toISOString(), link: { href: "/audiences", label: "See it in Audiences" } });
+      out.items.push({ ...blank(nid, { type: "create_audience" }, au.name, ""), after: { audienceId: au.id }, title: `New audience “${au.name}”`, clientName: au.client?.name ?? null, status: "done", lines: [audienceLine(au.targeting) || "Saved targeting"], finishedAt: au.createdAt.toISOString(), link: { href: "/audiences", label: "See it in Audiences" } });
     } else {
       const c = find(ctx.campaigns, m.id);
       if (!c) continue;
@@ -1472,6 +1491,11 @@ async function launchItems(
 async function runItem(workspaceId: string, user: User, it: CommandItem, approvalId?: string): Promise<CommandItem> {
   if (!it.call) return it;
   const startedAt = new Date(Date.now() - 1000);
+  if (it.guard) {
+    const check = await deleteCheck(workspaceId, it.guard);
+    if (check.gone) return { ...it, status: "done", error: null, notes: [...it.notes, check.gone], finishedAt: new Date().toISOString() };
+    if (check.stop) return { ...it, status: "failed", error: check.stop, finishedAt: new Date().toISOString() };
+  }
   let r: { status: number; body: unknown };
   try {
     r = await internalRequest({ method: it.call.method, path: it.call.path, body: it.call.body, user, ...(approvalId ? { extra: { approvalReplay: { id: approvalId } } } : {}) });
@@ -1479,7 +1503,7 @@ async function runItem(workspaceId: string, user: User, it: CommandItem, approva
     console.error("[command] run failed", err instanceof Error ? err.message : err);
     r = { status: 500, body: { error: "Something went wrong running this change. Nothing was changed." } };
   }
-  const b = (r.body ?? {}) as { error?: unknown; pendingApproval?: boolean; approval?: { id?: string }; id?: unknown; name?: unknown };
+  const b = (r.body ?? {}) as { error?: unknown; pendingApproval?: boolean; approval?: { id?: string }; id?: unknown; name?: unknown; adId?: unknown; draft?: unknown };
   const finishedAt = new Date().toISOString();
   if (r.status === 202 && b.pendingApproval) return { ...it, status: "waiting", error: null, approvalId: b.approval?.id ?? null, finishedAt };
   if (r.status >= 200 && r.status < 300) {
@@ -1495,6 +1519,8 @@ async function runItem(workspaceId: string, user: User, it: CommandItem, approva
     } else if (it.campaignId && (it.type === "launch_campaign" || it.type === "attach_creative")) {
       done.link = { href: `/campaigns/${it.campaignId}`, label: "Open the campaign" };
     }
+    // Undo pauses the new ad (its Meta id); a creative only linked to a draft has nothing to pause.
+    if (it.type === "attach_creative") done.after = { ...it.after, ...(typeof b.adId === "string" ? { adId: b.adId } : {}), ...(b.draft === true ? { draft: true } : {}) };
     return done;
   }
   const message = typeof b.error === "string" && b.error ? b.error : "The platform didn't accept this change. Nothing was changed.";
@@ -1520,7 +1546,7 @@ async function runItems(workspaceId: string, user: User, items: CommandItem[], w
   };
   const groups = new Map<string, number[]>();
   for (const { it, i } of queue) {
-    const key = it.campaignId ?? it.id;
+    const key = it.runAfter ?? it.campaignId ?? it.id;
     groups.set(key, [...(groups.get(key) ?? []), i]);
   }
   const list = [...groups.values()];
@@ -1801,25 +1827,51 @@ export function startCommandScheduler() {
 
 /* ── Undo ────────────────────────────────────────────────────────────────── */
 
-/** Changes Undo can reverse: status, budget, dates, audience, a launch's start. */
+/**
+ * Changes Undo can reverse: status, budget, dates, audience, a launch's start,
+ * a new ad in a live campaign (paused), and drafts, copies, creatives and
+ * audiences this command made (deleted while nothing else uses them).
+ */
 function reversible(it: CommandItem) {
   if (it.type === "launch_campaign") return it.after.status === "ACTIVE";
+  if (it.type === "attach_creative") return it.after.draft !== true;
+  if (it.type === "duplicate_campaign") return typeof it.after.campaignId === "string";
+  if (CREATES[it.type]) return true;
   return ["pause", "resume", "update_budget", "update_schedule", "set_audience"].includes(it.type);
 }
 
 /** Why Undo can't reverse this change, in words that say what to do instead. */
 function irreversible(it: CommandItem): string {
-  if (it.type === "launch_campaign") return "A published campaign can't be unpublished. Pause it, or delete it from Campaigns.";
-  if (it.type === "attach_creative") return "Advertix can't remove an ad from here yet. Pause it in the campaign's Ads tab.";
+  if (it.type === "launch_campaign") return "It was published paused, so it isn't spending. Delete it from Campaigns if you don't need it.";
+  if (it.type === "attach_creative") return "The creative is only linked to the draft. Pick a different one when you launch it.";
   if (it.type === "duplicate_campaign") return "Delete the copy from Campaigns if you don't need it.";
-  if (it.type === "create_campaign") return "Delete the new draft from Campaigns if you don't need it.";
   return "This change can't be undone from here.";
+}
+
+/** Checked again just before an Undo deletes something: it may have been launched or used since the preview. */
+async function deleteCheck(workspaceId: string, g: Guard): Promise<{ gone?: string; stop?: string }> {
+  const allow = g.allow ?? [];
+  if (g.kind === "draft") {
+    const c = await prisma.campaign.findFirst({ where: { id: g.id, workspaceId }, select: { externalId: true } });
+    if (!c) return { gone: "It was already deleted." };
+    return c.externalId ? { stop: "It's been published since, so it wasn't deleted. Pause it from Campaigns instead." } : {};
+  }
+  if (g.kind === "creative") {
+    const r = await prisma.creative.findFirst({ where: { id: g.id, workspaceId }, select: { campaignId: true, campaign: { select: { name: true } } } });
+    if (!r) return { gone: "It was already deleted." };
+    return r.campaignId && !allow.includes(r.campaignId) ? { stop: `It's used in “${r.campaign?.name ?? "a campaign"}” now, so it wasn't deleted.` } : {};
+  }
+  const au = await prisma.audience.findFirst({ where: { id: g.id, workspaceId }, select: { id: true } });
+  if (!au) return { gone: "It was already deleted." };
+  const user = await prisma.campaign.findFirst({ where: { workspaceId, audienceId: g.id, id: { notIn: allow } }, select: { name: true } });
+  return user ? { stop: `“${user.name}” uses it now, so it wasn't deleted.` } : {};
 }
 
 /**
  * POST /commands/:id/undo: a new command whose preview reverses what this one
- * did (pause ↔ resume, the old budget, dates and audience, pausing a launch).
- * Free; confirmed like any other command, so approvals apply.
+ * did (pause ↔ resume, the old budget, dates and audience, pausing a launch or
+ * a new ad, deleting what it made). Free; confirmed like any other command, so
+ * approvals apply. Live things are paused, never deleted.
  */
 export async function undoCommand(access: Access, user: User, id: string) {
   const log = await prisma.commandLog.findFirst({ where: { id, workspaceId: access.workspaceId, ...(access.role === "OWNER" ? {} : { userId: user.id }) } });
@@ -1831,84 +1883,200 @@ export async function undoCommand(access: Access, user: User, id: string) {
     if (existing.status === "PREVIEW" && existing.userId === user.id) return view(existing, user);
     throw bad("This command has already been undone.", 409);
   }
-  const all = ((log.items ?? []) as unknown as CommandItem[]).filter((it) => it.status === "done" && it.campaignId);
+  const all = ((log.items ?? []) as unknown as CommandItem[]).filter((it) => it.status === "done" && (it.campaignId || CREATES[it.type]));
   if (!all.length) throw bad("Nothing from this command ran, so there's nothing to undo.", 409);
   if (!all.some(reversible)) throw bad(irreversible(all[0]), 409);
+  const stored = (log.plan ?? {}) as Partial<Stored>;
   // A launch that was also started is undone by pausing it; its publish step needs no line of its own.
   const started = new Set(all.filter((it) => it.type === "launch_campaign" && reversible(it)).map((it) => it.campaignId));
-  const done = all.filter((it) => !(it.type === "launch_campaign" && !reversible(it) && started.has(it.campaignId)));
+  const copyOf = (it: CommandItem) => (it.type === "duplicate_campaign" && typeof it.after.campaignId === "string" ? it.after.campaignId : null);
+  const campaignIds = [...new Set(all.flatMap((it) => [it.campaignId, copyOf(it)]).filter((x): x is string => Boolean(x)))];
+  const campaigns = await prisma.campaign.findMany({ where: { id: { in: campaignIds }, ...scopeWhere(access, null) }, include: CAMPAIGN_INCLUDE });
+  const byId = new Map(campaigns.map((c) => [c.id, c]));
+  // Drafts this command made (new ones and copies) still unpublished are deleted, so their own changes need no undo.
+  const deleting = new Set(
+    all
+      .map((it) => (it.type === "create_campaign" ? it.campaignId : copyOf(it)))
+      .filter((x): x is string => Boolean(x && byId.get(x) && isDraft(byId.get(x)!))),
+  );
+  const makes = (it: CommandItem) => it.type === "create_campaign" || it.type === "duplicate_campaign";
+  // Drafts go first, then changes, then creatives and audiences (once the drafts using them are gone).
+  const rank = (it: CommandItem) => (makes(it) ? 0 : it.type === "create_creative" || it.type === "create_audience" ? 2 : 1);
+  const done = all
+    .filter((it) => !(it.type === "launch_campaign" && !reversible(it) && started.has(it.campaignId)))
+    .filter((it) => makes(it) || !it.campaignId || !deleting.has(it.campaignId))
+    .sort((x, y) => rank(x) - rank(y));
+  /** The creative or audience a create item made: kept on the item, or (older commands) in the order they were made. */
+  const madeId = (it: CommandItem) => {
+    const key = it.type === "create_creative" ? "creativeId" : "audienceId";
+    if (typeof it.after[key] === "string") return it.after[key] as string;
+    const n = /^n(\d+)$/.exec(it.id);
+    const m = n ? stored.created?.[Number(n[1]) - 1] : undefined;
+    return m && m.kind === CREATES[it.type] ? m.id : null;
+  };
+  const skipped = (u: CommandItem, why: string) => {
+    u.status = "skipped";
+    u.call = null;
+    u.notes.push(why);
+    return u;
+  };
 
-  const campaigns = await prisma.campaign.findMany({ where: { id: { in: done.map((it) => it.campaignId!) }, ...scopeWhere(access, null) }, include: CAMPAIGN_INCLUDE });
   const items: CommandItem[] = [];
   for (const [i, it] of done.entries()) {
-    const c = campaigns.find((x) => x.id === it.campaignId);
     const nid = `u${i + 1}`;
+    if (it.type === "create_creative" || it.type === "create_audience") {
+      const u: CommandItem = { ...blank(nid, it, it.campaignName, ""), status: "ready", clientName: it.clientName };
+      const creative = it.type === "create_creative";
+      u.title = `Delete the ${creative ? "creative" : "audience"} “${it.campaignName}”`;
+      const rid = madeId(it);
+      const lib = libWhere(access, null);
+      if (!rid) u.problems.push("This change can't be undone from here.");
+      else if (creative) {
+        const r = await prisma.creative.findFirst({ where: { id: rid, ...lib }, select: { id: true, name: true, campaignId: true, campaign: { select: { name: true } } } });
+        if (!r) {
+          items.push(skipped(u, "It's already deleted, or you no longer have access to it."));
+          continue;
+        }
+        u.title = `Delete the creative “${r.name}”`;
+        if (r.campaignId && !deleting.has(r.campaignId)) {
+          items.push(skipped(u, `It's used in “${r.campaign?.name ?? "a campaign"}” now, so it stays.`));
+          continue;
+        }
+        u.lines.push("Removed from your library.");
+        u.call = { method: "DELETE", path: `/creatives/${r.id}`, body: {} };
+        u.guard = { kind: "creative", id: r.id, allow: [...deleting] };
+        u.runAfter = r.campaignId;
+      } else {
+        const au = await prisma.audience.findFirst({ where: { id: rid, ...lib }, select: { id: true, name: true } });
+        if (!au) {
+          items.push(skipped(u, "It's already deleted, or you no longer have access to it."));
+          continue;
+        }
+        u.title = `Delete the audience “${au.name}”`;
+        const users = await prisma.campaign.findMany({ where: { workspaceId: access.workspaceId, audienceId: au.id }, select: { id: true, name: true }, take: 20 });
+        const other = users.find((x) => !deleting.has(x.id));
+        if (other) {
+          items.push(skipped(u, `“${other.name}” uses it now, so it stays.`));
+          continue;
+        }
+        u.lines.push("Removed from your saved audiences.");
+        u.call = { method: "DELETE", path: `/audiences/${au.id}`, body: {} };
+        u.guard = { kind: "audience", id: au.id, allow: [...deleting] };
+        u.runAfter = users[0]?.id ?? null;
+      }
+      if (u.problems.length) {
+        u.status = "blocked";
+        u.call = null;
+      } else if (u.call) u.approval = await holdReason(access, u.call.method, u.call.path, u.call.body);
+      items.push(u);
+      continue;
+    }
+
+    const cid = copyOf(it) ?? it.campaignId!;
+    const c = byId.get(cid);
     if (!c) {
-      items.push(blank(nid, it, it.campaignName, "The campaign no longer exists, or you no longer have access to it."));
+      if (makes(it)) items.push(skipped({ ...blank(nid, it, it.campaignName, ""), title: `Delete ${it.type === "duplicate_campaign" ? "the copy" : "the draft"}` }, "It's already deleted."));
+      else items.push(blank(nid, it, it.campaignName, "The campaign no longer exists, or you no longer have access to it."));
       continue;
     }
     if (!reversible(it)) {
       items.push({ ...blank(nid, it, c.name, irreversible(it)), title: it.title, campaignId: c.id, clientName: c.adAccount.client?.name ?? null, platform: c.platform });
       continue;
     }
-    const cur = c.adAccount.currency;
     const u = start(nid, it, c);
-    const changed = "It has changed again since, so undoing would overwrite that change.";
     const cwa = c as unknown as CampaignWithAccount;
-    if (it.type === "pause" || it.type === "resume" || it.type === "launch_campaign") {
-      const back = it.type === "launch_campaign" ? "PAUSED" : String(it.before.status) === "ACTIVE" ? "ACTIVE" : "PAUSED";
-      u.type = back === "ACTIVE" ? "resume" : "pause";
-      u.title = `${back === "ACTIVE" ? "Resume" : "Pause"} ${c.name}`;
-      u.lines.push(back === "ACTIVE" ? "Starts spending again." : "Stops spending until it's resumed.");
-      if (statusBlocker(cwa)) u.problems.push(statusBlocker(cwa)!);
-      else if (c.status !== it.after.status && !(c.status === "PAUSED" && c.hoursWindow?.pausedAt)) u.problems.push(changed);
-      u.before = { status: c.status };
-      u.after = { status: back };
-      u.call = { method: "POST", path: `/campaigns/${c.id}/launch`, body: { status: back } };
-    } else if (it.type === "update_budget") {
-      const back = Number(it.before.budget);
-      u.title = `Change budget of ${c.name}`;
-      u.lines.push(`${c.budgetType === "LIFETIME" ? "Total" : "Daily"} budget: ${money(Number(c.budget), cur)} → ${money(back, cur)}`);
-      if (!isDraft(c) && budgetBlocker(cwa)) u.problems.push(budgetBlocker(cwa)!);
-      else if (Math.abs(Number(c.budget) - Number(it.after.budget)) >= 0.01) u.problems.push(changed);
-      else if (!(back > 0)) u.problems.push("There's no earlier budget to go back to.");
-      u.before = { budget: Number(c.budget) };
-      u.after = { budget: back };
-      u.call = { method: "PUT", path: `/campaigns/${c.id}`, body: { budget: back } };
-    } else if (it.type === "set_audience") {
-      const backId = (it.before.audienceId as string | null) ?? null;
-      const backTargeting = (it.before.targeting as Prisma.JsonValue | null) ?? null;
-      u.title = `Change audience of ${c.name}`;
-      const was = backId ? (await prisma.audience.findFirst({ where: { id: backId, workspaceId: c.workspaceId }, select: { name: true } }))?.name : null;
-      u.lines.push(`Audience: ${c.audience?.name ?? "current"} → ${was ?? "its earlier targeting"}`);
-      if (!isDraft(c) && statusBlocker(cwa)) u.problems.push(statusBlocker(cwa)!);
-      else if (c.audienceId !== it.after.audienceId) u.problems.push(changed);
-      else if (!isDraft(c) && !backTargeting) u.problems.push("Advertix doesn't have its earlier targeting, so it can't put it back. Pick an audience with #.");
-      u.before = { audienceId: c.audienceId, targeting: c.targeting };
-      u.after = { audienceId: backId };
-      u.call = { method: "PUT", path: `/campaigns/${c.id}`, body: { audienceId: backId, targeting: backTargeting } };
+    if (makes(it)) {
+      u.title = `Delete ${it.type === "duplicate_campaign" ? "the copy" : "the draft"} “${c.name}”`;
+      if (!isDraft(c)) {
+        items.push(skipped(u, started.has(c.id) ? "It's live now, so it stays: Undo pauses it instead." : "It's been published since, so it stays. Pause it or delete it from Campaigns."));
+        continue;
+      }
+      u.lines.push("Removed from Advertix. It was never published, so nothing changes on Meta.");
+      u.call = { method: "DELETE", path: `/campaigns/${c.id}`, body: {} };
+      u.guard = { kind: "draft", id: c.id };
+    } else if (it.type === "attach_creative") {
+      const fromLog = async () => {
+        const row = await prisma.changeLog.findFirst({ where: { id: { in: it.changeIds }, workspaceId: access.workspaceId, action: "ad.create" }, select: { after: true } });
+        const adId = (row?.after as { adId?: unknown } | null)?.adId;
+        return typeof adId === "string" ? adId : null;
+      };
+      const external = typeof it.after.adId === "string" ? it.after.adId : await fromLog();
+      if (!external) {
+        items.push({ ...blank(nid, it, c.name, irreversible({ ...it, after: { draft: true } })), title: it.title, campaignId: c.id, clientName: c.adAccount.client?.name ?? null, platform: c.platform });
+        continue;
+      }
+      const ad = await prisma.ad.findFirst({ where: { campaignId: c.id, externalId: external } });
+      u.title = `Pause the new ad${ad ? ` “${ad.name}”` : ""} in ${c.name}`;
+      if (ad && ownStatus(ad) === "PAUSED") {
+        items.push(skipped(u, "It's paused already."));
+        continue;
+      }
+      u.lines.push("It stops showing. The campaign and its other ads keep running.");
+      if (!ad) u.problems.push("Advertix hasn't loaded the new ad yet. Sync the account (Connections → Sync now), then Undo again.");
+      else if (statusBlocker(cwa)) u.problems.push(statusBlocker(cwa)!);
+      else {
+        u.before = { adId: ad.id, status: ownStatus(ad) };
+        u.after = { adId: ad.id, status: "PAUSED" };
+        u.call = { method: "POST", path: `/campaigns/${c.id}/ads/${ad.id}/status`, body: { status: "PAUSED" } };
+      }
     } else {
-      const bStart = (it.before.startDate as string | null) ?? null;
-      const bEnd = (it.before.endDate as string | null) ?? null;
-      u.title = `Change dates of ${c.name}`;
-      if (!isDraft(c) && statusBlocker(cwa)) u.problems.push(statusBlocker(cwa)!);
-      else if (ymd(c.startDate) !== it.after.startDate || ymd(c.endDate) !== it.after.endDate) u.problems.push(changed);
-      const body: Record<string, unknown> = {};
-      if (bStart !== it.after.startDate) {
-        if (!bStart) u.problems.push("It had no start date before; change it in Meta Ads Manager.");
-        else if (bStart < localDay(c.adAccount.timezone)) u.problems.push("The old start date is in the past now.");
-        else body.startDate = bStart;
-        if (bStart) u.lines.push(`Start: back to ${niceDay(bStart)}`);
+      const cur = c.adAccount.currency;
+      const changed = "It has changed again since, so undoing would overwrite that change.";
+      if (it.type === "pause" || it.type === "resume" || it.type === "launch_campaign") {
+        const back = it.type === "launch_campaign" ? "PAUSED" : String(it.before.status) === "ACTIVE" ? "ACTIVE" : "PAUSED";
+        u.type = back === "ACTIVE" ? "resume" : "pause";
+        u.title = `${back === "ACTIVE" ? "Resume" : "Pause"} ${c.name}`;
+        u.lines.push(back === "ACTIVE" ? "Starts spending again." : "Stops spending until it's resumed.");
+        if (statusBlocker(cwa)) u.problems.push(statusBlocker(cwa)!);
+        else if (c.status !== it.after.status && !(c.status === "PAUSED" && c.hoursWindow?.pausedAt)) u.problems.push(changed);
+        u.before = { status: c.status };
+        u.after = { status: back };
+        u.call = { method: "POST", path: `/campaigns/${c.id}/launch`, body: { status: back } };
+      } else if (it.type === "update_budget") {
+        const back = Number(it.before.budget);
+        u.title = `Change budget of ${c.name}`;
+        u.lines.push(`${c.budgetType === "LIFETIME" ? "Total" : "Daily"} budget: ${money(Number(c.budget), cur)} → ${money(back, cur)}`);
+        if (!isDraft(c) && budgetBlocker(cwa)) u.problems.push(budgetBlocker(cwa)!);
+        else if (Math.abs(Number(c.budget) - Number(it.after.budget)) >= 0.01) u.problems.push(changed);
+        else if (!(back > 0)) u.problems.push("There's no earlier budget to go back to.");
+        u.before = { budget: Number(c.budget) };
+        u.after = { budget: back };
+        u.call = { method: "PUT", path: `/campaigns/${c.id}`, body: { budget: back } };
+      } else if (it.type === "set_audience") {
+        const backId = (it.before.audienceId as string | null) ?? null;
+        const backTargeting = (it.before.targeting as Prisma.JsonValue | null) ?? null;
+        u.title = `Change audience of ${c.name}`;
+        const was = backId ? (await prisma.audience.findFirst({ where: { id: backId, workspaceId: c.workspaceId }, select: { name: true } }))?.name : null;
+        u.lines.push(`Audience: ${c.audience?.name ?? "current"} → ${was ?? "its earlier targeting"}`);
+        if (!isDraft(c) && statusBlocker(cwa)) u.problems.push(statusBlocker(cwa)!);
+        else if (c.audienceId !== it.after.audienceId) u.problems.push(changed);
+        else if (!isDraft(c) && !backTargeting) u.problems.push("Advertix doesn't have its earlier targeting, so it can't put it back. Pick an audience with #.");
+        u.before = { audienceId: c.audienceId, targeting: c.targeting };
+        u.after = { audienceId: backId };
+        u.call = { method: "PUT", path: `/campaigns/${c.id}`, body: { audienceId: backId, targeting: backTargeting } };
+      } else {
+        const bStart = (it.before.startDate as string | null) ?? null;
+        const bEnd = (it.before.endDate as string | null) ?? null;
+        u.title = `Change dates of ${c.name}`;
+        if (!isDraft(c) && statusBlocker(cwa)) u.problems.push(statusBlocker(cwa)!);
+        else if (ymd(c.startDate) !== it.after.startDate || ymd(c.endDate) !== it.after.endDate) u.problems.push(changed);
+        const body: Record<string, unknown> = {};
+        if (bStart !== it.after.startDate) {
+          if (!bStart) u.problems.push("It had no start date before; change it in Meta Ads Manager.");
+          else if (bStart < localDay(c.adAccount.timezone)) u.problems.push("The old start date is in the past now.");
+          else body.startDate = bStart;
+          if (bStart) u.lines.push(`Start: back to ${niceDay(bStart)}`);
+        }
+        if (bEnd !== it.after.endDate) {
+          if (!bEnd) u.problems.push("It had no end date before. Remove the end date in Meta Ads Manager.");
+          else if (bEnd < localDay(c.adAccount.timezone)) u.problems.push("The old end date has passed. Pause the campaign instead.");
+          else body.endDate = bEnd;
+          if (bEnd) u.lines.push(`End: back to ${niceDay(bEnd)}`);
+        }
+        u.before = { startDate: ymd(c.startDate), endDate: ymd(c.endDate) };
+        u.after = { startDate: bStart, endDate: bEnd };
+        u.call = { method: "PUT", path: `/campaigns/${c.id}`, body };
       }
-      if (bEnd !== it.after.endDate) {
-        if (!bEnd) u.problems.push("It had no end date before. Remove the end date in Meta Ads Manager.");
-        else if (bEnd < localDay(c.adAccount.timezone)) u.problems.push("The old end date has passed. Pause the campaign instead.");
-        else body.endDate = bEnd;
-        if (bEnd) u.lines.push(`End: back to ${niceDay(bEnd)}`);
-      }
-      u.before = { startDate: ymd(c.startDate), endDate: ymd(c.endDate) };
-      u.after = { startDate: bStart, endDate: bEnd };
-      u.call = { method: "PUT", path: `/campaigns/${c.id}`, body };
     }
     if (u.problems.length) {
       u.status = "blocked";
@@ -1916,6 +2084,7 @@ export async function undoCommand(access: Access, user: User, id: string) {
     } else if (u.call) u.approval = await holdReason(access, u.call.method, u.call.path, u.call.body);
     items.push(u);
   }
+  if (items.every((u) => u.status === "skipped")) throw bad(items[0]?.notes[0] ?? "There's nothing left to undo.", 409);
 
   const saved = await prisma.commandLog.create({
     data: { workspaceId: access.workspaceId, clientId: log.clientId, userId: user.id, text: `Undo: ${log.text}`.slice(0, MAX_TEXT + 6), status: "PREVIEW", items: items as unknown as Prisma.InputJsonValue, undoOfId: log.id, credits: 0 },
@@ -1924,6 +2093,36 @@ export async function undoCommand(access: Access, user: User, id: string) {
 }
 
 /* ── Read ────────────────────────────────────────────────────────────────── */
+
+const SIGIL: Record<MentionKind, string> = { campaign: "/", creative: "@", audience: "#" };
+
+/** An answer as words that still make sense without the question: "Page Acme", "link shop.com/sale". */
+function answerWords(q: string, a: string): string {
+  const say = (word: string) => (new RegExp(`\\b${word}\\b`, "i").test(a) ? a : `${word} ${a}`);
+  if (/\bPage\b/.test(q)) return say("Page");
+  if (/\bphone\b/i.test(q)) return say("phone");
+  if (/\blink\b|website|web (address|page)|\bURL\b/i.test(q)) return say("link");
+  return a;
+}
+
+/**
+ * Edit: the command as typed, with its follow-up answers folded in
+ * ("Launch /Winter Sale — @Coats ad, link shop.com/sale"), and everything
+ * picked as chips. Null for commands saved before names were kept.
+ */
+function editInput(log: LogRow): { text: string; mentions: Named[] } | null {
+  const s = (log.plan ?? null) as Stored | null;
+  if (!s?.names || log.undoOfId) return null;
+  const byId = new Map(s.names.map((n) => [n.id, n]));
+  const parts = (s.turns ?? [])
+    .map((t) => {
+      const picks = (t.picks ?? []).map((id) => byId.get(id)).filter((n): n is Named => Boolean(n));
+      return picks.length ? picks.map((n) => `${SIGIL[n.kind]}${n.name}`).join(" ") : answerWords(t.q, t.a.trim());
+    })
+    .filter(Boolean);
+  const text = (parts.length ? `${log.text.trim()} — ${parts.join(", ")}` : log.text).slice(0, MAX_TEXT);
+  return { text, mentions: s.names.filter((n) => text.includes(`${SIGIL[n.kind]}${n.name}`)) };
+}
 
 type LogRow = NonNullable<Awaited<ReturnType<typeof prisma.commandLog.findFirst>>>;
 
@@ -1940,7 +2139,7 @@ function options(log: LogRow): CommandOption[] {
 
 function view(log: LogRow, user: { id: string; name: string | null; email: string } | null, extra: { undone?: boolean } = {}) {
   const raw = (log.items ?? []) as unknown as CommandItem[];
-  const items = raw.map(({ call, before, after, ...rest }) => ({ ...rest, link: rest.link ?? null, next: rest.next ?? null, runnable: Boolean(call) }));
+  const items = raw.map(({ call, before, after, guard, runAfter, ...rest }) => ({ ...rest, link: rest.link ?? null, next: rest.next ?? null, runnable: Boolean(call) }));
   const canUndo =
     !log.undoOfId && !extra.undone && log.status !== "RUNNING" && Boolean(log.confirmedAt) && Date.now() - (log.confirmedAt?.getTime() ?? 0) < CHANGE_UNDO_WINDOW_MS && raw.some((it) => it.status === "done" && reversible(it));
   return {
@@ -1954,6 +2153,8 @@ function view(log: LogRow, user: { id: string; name: string | null; email: strin
     create: log.status === "QUESTION" ? (((log.plan ?? {}) as Stored).create ?? null) : null,
     clientId: log.clientId,
     items,
+    /** What Edit puts back in the box: the command with its answers, picked items as chips. */
+    edit: editInput(log),
     undoOfId: log.undoOfId,
     undone: Boolean(extra.undone),
     canUndo,

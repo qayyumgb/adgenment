@@ -29,11 +29,8 @@ The Marketing API column is from memory. Check it against TikTok's current docs 
 
 ## Advertix Command: next items
 
-Left from the Command spec after V1–V3 (Meta). Done since: background run with live status (command-run job), owner approval of a whole command (one approval request, path /commands/:id/approved-run), and launch to every Meta destination (WhatsApp, Messenger, Instagram messages and profile, calls, Page likes, reactions). Do these after the current round of fixes from live testing.
+Left from the Command spec after V1–V3 (Meta). Done since: background run with live status (command-run job), owner approval of a whole command (one approval request, path /commands/:id/approved-run), launch to every Meta destination (WhatsApp, Messenger, Instagram messages and profile, calls, Page likes, reactions), a wider Undo (pauses a new ad or a launch; deletes drafts, copies, creatives and audiences the command made while nothing else uses them), and Edit that brings back the follow-up answers with picked items as chips. Do these after the current round of fixes from live testing.
 
 1. **Mention list as a bottom sheet on phones.** It opens above the input today (`CommandBox.tsx`).
-2. **Smaller limits.**
-   - A carousel can't be added as a new ad to a live campaign.
-   - Undo doesn't remove a new ad, unpublish a launch, or delete items made with AI.
-   - Edit puts back the original command but not the answers to its follow-up questions.
+2. **Carousel to a live campaign.** A carousel can't be added as a new ad to a live campaign yet (needs a paused live test on the test ad account).
 3. **Other platforms.** TikTok (after the OAuth fix above; Sales, App and Lead campaigns may need the Smart+ APIs, claim unverified), Google (after Ads API access), LinkedIn (after API approval). The preview should show "Connect TikTok" for a platform that isn't connected.
