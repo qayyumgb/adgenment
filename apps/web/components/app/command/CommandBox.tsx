@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, ChevronDown, Film, Image as ImageIcon, LayoutGrid, Megaphone, Plus, Search, Type, Users, X } from "lucide-react";
 import { useApiClient, type CreativeType, type MentionKind } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -211,8 +211,10 @@ export const CommandBox = forwardRef<
     label: string;
     /** "Create new…" in a chip's list. */
     onCreate?: (kind: MentionKind, q: string) => void;
+    /** First in the chip row: which client it's for (nothing with one client). */
+    scope?: ReactNode;
   }
->(function CommandBox({ value, onChange, mentions, onMentionsChange, onSubmit, busy = false, disabled = false, placeholder, clientId, label, onCreate }, ref) {
+>(function CommandBox({ value, onChange, mentions, onMentionsChange, onSubmit, busy = false, disabled = false, placeholder, clientId, label, onCreate, scope }, ref) {
   const api = useApiClient();
   const area = useRef<HTMLTextAreaElement>(null);
   /** Where the caret was when the box lost focus (a chip's list takes it). */
@@ -395,6 +397,11 @@ export const CommandBox = forwardRef<
       </div>
       {/* Pick by click: each chip opens its list, with "Create new…". */}
       <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5" role="group" aria-label="Add to the command">
+        {scope && (
+          <span className="flex items-center gap-1.5 empty:hidden after:mx-0.5 after:h-5 after:w-px after:bg-line-2 after:content-['']">
+            {scope}
+          </span>
+        )}
         {CHIPS.map((c) => (
           <Menu
             key={c.kind}

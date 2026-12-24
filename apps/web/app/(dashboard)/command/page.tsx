@@ -11,6 +11,7 @@ import { PageBody, PageHeader } from "@/components/app/shell/PageHeader";
 import { useClientScope } from "@/components/app/shell/ClientContext";
 import { useAccess } from "@/components/app/team/access";
 import { Button, Card, EmptyState, Pill, Skeleton } from "@/components/app/ui";
+import { ClientChip } from "@/components/app/command/ClientChip";
 import { CommandBox, MARK, PickedIcon, type CommandBoxHandle, type Picked } from "@/components/app/command/CommandBox";
 import { COMMAND_STATUS, CommandResult, type CommandAction } from "@/components/app/command/CommandResult";
 import { CreateSheet, type Created } from "@/components/app/command/CreateSheet";
@@ -42,7 +43,7 @@ type Input = { text: string; mentions: Picked[] };
 export default function CommandPage() {
   const api = useApiClient();
   const access = useAccess();
-  const { clientId } = useClientScope();
+  const { clientId, clients, hasMultiple, setClient } = useClientScope();
   const canEdit = access.can("edit");
   const box = useRef<CommandBoxHandle>(null);
   /** The newest thing (question, preview, result) sits just above the box, at the end of the page. */
@@ -167,6 +168,8 @@ export default function CommandPage() {
 
   // Oldest first, so the newest is just above the box.
   const list = (history.data?.commands ?? []).filter((c) => c.id !== current?.id && c.status !== "QUESTION").reverse();
+  /** On "All clients": whose campaigns a command was about. */
+  const whose = (c: CommandView) => clients.find((x) => x.id === c.clientId)?.name ?? [...new Set(c.items.map((i) => i.clientName).filter(Boolean))].join(", ");
   const ownerOrMine = (c: CommandView) => canEdit && (c.mine || access.role === "OWNER");
 
   return (
@@ -209,6 +212,11 @@ export default function CommandPage() {
                       <Pill tone={s.tone} className="flex-none text-xs">
                         {c.undone ? "Undone" : s.label}
                       </Pill>
+                      {!clientId && hasMultiple && whose(c) && (
+                        <span className="max-w-[160px] flex-none truncate text-xs text-ink-3 max-[719px]:hidden" title={whose(c)}>
+                          {whose(c)}
+                        </span>
+                      )}
                       {changed > 0 && (
                         <span className="flex-none whitespace-nowrap text-xs text-ink-2 max-[599px]:hidden">
                           {changed} change{changed === 1 ? "" : "s"}
@@ -347,6 +355,20 @@ export default function CommandPage() {
             busy={busy === "parse"}
             disabled={!canEdit}
             clientId={clientId}
+            scope={
+              <ClientChip
+                disabled={!canEdit || asking || busy !== null}
+                disabledWhy={asking ? "Answer the question or start over to change client." : undefined}
+                onSwitch={(id) => {
+                  // Picked campaigns, creatives and audiences may be the other client's: unlink them (the words stay).
+                  if (mentions.length) {
+                    setMentions([]);
+                    toast("Switched client. Pick the campaigns, creatives and audiences again from this client.");
+                  }
+                  setClient(id);
+                }}
+              />
+            }
             onCreate={(kind, q) => setCreating({ offer: { kind, name: q || null, brief: q || null, clientId }, source: "pick" })}
             label={asking ? "Your answer" : "Command"}
             placeholder={asking ? "Type your answer…" : "e.g. Pause /Winter Sale, or launch /Spring Promo with @Banner"}
