@@ -45,7 +45,8 @@ export default function CommandPage() {
   const { clientId } = useClientScope();
   const canEdit = access.can("edit");
   const box = useRef<CommandBoxHandle>(null);
-  const top = useRef<HTMLDivElement>(null);
+  /** The newest thing (question, preview, result) sits just above the box, at the end of the page. */
+  const toEnd = () => requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
 
   const [text, setText] = useState("");
   const [mentions, setMentions] = useState<Picked[]>([]);
@@ -92,7 +93,8 @@ export default function CommandPage() {
       setText("");
       if (!asking) setMentions([]);
       if (command.status !== "QUESTION") void history.refetch();
-      requestAnimationFrame(() => (command.status === "QUESTION" ? box.current?.focus() : top.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })));
+      toEnd();
+      if (command.status === "QUESTION") requestAnimationFrame(() => box.current?.focus());
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Couldn't read that command. Try again.");
     } finally {
@@ -109,7 +111,6 @@ export default function CommandPage() {
       setMentions(own ? lastInput.mentions : []);
       if (cmd.id === current?.id) setCurrent(null);
       void api.commandAction(cmd.id, "cancel").then(() => history.refetch()).catch(() => undefined);
-      requestAnimationFrame(() => top.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
       requestAnimationFrame(() => box.current?.focus());
       return;
     }
@@ -121,7 +122,7 @@ export default function CommandPage() {
       if (a === "cancel") setCurrent((c) => (cmd.status === "SCHEDULED" && c?.id === cmd.id ? command : c?.id === cmd.id ? null : c));
       else setCurrent(command);
       if (a === "cancel" && cmd.status === "SCHEDULED") toast.success("Cancelled. Nothing else runs.");
-      if (a === "undo") requestAnimationFrame(() => top.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
+      if (a === "undo") toEnd();
       if (a === "confirm" || a === "retry") {
         if (command.status === "SCHEDULED") toast.success(command.items.some((i) => i.status === "done") ? "Done, and the rest is scheduled." : "Scheduled.");
         else if (command.status === "DONE") toast.success(command.items.filter((i) => i.status === "done").length > 1 ? "Changes made." : "Change made.");
@@ -150,8 +151,68 @@ export default function CommandPage() {
   return (
     <>
       <PageHeader kicker="Your workspace · command" title="Command" summary="Type what to change. Advertix shows a preview, and nothing runs until you confirm." />
-      <PageBody className="mx-auto w-full max-w-[820px]">
-        <div ref={top} className="flex flex-col gap-4">
+      <PageBody className="mx-auto w-full max-w-[980px] flex-1 gap-4 pb-0">
+        {/* Recent commands first; what's being worked on sits just above the box, like a chat. */}
+        <section className="flex flex-col gap-2" aria-labelledby="cmd-history">
+          <h2 id="cmd-history" className="m-0 text-sm font-semibold text-ink-2">
+            Recent commands
+          </h2>
+          {history.loading && !history.data ? (
+            <div className="flex flex-col gap-2">
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className="h-[46px]" />
+              ))}
+            </div>
+          ) : history.error && !history.data ? (
+            <Card className="flex flex-wrap items-center gap-3">
+              <span className="flex-1 text-sm text-ink-2">Couldn&apos;t load your recent commands.</span>
+              <Button size="sm" onClick={() => void history.refetch()}>
+                Try again
+              </Button>
+            </Card>
+          ) : !list.length ? (
+            <EmptyState icon={<CommandIcon size={28} />} title="No commands yet" body="Commands you run show up here, with what each one changed and an Undo for 7 days." dashed />
+          ) : (
+            <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+              {list.map((c) => {
+                const s = COMMAND_STATUS[c.status];
+                const expanded = open === c.id;
+                const changed = c.items.filter((i) => i.status === "done").length;
+                return (
+                  <li key={c.id} className="overflow-hidden rounded-card border border-line bg-surface">
+                    <button type="button" onClick={() => setOpen(expanded ? null : c.id)} aria-expanded={expanded} title={c.text} className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 py-2 text-left hover:bg-surface-2">
+                      <span className={cn("min-w-0 flex-1 text-sm font-medium", expanded ? "break-words" : "truncate")}>{c.text}</span>
+                      <Pill tone={s.tone} className="flex-none text-xs">
+                        {c.undone ? "Undone" : s.label}
+                      </Pill>
+                      {changed > 0 && (
+                        <span className="flex-none whitespace-nowrap text-xs text-ink-2 max-[599px]:hidden">
+                          {changed} change{changed === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      <span className="flex-none whitespace-nowrap text-xs text-ink-3 max-[599px]:hidden">
+                        {timeAgo(c.createdAt)}
+                        {!c.mine && c.by ? ` · ${c.by}` : ""}
+                      </span>
+                      <ChevronDown size={16} className={cn("flex-none text-ink-3 transition-transform", expanded && "rotate-180")} aria-hidden="true" />
+                    </button>
+                    {expanded && (
+                      <div className="border-t border-line bg-surface-2 p-3">
+                        {c.items.length ? (
+                          <CommandResult cmd={c} busy={null} onAction={(a) => void act(c, a)} onNext={next} canAct={ownerOrMine(c) && busy === null} flat />
+                        ) : (
+                          <p className="m-0 px-1 text-sm text-ink-2">{c.question ?? "Nothing to show."}</p>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        <div className="flex flex-col gap-4 empty:hidden">
           {!canEdit && !access.loading && (
             <p className="m-0 rounded-ctl bg-surface-2 px-4 py-3 text-sm text-ink-2">Your role can see commands but not change campaigns. {access.why("edit")}</p>
           )}
@@ -234,101 +295,42 @@ export default function CommandPage() {
           {current && !["QUESTION", "UNSUPPORTED", "CANCELLED"].includes(current.status) && (
             <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a) => act(current, a)} onNext={next} canAct={ownerOrMine(current)} />
           )}
-
-          {/* On phones the box sits at the bottom, under what it produced. */}
-          <div className="flex flex-col gap-3 max-[599px]:sticky max-[599px]:bottom-0 max-[599px]:z-20 max-[599px]:-mx-4 max-[599px]:border-t max-[599px]:border-line max-[599px]:bg-bg max-[599px]:px-4 max-[599px]:pb-[max(12px,env(safe-area-inset-bottom))] max-[599px]:pt-3">
-            <CommandBox
-              ref={box}
-              value={text}
-              onChange={setText}
-              mentions={mentions}
-              onMentionsChange={setMentions}
-              onSubmit={() => void send()}
-              busy={busy === "parse"}
-              disabled={!canEdit}
-              clientId={clientId}
-              onCreate={(kind, q) => setCreating({ offer: { kind, name: q || null, brief: q || null, clientId }, source: "pick" })}
-              label={asking ? "Your answer" : "Command"}
-              placeholder={asking ? "Type your answer…" : "e.g. Pause /Winter Sale, or launch /Spring Promo with @Banner"}
-            />
-            {!asking && !text && !current && canEdit && (
-              <div className="flex flex-wrap gap-2" aria-label="Examples">
-                {EXAMPLES.map((e) => (
-                  <button
-                    key={e.label}
-                    type="button"
-                    onClick={() => box.current?.fill(e.text, e.caret)}
-                    className="min-h-[40px] rounded-full border border-line-2 bg-surface px-3.5 text-sm text-ink-2 transition-colors hover:border-brand hover:text-ink"
-                  >
-                    {e.label}
-                  </button>
-                ))}
-              </div>
-            )}
-            <p className="m-0 text-sm text-ink-3 max-[599px]:hidden">
-              Type <kbd className="rounded border border-line-2 px-1 font-sans">/</kbd> for a campaign, <kbd className="rounded border border-line-2 px-1 font-sans">@</kbd> for a creative, <kbd className="rounded border border-line-2 px-1 font-sans">#</kbd> for an audience · Ask for a new ad or audience and Advertix makes it with AI · Enter to send · Each new command uses 1 AI credit · Meta campaigns for now
-            </p>
-          </div>
         </div>
 
-        <section className="flex flex-col gap-3" aria-labelledby="cmd-history">
-          <h2 id="cmd-history" className="m-0 text-base font-semibold">
-            Recent commands
-          </h2>
-          {history.loading && !history.data ? (
-            <div className="flex flex-col gap-2">
-              {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-[68px]" />
+        {/* The box stays at the bottom of the screen (above the tab bar on phones). */}
+        <div className="sticky bottom-[calc(66px+env(safe-area-inset-bottom))] z-20 mt-auto flex flex-col gap-2 bg-bg pb-4 pt-2 before:pointer-events-none before:absolute before:inset-x-0 before:-top-5 before:h-5 before:bg-gradient-to-t before:from-bg before:to-transparent min-[900px]:bottom-0">
+          {!asking && !text && !current && canEdit && (
+            <div className="flex flex-wrap gap-1.5" aria-label="Examples">
+              {EXAMPLES.map((e) => (
+                <button
+                  key={e.label}
+                  type="button"
+                  onClick={() => box.current?.fill(e.text, e.caret)}
+                  className="h-8 rounded-full border border-line-2 bg-surface px-3 text-[13px] text-ink-2 transition-colors hover:border-brand hover:text-ink"
+                >
+                  {e.label}
+                </button>
               ))}
             </div>
-          ) : history.error && !history.data ? (
-            <Card className="flex flex-wrap items-center gap-3">
-              <span className="flex-1 text-sm text-ink-2">Couldn&apos;t load your recent commands.</span>
-              <Button size="sm" onClick={() => void history.refetch()}>
-                Try again
-              </Button>
-            </Card>
-          ) : !list.length ? (
-            <EmptyState icon={<CommandIcon size={28} />} title="No commands yet" body="Commands you run show up here, with what each one changed and an Undo for 7 days." dashed />
-          ) : (
-            <ul className="m-0 flex list-none flex-col gap-2 p-0">
-              {list.map((c) => {
-                const s = COMMAND_STATUS[c.status];
-                const expanded = open === c.id;
-                const changed = c.items.filter((i) => i.status === "done").length;
-                return (
-                  <li key={c.id} className="overflow-hidden rounded-card border border-line bg-surface">
-                    <button type="button" onClick={() => setOpen(expanded ? null : c.id)} aria-expanded={expanded} className="flex w-full items-start gap-3 px-4 py-3.5 text-left hover:bg-surface-2">
-                      <span className="flex min-w-0 flex-1 flex-col gap-1">
-                        <span className="line-clamp-2 break-words text-[15px] font-medium">{c.text}</span>
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-2">
-                          <Pill tone={s.tone} className="text-[13px]">
-                            {c.undone ? "Undone" : s.label}
-                          </Pill>
-                          {changed > 0 && <span>{changed} change{changed === 1 ? "" : "s"}</span>}
-                          <span className="text-xs text-ink-3">
-                            {timeAgo(c.createdAt)}
-                            {!c.mine && c.by ? ` · ${c.by}` : ""}
-                          </span>
-                        </span>
-                      </span>
-                      <ChevronDown size={18} className={cn("mt-1 flex-none text-ink-3 transition-transform", expanded && "rotate-180")} aria-hidden="true" />
-                    </button>
-                    {expanded && (
-                      <div className="border-t border-line bg-surface-2 p-3">
-                        {c.items.length ? (
-                          <CommandResult cmd={c} busy={null} onAction={(a) => void act(c, a)} onNext={next} canAct={ownerOrMine(c) && busy === null} flat />
-                        ) : (
-                          <p className="m-0 px-1 text-sm text-ink-2">{c.question ?? "Nothing to show."}</p>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
           )}
-        </section>
+          <CommandBox
+            ref={box}
+            value={text}
+            onChange={setText}
+            mentions={mentions}
+            onMentionsChange={setMentions}
+            onSubmit={() => void send()}
+            busy={busy === "parse"}
+            disabled={!canEdit}
+            clientId={clientId}
+            onCreate={(kind, q) => setCreating({ offer: { kind, name: q || null, brief: q || null, clientId }, source: "pick" })}
+            label={asking ? "Your answer" : "Command"}
+            placeholder={asking ? "Type your answer…" : "e.g. Pause /Winter Sale, or launch /Spring Promo with @Banner"}
+          />
+          <p className="m-0 text-xs text-ink-3 max-[599px]:hidden">
+            Type <kbd className="rounded border border-line-2 px-1 font-sans">/</kbd> for a campaign, <kbd className="rounded border border-line-2 px-1 font-sans">@</kbd> for a creative, <kbd className="rounded border border-line-2 px-1 font-sans">#</kbd> for an audience · Ask for a new ad or audience and Advertix makes it with AI · Enter to send · Each new command uses 1 AI credit · Meta campaigns for now
+          </p>
+        </div>
       </PageBody>
       {creating && (
         <CreateSheet

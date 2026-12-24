@@ -103,10 +103,10 @@ async function loadRows(api: ApiClient, kind: MentionKind, q: string, clientId: 
 function RowView({ row, active }: { row: Row; active: boolean }) {
   return (
     <>
-      <PickedIcon item={row} size={22} />
+      <PickedIcon item={row} size={20} />
       <span className="flex min-w-0 flex-1 flex-col leading-tight">
-        <span className="truncate text-sm font-medium">{row.name}</span>
-        <span className={cn("truncate text-[13px]", active ? "text-brand-ink" : "text-ink-2")}>{row.sub}</span>
+        <span className="truncate text-[13px] font-medium">{row.name}</span>
+        <span className={cn("truncate text-xs", active ? "text-brand-ink" : "text-ink-2")}>{row.sub}</span>
       </span>
     </>
   );
@@ -140,8 +140,8 @@ function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKi
   }, [api, kind, q, clientId]);
   return (
     <div className="flex flex-col">
-      <label className="mb-1 flex h-10 items-center gap-2 rounded-ctl border border-line-2 bg-surface px-3 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft">
-        <Search size={16} className="flex-none text-ink-3" aria-hidden="true" />
+      <label className="mb-1 flex h-9 items-center gap-2 rounded-ctl border border-line-2 bg-surface px-2.5 focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand-soft">
+        <Search size={15} className="flex-none text-ink-3" aria-hidden="true" />
         <input
           autoFocus
           value={q}
@@ -155,16 +155,16 @@ function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKi
           }}
           placeholder={`Search ${noun}s`}
           aria-label={`Search ${noun}s`}
-          className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-ink-3"
+          className="h-full min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
         />
       </label>
-      <div className="max-h-[280px] overflow-y-auto">
+      <div className="max-h-[260px] overflow-y-auto">
         {error ? (
-          <p className="m-0 px-3 py-3 text-sm text-neg">Couldn&apos;t load {noun}s. Try again in a moment.</p>
+          <p className="m-0 px-2.5 py-2.5 text-[13px] text-neg">Couldn&apos;t load {noun}s. Try again in a moment.</p>
         ) : rows === null ? (
-          <p className="m-0 px-3 py-3 text-sm text-ink-2">Loading {noun}s…</p>
+          <p className="m-0 px-2.5 py-2.5 text-[13px] text-ink-2">Loading {noun}s…</p>
         ) : !rows.length ? (
-          <p className="m-0 px-3 py-3 text-sm text-ink-2">{q.trim() ? `No ${noun} matches “${q.trim()}”.` : `No ${noun}s yet.`}</p>
+          <p className="m-0 px-2.5 py-2.5 text-[13px] text-ink-2">{q.trim() ? `No ${noun} matches “${q.trim()}”.` : `No ${noun}s yet.`}</p>
         ) : (
           rows.map((row) => (
             <button
@@ -172,7 +172,7 @@ function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKi
               type="button"
               role="menuitem"
               onClick={() => (onPick(row), close())}
-              className="flex min-h-[48px] w-full items-center gap-3 rounded-ctl px-3 py-2 text-left text-ink hover:bg-brand-soft hover:text-brand-ink focus-visible:bg-brand-soft focus-visible:outline-none"
+              className="flex min-h-[40px] w-full items-center gap-2.5 rounded-ctl px-2.5 py-1.5 text-left text-ink hover:bg-brand-soft hover:text-brand-ink focus-visible:bg-brand-soft focus-visible:outline-none"
             >
               <RowView row={row} active={false} />
             </button>
@@ -184,9 +184,9 @@ function PickList({ kind, clientId, onPick, onCreate, close }: { kind: MentionKi
           type="button"
           role="menuitem"
           onClick={() => (close(), onCreate(kind, q.trim()))}
-          className="mt-1 flex min-h-[44px] w-full items-center gap-3 rounded-ctl border-t border-line px-3 pt-1 text-left text-sm font-semibold text-brand hover:bg-brand-soft focus-visible:bg-brand-soft focus-visible:outline-none"
+          className="mt-1 flex min-h-[40px] w-full items-center gap-2.5 rounded-ctl border-t border-line px-2.5 pt-1 text-left text-[13px] font-semibold text-brand hover:bg-brand-soft focus-visible:bg-brand-soft focus-visible:outline-none"
         >
-          <span className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full bg-brand-soft text-brand-ink" aria-hidden="true">
+          <span className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-brand-soft text-brand-ink" aria-hidden="true">
             <Plus size={14} strokeWidth={2.5} />
           </span>
           Create new {noun}
@@ -394,24 +394,24 @@ export const CommandBox = forwardRef<
         </button>
       </div>
       {/* Pick by click: each chip opens its list, with "Create new…". */}
-      <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5" role="group" aria-label="Add to the command">
+      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5" role="group" aria-label="Add to the command">
         {CHIPS.map((c) => (
           <Menu
             key={c.kind}
-            width={360}
+            width={320}
             trigger={(p) => (
               <button
                 {...p}
                 type="button"
                 disabled={disabled}
                 className={cn(
-                  "flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-surface px-3 text-sm font-medium text-ink-2 transition-colors hover:border-line-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-60",
+                  "flex h-8 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-surface px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:border-line-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-60",
                   p.className
                 )}
               >
-                <c.icon size={15} aria-hidden="true" />
+                <c.icon size={14} aria-hidden="true" />
                 {c.label}
-                <ChevronDown size={14} className="text-ink-3" aria-hidden="true" />
+                <ChevronDown size={13} className="text-ink-3" aria-hidden="true" />
               </button>
             )}
           >
@@ -440,7 +440,7 @@ export const CommandBox = forwardRef<
           id={listId}
           role="listbox"
           aria-label={`${noun[0].toUpperCase()}${noun.slice(1)}s`}
-          className="absolute inset-x-0 top-full z-30 mt-2 max-h-[320px] overflow-y-auto rounded-card border border-line bg-surface p-1.5 shadow-pop max-[599px]:bottom-full max-[599px]:top-auto max-[599px]:mb-2 max-[599px]:mt-0"
+          className="absolute inset-x-0 bottom-full z-30 mb-2 max-h-[min(320px,50vh)] overflow-y-auto rounded-card border border-line bg-surface p-1.5 shadow-pop"
         >
           {searching && !results.length ? (
             <p className="m-0 px-3 py-3 text-sm text-ink-2">Searching {noun}s…</p>
@@ -458,7 +458,7 @@ export const CommandBox = forwardRef<
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(row)}
                 onMouseMove={() => setActive(i)}
-                className={cn("flex min-h-[48px] cursor-pointer items-center gap-3 rounded-ctl px-3 py-2", i === active ? "bg-brand-soft text-brand-ink" : "text-ink")}
+                className={cn("flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-ctl px-2.5 py-1.5", i === active ? "bg-brand-soft text-brand-ink" : "text-ink")}
               >
                 <RowView row={row} active={i === active} />
               </div>

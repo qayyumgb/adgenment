@@ -61,7 +61,7 @@ function ShellBody({ children }: { children: ReactNode }) {
           </div>
           <BillingBanner />
           {/* Pages render their own <PageHeader>/<PageBody>. */}
-          <main className="flex-1 pb-20 min-[900px]:pb-0">{children}</main>
+          <main className="flex flex-1 flex-col pb-20 min-[900px]:pb-0">{children}</main>
         </div>
       </div>
     </>
