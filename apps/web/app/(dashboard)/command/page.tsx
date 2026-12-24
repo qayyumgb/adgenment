@@ -46,6 +46,18 @@ export default function CommandPage() {
   const canEdit = access.can("edit");
   const box = useRef<CommandBoxHandle>(null);
   /** The newest thing (question, preview, result) sits just above the box, at the end of the page. */
+  const dock = useRef<HTMLDivElement>(null);
+  /** An opened command, shown whole between the top bar and the box (its top first, if it's taller than that). */
+  const reveal = (id: string) =>
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`cmd-${id}`);
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const top = (document.querySelector("[data-app-bar]")?.getBoundingClientRect().bottom ?? 0) + 12;
+      const bottom = (dock.current?.getBoundingClientRect().top ?? window.innerHeight) - 12;
+      const by = r.top < top ? r.top - top : r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : 0;
+      if (by) window.scrollBy({ top: by, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    });
   const toEnd = () => requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
 
   const [text, setText] = useState("");
@@ -188,8 +200,11 @@ export default function CommandPage() {
                 const expanded = open === c.id;
                 const changed = c.items.filter((i) => i.status === "done").length;
                 return (
-                  <li key={c.id} className="overflow-hidden rounded-card border border-line bg-surface">
-                    <button type="button" onClick={() => setOpen(expanded ? null : c.id)} aria-expanded={expanded} title={c.text} className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 py-2 text-left hover:bg-surface-2">
+                  <li key={c.id} id={`cmd-${c.id}`} className="overflow-hidden rounded-card border border-line bg-surface">
+                    <button type="button" onClick={() => {
+                        setOpen(expanded ? null : c.id);
+                        if (!expanded) reveal(c.id);
+                      }} aria-expanded={expanded} title={c.text} className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 py-2 text-left hover:bg-surface-2">
                       <span className={cn("min-w-0 flex-1 text-sm font-medium", expanded ? "break-words" : "truncate")}>{c.text}</span>
                       <Pill tone={s.tone} className="flex-none text-xs">
                         {c.undone ? "Undone" : s.label}
@@ -307,7 +322,7 @@ export default function CommandPage() {
         </div>
 
         {/* The box stays at the bottom of the screen (above the tab bar on phones). */}
-        <div className="sticky bottom-[calc(66px+env(safe-area-inset-bottom))] z-20 mt-auto flex flex-col gap-2 bg-bg pb-4 pt-2 before:pointer-events-none before:absolute before:inset-x-0 before:-top-5 before:h-5 before:bg-gradient-to-t before:from-bg before:to-transparent min-[900px]:bottom-0">
+        <div ref={dock} className="sticky bottom-[calc(66px+env(safe-area-inset-bottom))] z-20 mt-auto flex flex-col gap-2 bg-bg pb-4 pt-2 before:pointer-events-none before:absolute before:inset-x-0 before:-top-5 before:h-5 before:bg-gradient-to-t before:from-bg before:to-transparent min-[900px]:bottom-0">
           {!asking && !text && !current && canEdit && (
             <div className="flex flex-wrap gap-1.5" aria-label="Examples">
               {EXAMPLES.map((e) => (

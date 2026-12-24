@@ -51,7 +51,7 @@ function ShellBody({ children }: { children: ReactNode }) {
           <SidebarContent />
         </aside>
         <div className="flex min-w-0 flex-col">
-          <div className="sticky top-0 z-30">
+          <div className="sticky top-0 z-30" data-app-bar>
             <div className="hidden min-[900px]:block">
               <TopBar />
             </div>
