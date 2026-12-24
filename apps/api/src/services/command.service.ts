@@ -1529,6 +1529,11 @@ async function runItem(workspaceId: string, user: User, it: CommandItem, approva
     }
     // Undo pauses the new ad (its Meta id); a creative only linked to a draft has nothing to pause.
     if (it.type === "attach_creative") done.after = { ...it.after, ...(typeof b.adId === "string" ? { adId: b.adId } : {}), ...(b.draft === true ? { draft: true } : {}) };
+    // Linked to a draft: no ad exists until it's launched, so offer that next (launch picks the linked creative).
+    if (it.type === "attach_creative" && b.draft === true && it.campaignId) {
+      done.notes = [...it.notes, "Linked to the draft. It becomes the ad when you launch it."];
+      done.next = { label: `Launch ${it.campaignName}`, text: `Launch /${it.campaignName} `, mentions: [{ id: it.campaignId, name: it.campaignName, kind: "campaign" }] };
+    }
     return done;
   }
   const message = typeof b.error === "string" && b.error ? b.error : "The platform didn't accept this change. Nothing was changed.";

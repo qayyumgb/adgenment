@@ -82,6 +82,10 @@ router.get("/", async (req: Request, res: Response, next: NextFunction) => {
     if (isPlatform(platform)) {
       where.campaign = { platform };
     }
+    // A draft's Ads tab: the creatives linked to it, used when it's published.
+    if (typeof req.query.campaignId === "string" && /^[a-z0-9]{10,40}$/i.test(req.query.campaignId)) {
+      where.campaignId = req.query.campaignId;
+    }
 
     const [total, creatives] = await Promise.all([
       prisma.creative.count({ where }),

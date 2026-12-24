@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { useApi } from "@/hooks/useApi";
 import toast from "react-hot-toast";
 import { ImageIcon, Layers, MoreHorizontal, Pause, Pencil, Play, RefreshCw } from "lucide-react";
 import { useApiClient, type Campaign, type CampaignAdSet } from "@/lib/api";
@@ -47,6 +48,7 @@ export function StructureEmpty({ campaign: c, kind, onSynced }: { campaign: Camp
     return <EmptyState icon={icon} title={`${what} for ${name} aren’t synced yet`} body={`Advertix syncs Meta ad sets and ads first. ${name} campaigns show their campaign-level results for now.`} />;
   }
   if (!c.externalId) {
+    if (kind === "ads") return <DraftAds campaign={c} icon={icon} />;
     return <EmptyState icon={icon} title="Publish to see ad sets and ads" body="Once this campaign is on Meta, its ad sets and ads show up here with their results." />;
   }
   const sync = async () => {
@@ -72,6 +74,63 @@ export function StructureEmpty({ campaign: c, kind, onSynced }: { campaign: Camp
         </Button>
       }
     />
+  );
+}
+
+/** A creative's picture: its image, a video's poster, or a carousel's first card. */
+function creativeThumb(content: unknown): string | null {
+  const c = (content ?? {}) as Record<string, unknown>;
+  const s = (v: unknown) => (typeof v === "string" && v && !v.startsWith("asset:") ? v : null);
+  const card = Array.isArray(c.cards) ? ((c.cards[0] ?? {}) as Record<string, unknown>) : null;
+  return s(c.imageUrl) ?? s(c.url) ?? s(c.thumbnailUrl) ?? (card ? s(card.imageUrl) ?? s(card.url) : null);
+}
+
+const KIND_WORD: Record<string, string> = { IMAGE: "Image", VIDEO: "Video", CAROUSEL: "Carousel", TEXT: "Text" };
+
+/**
+ * A draft's Ads tab: there are no ads until it's published, but a creative
+ * linked to it (from Command or the wizard) becomes its ad then. Show that.
+ */
+function DraftAds({ campaign: c, icon }: { campaign: Campaign; icon: ReactNode }) {
+  const linked = useApi((api) => api.getCreatives({ campaignId: c.id, limit: 10 }), [c.id]);
+  const list = linked.data?.creatives ?? [];
+  const empty = <EmptyState icon={icon} title="Publish to see ad sets and ads" body="Once this campaign is on Meta, its ad sets and ads show up here with their results." />;
+  if (linked.loading && !linked.data) return <Skeleton className="h-40 rounded-card" />;
+  if (!list.length) return empty;
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="m-0 text-[13px] text-ink-2">
+        This draft isn&apos;t on Meta yet, so it has no ads. {list.length === 1 ? "This creative becomes its ad" : "These creatives are ready for it"} when you publish it.
+      </p>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
+        {list.map((cr) => {
+          const thumb = creativeThumb(cr.content);
+          const cards = Array.isArray((cr.content as { cards?: unknown[] } | null)?.cards) ? (cr.content as { cards: unknown[] }).cards.length : 0;
+          return (
+            <Card key={cr.id} className="overflow-hidden p-0">
+              <div className="relative aspect-[4/5] bg-surface-2">
+                {thumb ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={thumb} alt="" className="h-full w-full object-cover" />
+                ) : (
+                  <span className="flex h-full items-center justify-center text-ink-3">
+                    <ImageIcon size={28} aria-hidden="true" />
+                  </span>
+                )}
+                <span className="absolute left-2 top-2 rounded-full bg-surface/90 px-2 py-0.5 text-[11px] font-semibold text-ink">Creative for launch</span>
+              </div>
+              <div className="flex flex-col gap-0.5 px-3.5 py-3">
+                <span className="truncate text-sm font-semibold text-ink">{cr.name}</span>
+                <span className="text-xs text-ink-2">
+                  {KIND_WORD[cr.type] ?? cr.type}
+                  {cr.type === "CAROUSEL" && cards ? ` · ${cards} cards` : ""}
+                </span>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
