@@ -1,7 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, CalendarRange, Clock, Copy, FilePlus, ImagePlus, PauseCircle, PlayCircle, Rocket, RotateCcw, RefreshCw, Sparkles, UserPlus, Users, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowRight, CalendarRange, Check, Clock, Copy, FilePlus, ImagePlus, PauseCircle, PlayCircle, Rocket, RotateCcw, RefreshCw, Sparkles, UserPlus, Users, Wallet } from "lucide-react";
 import type { CommandItem, CommandView } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, Pill, PlatformBadge, type PillTone, type PlatformKey } from "@/components/app/ui";
@@ -13,7 +14,7 @@ import { Button, Card, Pill, PlatformBadge, type PillTone, type PlatformKey } fr
  * words). Used for the command in progress and in the history.
  */
 
-export type CommandAction = "confirm" | "retry" | "cancel" | "undo" | "edit";
+export type CommandAction = "confirm" | "retry" | "cancel" | "undo" | "edit" | "approve" | "reject" | "withdraw";
 
 const ICON: Record<CommandItem["type"], typeof Wallet> = {
   pause: PauseCircle,
@@ -53,13 +54,22 @@ export const COMMAND_STATUS: Record<CommandView["status"], { label: string; tone
   CANCELLED: { label: "Cancelled", tone: "muted" },
   UNSUPPORTED: { label: "Can't do that yet", tone: "muted" },
   SCHEDULED: { label: "Scheduled", tone: "brand" },
+  AWAITING: { label: "Waiting for approval", tone: "warn" },
+  REJECTED: { label: "Rejected", tone: "neg" },
 };
 
-function heading(c: CommandView) {
+function heading(c: CommandView, decides: boolean) {
   const ready = c.items.filter((i) => i.status === "ready").length;
   switch (c.status) {
     case "PREVIEW":
-      return { title: c.undoOfId ? "Check the undo before it runs" : "Check before it runs", sub: ready ? "Nothing changes until you confirm." : "Nothing here can run as it is. Edit the command and try again." };
+      return {
+        title: c.undoOfId ? "Check the undo before it runs" : "Check before it runs",
+        sub: !ready
+          ? "Nothing here can run as it is. Edit the command and try again."
+          : c.items.some((i) => i.status === "ready" && i.approval)
+            ? "Part of this needs an owner's approval, so the whole command goes to an owner first. Nothing changes until they approve."
+            : "Nothing changes until you confirm.",
+      };
     case "RUNNING":
       return { title: "Making the changes…", sub: "Each change shows here as it happens. You can leave this page; it carries on." };
     case "DONE":
@@ -68,6 +78,12 @@ function heading(c: CommandView) {
       return { title: "Some changes didn't go through", sub: "The others are done. Retry the failed ones, or fix them on the campaign." };
     case "FAILED":
       return { title: "Nothing changed", sub: "The platform didn't accept these changes. See why below." };
+    case "AWAITING":
+      return decides
+        ? { title: "Needs your approval", sub: `${c.by ?? "A media buyer"} asked for these changes. Approve to run them all, in order, or reject with a note. Nothing has changed yet.` }
+        : { title: "Sent for approval", sub: "An owner approves the whole command before anything changes. You'll get an email when it's decided, and this card updates." };
+    case "REJECTED":
+      return { title: "Rejected", sub: "Nothing changed. The owner's note is on each change below." };
     case "SCHEDULED":
       return { title: "Scheduled", sub: "Each change runs at its time, checked again then. Keep this page or close it; it runs either way." };
     case "WAITING":
@@ -79,7 +95,7 @@ function heading(c: CommandView) {
 
 type NextStep = NonNullable<CommandItem["next"]>;
 
-function ItemRow({ it, onNext }: { it: CommandItem; onNext?: (n: NextStep) => void }) {
+function ItemRow({ it, onNext, held = false }: { it: CommandItem; onNext?: (n: NextStep) => void; held?: boolean }) {
   const Icon = ICON[it.type];
   const s = ITEM[it.status];
   return (
@@ -118,13 +134,13 @@ function ItemRow({ it, onNext }: { it: CommandItem; onNext?: (n: NextStep) => vo
             {it.error}
           </span>
         )}
-        {it.approval && (it.status === "ready" || it.status === "running") && (
+        {it.approval && (it.status === "ready" || it.status === "running" || (held && it.status === "waiting")) && (
           <span className="flex items-start gap-1.5 text-sm text-warn [text-wrap:pretty]">
             <Clock size={15} className="mt-0.5 flex-none" aria-hidden="true" />
             Waits for an owner: {it.approval}.
           </span>
         )}
-        {it.status === "waiting" && (
+        {it.status === "waiting" && !held && (
           <Link href="/activity" className="self-start text-sm font-semibold text-brand no-underline hover:underline">
             See it in Approvals
           </Link>
@@ -160,19 +176,26 @@ export function CommandResult({
   onNext,
   canAct,
   flat = false,
+  decides = false,
 }: {
   cmd: CommandView;
   /** The action in flight, if any. */
   busy: CommandAction | null;
-  onAction: (a: CommandAction) => void;
+  onAction: (a: CommandAction, note?: string) => void;
   /** "Launch the copy": put the next command in the box. */
   onNext?: (n: NextStep) => void;
   /** The person can change campaigns (and this is their command, or they're an owner). */
   canAct: boolean;
   /** In the history list: no card around it. */
   flat?: boolean;
+  /** An owner looking at someone else's command that waits for approval. */
+  decides?: boolean;
 }) {
-  const h = heading(cmd);
+  const [note, setNote] = useState("");
+  const h = heading(cmd, decides);
+  const awaiting = cmd.status === "AWAITING";
+  // A Media buyer's command with a change that needs an owner goes for approval as a whole.
+  const forApproval = cmd.status === "PREVIEW" && cmd.items.some((i) => i.status === "ready" && i.approval);
   const ready = cmd.items.filter((i) => i.status === "ready");
   const waiting = ready.length > 0 && ready.every((i) => i.approval);
   const launches = ready.some((i) => i.type === "launch_campaign");
@@ -191,15 +214,47 @@ export function CommandResult({
       )}
       <ul className="m-0 list-none p-0">
         {cmd.items.map((it) => (
-          <ItemRow key={it.id} it={it} onNext={canAct ? onNext : undefined} />
+          <ItemRow key={it.id} it={it} onNext={canAct ? onNext : undefined} held={awaiting} />
         ))}
       </ul>
+      {awaiting && (decides || (canAct && cmd.mine)) && (
+        <div className="flex flex-col gap-2 border-t border-line px-4 py-3 sm:px-5">
+          {decides ? (
+            <>
+              <label className="flex flex-col gap-1 text-sm">
+                <span className="text-ink-2">Note for {cmd.by ?? "them"} (optional)</span>
+                <input
+                  value={note}
+                  onChange={(e) => setNote(e.target.value.slice(0, 500))}
+                  placeholder="e.g. Keep it at $150 a day for now"
+                  disabled={busy !== null}
+                  className="h-10 rounded-ctl border border-line-2 bg-surface px-3 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-brand focus:ring-[3px] focus:ring-brand-soft"
+                />
+              </label>
+              <span className="flex flex-wrap items-center gap-2 max-[599px]:[&>*]:flex-1">
+                <Button variant="primary" icon={<Check size={15} />} onClick={() => onAction("approve", note)} loading={busy === "approve"} disabled={busy !== null && busy !== "approve"}>
+                  Approve and run
+                </Button>
+                <Button variant="secondary" onClick={() => onAction("reject", note)} loading={busy === "reject"} disabled={busy !== null && busy !== "reject"}>
+                  Reject
+                </Button>
+              </span>
+            </>
+          ) : (
+            <span className="flex flex-wrap items-center gap-2">
+              <Button variant="ghost" onClick={() => onAction("withdraw")} loading={busy === "withdraw"} disabled={busy !== null && busy !== "withdraw"}>
+                Withdraw
+              </Button>
+            </span>
+          )}
+        </div>
+      )}
       {canAct && (cmd.status === "PREVIEW" || cmd.canRetry || cmd.canUndo || (cmd.status === "RUNNING" && busy === "confirm") || scheduled) && (
         <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3 sm:px-5 max-[599px]:[&>*]:flex-1">
           {cmd.status === "PREVIEW" || cmd.status === "RUNNING" ? (
             <>
               <Button variant="primary" onClick={() => onAction("confirm")} loading={busy === "confirm" || cmd.status === "RUNNING"} disabled={!ready.length || (busy !== null && busy !== "confirm")}>
-                {later ? (ready.length > 1 ? `Schedule ${ready.length} changes` : "Schedule") : waiting ? "Send for approval" : launches ? (starts ? "Confirm and launch" : "Confirm and publish") : ready.length > 1 ? `Confirm ${ready.length} changes` : "Confirm"}
+                {forApproval || waiting ? "Send for approval" : later ? (ready.length > 1 ? `Schedule ${ready.length} changes` : "Schedule") : launches ? (starts ? "Confirm and launch" : "Confirm and publish") : ready.length > 1 ? `Confirm ${ready.length} changes` : "Confirm"}
               </Button>
               {!cmd.undoOfId && (
                 <Button variant="secondary" onClick={() => onAction("edit")} disabled={busy !== null || cmd.status === "RUNNING"}>

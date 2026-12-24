@@ -11,6 +11,10 @@
  * Meta, change log). The change log notes the approval (approval-context).
  * With `Workspace.approvalTimeout` set, requests nobody answered within 24
  * hours are approved or rejected automatically.
+ *
+ * A Media buyer's Advertix Command that needs approval waits as one request
+ * for the whole command (path /commands/:id/approved-run): the owner sees the
+ * command's card and decides once, and approving runs every change in order.
  */
 
 import type { NextFunction, Request, Response } from "express";
@@ -235,6 +239,8 @@ const view = (a: ApprovalRequest & { requestedBy?: { name: string | null; email:
   note: a.note,
   error: a.error,
   createdAt: a.createdAt,
+  /** A whole Advertix Command waiting as one request: its card is in Command. */
+  commandId: a.path.match(COMMAND_PATH)?.[1] ?? null,
 });
 
 /** Mounted after roleGuard: holds a Media buyer's spend change when a rule says so. */
@@ -275,6 +281,48 @@ export async function approvalGate(req: Request, res: Response, next: NextFuncti
   }
 }
 
+/* ── Commands (Advertix Command) ───────────────────────────────────────────── */
+
+const COMMAND_PATH = /^\/commands\/([^/]+)\/approved-run$/;
+/** Where an approval's emails point: a command opens on its card in Command, anything else in Activity. */
+const reviewPath = (a: { path: string }) => {
+  const m = a.path.match(COMMAND_PATH);
+  return m ? `/command?open=${m[1]}` : "/activity";
+};
+
+/** A command waiting for an owner as a whole: one request, which runs it when approved. */
+export async function requestCommandApproval(input: { workspaceId: string; commandId: string; clientId: string | null; campaignId: string | null; campaignName: string; summary: string; reason: string; requestedById: string; requester: string }) {
+  const a = await prisma.approvalRequest.create({
+    data: {
+      workspaceId: input.workspaceId,
+      clientId: input.clientId,
+      campaignId: input.campaignId,
+      campaignName: input.campaignName.slice(0, 200),
+      method: "POST",
+      path: `/commands/${input.commandId}/approved-run`,
+      body: {},
+      summary: input.summary.slice(0, 300),
+      reason: input.reason.slice(0, 300),
+      requestedById: input.requestedById,
+    },
+  });
+  void notifyRequested(a, input.requester);
+  return a;
+}
+
+/** A command's request was rejected or withdrawn: nothing in it runs, and the card says why. */
+async function settleCommand(a: ApprovalRequest, outcome: "REJECTED" | "CANCELLED", note: string | null, by: string | null) {
+  const m = a.path.match(COMMAND_PATH);
+  if (!m) return;
+  const log = await prisma.commandLog.findFirst({ where: { id: m[1], workspaceId: a.workspaceId, status: "AWAITING" } });
+  if (!log) return;
+  const why = outcome === "REJECTED" ? `Rejected${by ? ` by ${by}` : ""}${note ? `: “${note}”` : "."}` : "Withdrawn before an owner decided.";
+  const items = ((log.items ?? []) as { status: string; approvalId?: string | null }[]).map((it) =>
+    it.status === "waiting" && it.approvalId === a.id ? { ...it, status: "cancelled", error: why, call: null, finishedAt: new Date().toISOString() } : it
+  );
+  await prisma.commandLog.updateMany({ where: { id: log.id, status: "AWAITING" }, data: { status: outcome, items: items as unknown as Prisma.InputJsonValue } });
+}
+
 /* ── Replay ────────────────────────────────────────────────────────────────── */
 
 /** Run the held request again, as the person who asked, through the normal routes. */
@@ -302,6 +350,10 @@ export async function decide(workspaceId: string, id: string, decision: "approve
     throw Object.assign(new Error(exists ? "This request was already decided." : "Approval not found"), { status: exists ? 409 : 404 });
   }
   let a = await prisma.approvalRequest.findUniqueOrThrow({ where: { id } });
+  if (decision === "reject") {
+    const decider = deciderId ? await prisma.user.findUnique({ where: { id: deciderId }, select: { name: true, email: true } }) : null;
+    await settleCommand(a, "REJECTED", via === "timeout" ? "No one answered within 24 hours." : note?.slice(0, 500) || null, decider ? decider.name ?? decider.email : null);
+  }
   if (decision === "approve") {
     const r = await replay(a, deciderId);
     if (r.status >= 300) {
@@ -318,6 +370,7 @@ export async function decide(workspaceId: string, id: string, decision: "approve
 export async function cancel(workspaceId: string, id: string, userId: string) {
   const r = await prisma.approvalRequest.updateMany({ where: { id, workspaceId, requestedById: userId, status: "PENDING" }, data: { status: "CANCELLED", decidedById: userId, decidedAt: new Date(), decidedVia: "manual" } });
   if (!r.count) throw Object.assign(new Error("Only a request of yours that's still waiting can be withdrawn."), { status: 409 });
+  await settleCommand(await prisma.approvalRequest.findUniqueOrThrow({ where: { id } }), "CANCELLED", null, null);
   return view(await prisma.approvalRequest.findUniqueOrThrow({ where: { id }, include: withPeople }));
 }
 
@@ -397,9 +450,9 @@ async function notifyRequested(a: ApprovalRequest, requester: string) {
       (m) => m.role === "OWNER",
       "APPROVALS",
       { key: `approval:${a.id}:new`, clientId: a.clientId, line: `<strong>${esc(a.campaignName)}</strong>: ${esc(a.summary)}. ${esc(a.reason)}.` },
-      "A change is waiting for your approval",
-      `${esc(requester)} asked for this change:`,
-      { label: "Review it", path: "/activity" }
+      COMMAND_PATH.test(a.path) ? "A command is waiting for your approval" : "A change is waiting for your approval",
+      `${esc(requester)} asked for ${COMMAND_PATH.test(a.path) ? "these changes" : "this change"}:`,
+      { label: "Review it", path: reviewPath(a) }
     );
   } catch (err) {
     console.error("[approvals] notify owners failed:", err instanceof Error ? err.message : err);
@@ -419,7 +472,7 @@ async function notifyDecided(a: ApprovalRequest & { decidedBy?: { name: string |
       { key: `approval:${a.id}:decided`, clientId: a.clientId, line: `<strong>${esc(a.campaignName)}</strong>: ${esc(a.summary)}.${extra}` },
       subject,
       `Decided ${esc(by)}:`,
-      { label: "Open Activity", path: "/activity" }
+      { label: COMMAND_PATH.test(a.path) ? "Open the command" : "Open Activity", path: reviewPath(a) }
     );
   } catch (err) {
     console.error("[approvals] notify requester failed:", err instanceof Error ? err.message : err);

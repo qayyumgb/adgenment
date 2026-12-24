@@ -52,6 +52,8 @@ export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED" | "FAILED" | "C
 export type ApprovalTimeout = "KEEP" | "APPROVE" | "REJECT";
 export interface Approval {
   id: string;
+  /** A whole Advertix Command waiting as one request (its card is in Command). */
+  commandId: string | null;
   status: ApprovalStatus;
   summary: string;
   reason: string;
@@ -137,7 +139,7 @@ export interface CommandMention {
   id: string;
   kind: MentionKind;
 }
-export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED" | "SCHEDULED";
+export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED" | "SCHEDULED" | "AWAITING" | "REJECTED";
 export type CommandItemStatus = "ready" | "blocked" | "skipped" | "queued" | "running" | "done" | "failed" | "waiting" | "scheduled" | "cancelled";
 export interface CommandItem {
   id: string;
@@ -2227,6 +2229,7 @@ export function useApiClient() {
     mentionAudiences: (q: string, clientId?: string | null) => apiFetch<{ audiences: MentionAudience[] }>(`/commands/mentions${buildQuery({ kind: "audience", q: q || undefined, clientId: clientId ?? undefined })}`),
     parseCommand: (data: { text?: string; answer?: string; commandId?: string; mentions: CommandMention[]; clientId?: string | null; created?: CommandMention; tz?: string }) =>
       apiFetch<{ command: CommandView }>("/commands/parse", { method: "POST", body: JSON.stringify(data) }),
+    decideCommand: (id: string, decision: "approve" | "reject", note?: string) => apiFetch<{ command: CommandView }>(`/commands/${id}/${decision}`, { method: "POST", body: JSON.stringify({ note: note || undefined }) }),
     getCommand: (id: string) => apiFetch<{ command: CommandView }>(`/commands/${id}`),
     commandAction: (id: string, action: "confirm" | "retry" | "cancel" | "undo") => apiFetch<{ command: CommandView }>(`/commands/${id}/${action}`, { method: "POST" }),
     getAutopilot: () => apiFetch<AutopilotSettings>("/automation/autopilot"),

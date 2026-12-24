@@ -29,13 +29,12 @@ The Marketing API column is from memory. Check it against TikTok's current docs 
 
 ## Advertix Command: next items
 
-Left from the Command spec after V1–V3 (Meta). Background run with live status is done (command-run job). Do these after the current round of fixes from live testing.
+Left from the Command spec after V1–V3 (Meta). Done since: background run with live status (command-run job), and owner approval of a whole command (one approval request, path /commands/:id/approved-run). Do these after the current round of fixes from live testing.
 
-1. **One approval card for the owner.** A media buyer's command goes to Approvals as one item per change. The spec wants the owner to see the command's preview card and approve the whole command.
-2. **Mention list as a bottom sheet on phones.** It opens above the input today (`CommandBox.tsx`).
-3. **Launch for other destinations.** Command launches website-link ads only; drafts going to WhatsApp, Messenger, calls or Page likes are sent to the campaign wizard.
-4. **Smaller limits.**
+1. **Mention list as a bottom sheet on phones.** It opens above the input today (`CommandBox.tsx`).
+2. **Launch for other destinations.** Command launches website-link ads only; drafts going to WhatsApp, Messenger, calls or Page likes are sent to the campaign wizard.
+3. **Smaller limits.**
    - A carousel can't be added as a new ad to a live campaign.
    - Undo doesn't remove a new ad, unpublish a launch, or delete items made with AI.
    - Edit puts back the original command but not the answers to its follow-up questions.
-5. **Other platforms.** TikTok (after the OAuth fix above; Sales, App and Lead campaigns may need the Smart+ APIs, claim unverified), Google (after Ads API access), LinkedIn (after API approval). The preview should show "Connect TikTok" for a platform that isn't connected.
+4. **Other platforms.** TikTok (after the OAuth fix above; Sales, App and Lead campaigns may need the Smart+ APIs, claim unverified), Google (after Ads API access), LinkedIn (after API approval). The preview should show "Connect TikTok" for a platform that isn't connected.

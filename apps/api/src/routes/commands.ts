@@ -3,7 +3,7 @@ import { getAccess } from "../lib/access";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { apiBase } from "../services/assets.service";
-import { cancelCommand, confirmCommand, getCommand, listCommands, mentionCampaigns, mentionLibrary, parseCommand, retryCommand, undoCommand } from "../services/command.service";
+import { cancelCommand, confirmCommand, decideCommand, getCommand, runApprovedCommand, listCommands, mentionCampaigns, mentionLibrary, parseCommand, retryCommand, undoCommand } from "../services/command.service";
 
 /**
  * Advertix Command (V1). Permissions are in lib/access (capabilityFor): the
@@ -71,6 +71,29 @@ router.post("/parse", async (req: Request, res: Response, next: NextFunction) =>
   } catch (err) {
     const known = err instanceof Error ? AI_ERRORS[err.message] : undefined;
     if (known) return res.status(known[0]).json({ error: known[1] });
+    next(err);
+  }
+});
+
+/** POST /commands/:id/approve | reject { note } — an owner decides a command waiting for approval, as a whole. */
+for (const decision of ["approve", "reject"] as const) {
+  router.post(`/:id/${decision}`, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { access, user } = await ctx(req);
+      res.json({ command: await decideCommand(access, user, req.params.id, decision, (req.body ?? {}).note) });
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
+/** POST /commands/:id/approved-run — only from an approval replay (never from the outside: approvalReplay is set internally). */
+router.post("/:id/approved-run", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.approvalReplay) return res.status(403).json({ error: "Only an approval can run this." });
+    const { user } = await ctx(req);
+    res.json(await runApprovedCommand(user, req.params.id));
+  } catch (err) {
     next(err);
   }
 });

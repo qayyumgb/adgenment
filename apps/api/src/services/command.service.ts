@@ -51,7 +51,8 @@ import { audienceLine } from "../lib/targeting";
 import { internalRequest } from "../lib/internal-request";
 import { aiService } from "./ai.service";
 import { budgetBlocker, datesAdSet, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
-import { holdReason } from "./approvals.service";
+import { cancel as withdrawApproval, decide as decideApproval, holdReason, requestCommandApproval } from "./approvals.service";
+import { approvalContext } from "../lib/approval-context";
 import { CREDIT_COST, chargeCredits, requireCredits } from "./credits.service";
 import { CHANGE_UNDO_WINDOW_MS } from "./change-log.service";
 import { metaService, type MetaTargeting } from "./meta.service";
@@ -92,7 +93,7 @@ const GOALS = ["traffic", "sales", "leads", "awareness"] as const;
 export type Goal = (typeof GOALS)[number];
 export type ActionType = (typeof ACTION_TYPES)[number];
 export type ItemStatus = "ready" | "blocked" | "skipped" | "queued" | "running" | "done" | "failed" | "waiting" | "scheduled" | "cancelled";
-export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED" | "SCHEDULED";
+export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED" | "SCHEDULED" | "AWAITING" | "REJECTED";
 export type MentionKind = "campaign" | "creative" | "audience";
 
 type ApiCall = { method: "POST" | "PUT"; path: string; body: Record<string, unknown> };
@@ -153,7 +154,10 @@ export type CreateOffer = {
 };
 /** Something made from a create offer during this command. */
 type Made = { kind: MentionKind; id: string };
-type Stored = { mentions: string[]; creatives?: string[]; audiences?: string[]; turns: Turn[]; model?: unknown; options?: CommandOption[]; create?: CreateOffer | null; created?: Made[]; tz?: string | null };
+type Stored = { mentions: string[]; creatives?: string[]; audiences?: string[]; turns: Turn[]; model?: unknown; options?: CommandOption[]; create?: CreateOffer | null; created?: Made[]; tz?: string | null;
+  /** Approved as a whole by an owner: its changes skip the approval gate, and the change log notes the approval. */
+  approval?: { id: string; approvedById: string | null } | null;
+};
 type Ask = { question: string; options: CommandOption[]; create?: CreateOffer | null };
 
 /* ── The plan Claude returns ──────────────────────────────────────────────── */
@@ -1394,12 +1398,12 @@ async function launchItems(
 
 /* ── Run ─────────────────────────────────────────────────────────────────── */
 
-async function runItem(workspaceId: string, user: User, it: CommandItem): Promise<CommandItem> {
+async function runItem(workspaceId: string, user: User, it: CommandItem, approvalId?: string): Promise<CommandItem> {
   if (!it.call) return it;
   const startedAt = new Date(Date.now() - 1000);
   let r: { status: number; body: unknown };
   try {
-    r = await internalRequest({ method: it.call.method, path: it.call.path, body: it.call.body, user });
+    r = await internalRequest({ method: it.call.method, path: it.call.path, body: it.call.body, user, ...(approvalId ? { extra: { approvalReplay: { id: approvalId } } } : {}) });
   } catch (err) {
     console.error("[command] run failed", err instanceof Error ? err.message : err);
     r = { status: 500, body: { error: "Something went wrong running this change. Nothing was changed." } };
@@ -1432,7 +1436,7 @@ async function runItem(workspaceId: string, user: User, it: CommandItem): Promis
  * through, the rest for that campaign wait for a retry. Different campaigns
  * run side by side.
  */
-async function runItems(workspaceId: string, user: User, items: CommandItem[], which: (it: CommandItem) => boolean, progress?: (items: CommandItem[]) => Promise<void>) {
+async function runItems(workspaceId: string, user: User, items: CommandItem[], which: (it: CommandItem) => boolean, progress?: (items: CommandItem[]) => Promise<void>, approvalId?: string) {
   const out = [...items];
   const queue = out.map((it, i) => ({ it, i })).filter(({ it }) => which(it));
   for (const { i } of queue) out[i] = { ...out[i], status: "queued", error: null };
@@ -1463,7 +1467,7 @@ async function runItems(workspaceId: string, user: User, items: CommandItem[], w
           }
           out[i] = { ...out[i], status: "running" };
           save();
-          out[i] = await runItem(workspaceId, user, out[i]);
+          out[i] = await runItem(workspaceId, user, out[i], approvalId);
           save();
           if (out[i].status === "failed" || out[i].status === "waiting") stop = out[i];
         }
@@ -1488,10 +1492,14 @@ export async function executeCommand(id: string) {
   if (!claimed.count) return;
   const items = (log.items ?? []) as unknown as CommandItem[];
   const queued = (it: CommandItem) => it.status === "queued";
+  const approval = ((log.plan ?? {}) as Stored).approval ?? null;
   try {
     const user = await prisma.user.findUnique({ where: { id: log.userId } });
+    const run = (u: User) => runItems(log.workspaceId, u, items, queued, (now) => prisma.commandLog.update({ where: { id }, data: { items: now as unknown as Prisma.InputJsonValue } }).then(() => undefined), approval?.id);
     const done = user
-      ? await runItems(log.workspaceId, user, items, queued, (now) => prisma.commandLog.update({ where: { id }, data: { items: now as unknown as Prisma.InputJsonValue } }).then(() => undefined))
+      ? approval
+        ? await approvalContext.run({ approvalId: approval.id, approvedById: approval.approvedById }, () => run(user))
+        : await run(user)
       : items.map((it) => (queued(it) ? { ...it, status: "failed" as const, error: "The person who confirmed it no longer has an account.", finishedAt: new Date().toISOString() } : it));
     await prisma.commandLog.update({ where: { id }, data: { status: overall(done), items: done as unknown as Prisma.InputJsonValue } });
   } catch (err) {
@@ -1571,6 +1579,8 @@ export async function confirmCommand(access: Access, user: User, id: string) {
     if (at > now + 30_000) items[i] = { ...it, status: "scheduled" };
     else if (at < now - NOW_SLACK_MS) items[i] = { ...it, status: "failed", error: "Its time passed before you confirmed, so it didn't run. Run the command again with a new time.", call: null, finishedAt: new Date().toISOString() };
   }
+  // A change that needs an owner holds the whole command: one approval, then every change runs in order.
+  if (access.role === "MEDIA_BUYER" && items.some((it) => (it.status === "ready" || it.status === "scheduled") && it.approval)) return view(await sendForApproval(log, user, items), user);
   for (const [i, it] of items.entries()) if (it.status === "ready") items[i] = { ...it, status: "queued", error: null };
   // Everything is for later: nothing to run now.
   if (!items.some((it) => it.status === "queued")) return view(await prisma.commandLog.update({ where: { id }, data: { status: overall(items), items: items as unknown as Prisma.InputJsonValue } }), user);
@@ -1594,6 +1604,68 @@ export async function retryCommand(access: Access, user: User, id: string) {
   return view(saved, user);
 }
 
+/** Hold a command for an owner as a whole: one approval request; nothing runs until it's approved. */
+async function sendForApproval(log: LogRow, user: User, items: CommandItem[]) {
+  const held = items.filter((it) => it.status === "ready" || it.status === "scheduled");
+  const campaigns = [...new Map(held.filter((it) => it.campaignId).map((it) => [it.campaignId, it.campaignName])).entries()];
+  const reasons = [...new Set(held.map((it) => it.approval).filter(Boolean))] as string[];
+  const clientId = log.clientId ?? (campaigns.length ? (await prisma.campaign.findFirst({ where: { id: campaigns[0][0]!, workspaceId: log.workspaceId }, select: { adAccount: { select: { clientId: true } } } }))?.adAccount.clientId ?? null : null);
+  const a = await requestCommandApproval({
+    workspaceId: log.workspaceId,
+    commandId: log.id,
+    clientId,
+    campaignId: campaigns.length === 1 ? campaigns[0][0] : null,
+    campaignName: campaigns.length ? campaigns.map(([, n]) => n).join(", ") : "Command",
+    summary: `Command: “${log.text.slice(0, 200)}” (${held.length} change${held.length === 1 ? "" : "s"})`,
+    reason: reasons.join("; ") || "Needs an owner's approval",
+    requestedById: user.id,
+    requester: user.name || user.email,
+  });
+  const waiting = items.map((it) => (it.status === "ready" || it.status === "scheduled" ? { ...it, status: "waiting" as const, approvalId: a.id, error: null } : it));
+  return prisma.commandLog.update({ where: { id: log.id }, data: { status: "AWAITING", items: waiting as unknown as Prisma.InputJsonValue } });
+}
+
+/**
+ * POST /commands/:id/approved-run: only ever from an approval replay (an owner
+ * approved, or the 24-hour rule). Runs the command's changes in the
+ * background, as the person who asked; a change for later is scheduled, one
+ * whose time passed while it waited doesn't run.
+ */
+export async function runApprovedCommand(user: User, id: string) {
+  const ctx = approvalContext.getStore();
+  if (!ctx) throw bad("Only an approval can run this.", 403);
+  const log = await prisma.commandLog.findFirst({ where: { id, userId: user.id, status: "AWAITING" } });
+  if (!log) throw bad("This command isn't waiting for approval any more.", 409);
+  const now = Date.now();
+  const items = ((log.items ?? []) as unknown as CommandItem[]).map((it): CommandItem => {
+    if (it.status !== "waiting" || it.approvalId !== ctx.approvalId) return it;
+    const at = it.runAt ? Date.parse(it.runAt) : null;
+    if (at && at > now + 30_000) return { ...it, status: "scheduled" };
+    if (at && at < now - NOW_SLACK_MS) return { ...it, status: "failed", error: "Its time passed while it waited for approval, so it didn't run. Run the command again with a new time.", call: null, finishedAt: new Date().toISOString() };
+    return { ...it, status: "queued", error: null };
+  });
+  const stored: Stored = { ...((log.plan ?? {}) as Stored), approval: { id: ctx.approvalId, approvedById: ctx.approvedById } };
+  const queued = items.some((it) => it.status === "queued");
+  const claimed = await prisma.commandLog.updateMany({
+    where: { id, status: "AWAITING" },
+    data: { status: queued ? "RUNNING" : overall(items), items: items as unknown as Prisma.InputJsonValue, plan: stored as unknown as Prisma.InputJsonValue, confirmedAt: new Date() },
+  });
+  if (!claimed.count) throw bad("This command isn't waiting for approval any more.", 409);
+  if (queued) await startRun(id);
+  return { ok: true };
+}
+
+/** POST /commands/:id/approve | reject { note }: an owner decides a held command, as a whole. */
+export async function decideCommand(access: Access, user: User, id: string, decision: "approve" | "reject", note: unknown) {
+  if (access.role !== "OWNER") throw bad("Only an owner can approve or reject a command.", 403);
+  const log = await prisma.commandLog.findFirst({ where: { id, workspaceId: access.workspaceId, status: "AWAITING" } });
+  const approvalId = ((log?.items ?? []) as unknown as CommandItem[]).find((it) => it.status === "waiting" && it.approvalId)?.approvalId;
+  if (!log || !approvalId) throw bad("This command isn't waiting for approval any more.", 409);
+  const text = typeof note === "string" ? note.trim().slice(0, 500) : "";
+  await decideApproval(access.workspaceId, approvalId, decision, user.id, text || null);
+  return getCommand(access, user, id);
+}
+
 /** GET /commands/:id: one command, for the page to follow a run. */
 export async function getCommand(access: Access, user: User, id: string) {
   const log = await prisma.commandLog.findFirst({ where: { id, workspaceId: access.workspaceId, ...(access.role === "OWNER" ? {} : { userId: user.id }) }, include: { user: { select: { id: true, name: true, email: true } } } });
@@ -1602,9 +1674,15 @@ export async function getCommand(access: Access, user: User, id: string) {
   return { ...view(row, by), mine: by.id === user.id };
 }
 
-/** POST /commands/:id/cancel: drop a preview or an open question, or the changes still scheduled. */
+/** POST /commands/:id/cancel: drop a preview or an open question, the changes still scheduled, or (the person who asked) a command waiting for approval. */
 export async function cancelCommand(access: Access, user: User, id: string) {
   const log = await prisma.commandLog.findFirst({ where: { id, workspaceId: access.workspaceId, ...(access.role === "OWNER" ? {} : { userId: user.id }) } });
+  if (log?.status === "AWAITING") {
+    const approvalId = ((log.items ?? []) as unknown as CommandItem[]).find((it) => it.status === "waiting" && it.approvalId)?.approvalId;
+    if (log.userId !== user.id || !approvalId) throw bad("Only the person who asked can withdraw it. Owners approve or reject it.", 409);
+    await withdrawApproval(access.workspaceId, approvalId, user.id);
+    return view(await prisma.commandLog.findUniqueOrThrow({ where: { id } }), user);
+  }
   if (log?.status === "SCHEDULED") {
     const items = ((log.items ?? []) as unknown as CommandItem[]).map((it) => (it.status === "scheduled" ? { ...it, status: "cancelled" as const, call: null, finishedAt: new Date().toISOString() } : it));
     const ran = items.some((it) => ["done", "failed", "waiting"].includes(it.status));

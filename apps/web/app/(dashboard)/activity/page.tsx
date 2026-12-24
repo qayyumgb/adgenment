@@ -51,6 +51,11 @@ function Row({ a, children }: { a: Approval; children?: React.ReactNode }) {
         </span>
         <span className="text-sm">{a.summary}</span>
         <span className="text-[13px] text-ink-2">{a.reason}.</span>
+        {a.commandId && (
+          <Link href={`/command?open=${a.commandId}`} className="self-start text-[13px] font-semibold text-brand no-underline hover:underline">
+            See every change in Command
+          </Link>
+        )}
         <span className="text-xs text-ink-3">
           Asked by {a.requestedBy ?? "a teammate"} · {timeAgo(a.createdAt)}
           {a.status !== "PENDING" && a.status !== "CANCELLED" && (

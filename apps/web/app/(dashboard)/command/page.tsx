@@ -82,6 +82,24 @@ export default function CommandPage() {
     requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
   }, [history.data, clientId]);
 
+  // From an approval email: "/command?open=<id>" shows that command's card.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("open");
+    if (!id) return;
+    const params = new URLSearchParams(window.location.search);
+    params.delete("open");
+    window.history.replaceState(null, "", `${window.location.pathname}${params.toString() ? `?${params}` : ""}`);
+    api
+      .getCommand(id)
+      .then(({ command }) => {
+        setCurrent(command);
+        toEnd();
+      })
+      .catch(() => toast.error("That command isn't available. It may belong to a client you can't see."));
+    // Once, on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // From ⌘K: "Run as command" opens this page with the text filled in (sent only on Enter).
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("q");
@@ -126,7 +144,9 @@ export default function CommandPage() {
 
   /** Say how a run ended (it may end after the page asked, while it watched). */
   const announce = (command: CommandView) => {
-    if (command.status === "SCHEDULED") toast.success(command.items.some((i) => i.status === "done") ? "Done, and the rest is scheduled." : "Scheduled.");
+    if (command.status === "AWAITING") toast.success("Sent to an owner. Nothing changes until they approve.");
+    else if (command.status === "REJECTED") toast.error("An owner rejected it. Nothing changed.");
+    else if (command.status === "SCHEDULED") toast.success(command.items.some((i) => i.status === "done") ? "Done, and the rest is scheduled." : "Scheduled.");
     else if (command.status === "DONE") toast.success(command.items.filter((i) => i.status === "done").length > 1 ? "Changes made." : "Change made.");
     else if (command.status === "WAITING") toast.success("Sent to an owner for approval.");
     else if (command.status === "PARTIAL") toast.error("Some changes didn't go through.");
@@ -140,7 +160,7 @@ export default function CommandPage() {
     if (!current || busy) return;
     const scheduledAt = current.items.filter((i) => i.status === "scheduled" && i.runAt).map((i) => Date.parse(i.runAt!));
     const delay =
-      current.status === "RUNNING" ? 1500 : current.status === "SCHEDULED" && scheduledAt.length ? Math.min(Math.max(Math.min(...scheduledAt) - Date.now() + 5000, 10_000), 3_600_000) : null;
+      current.status === "RUNNING" ? 1500 : current.status === "AWAITING" ? 15_000 : current.status === "SCHEDULED" && scheduledAt.length ? Math.min(Math.max(Math.min(...scheduledAt) - Date.now() + 5000, 10_000), 3_600_000) : null;
     if (delay === null) return;
     const { id, status: was } = current;
     const t = setTimeout(async () => {
@@ -168,7 +188,22 @@ export default function CommandPage() {
     return () => clearInterval(t);
   }, [listRunning]);
 
-  const act = async (cmd: CommandView, a: CommandAction) => {
+  const act = async (cmd: CommandView, a: CommandAction, note?: string) => {
+    if (a === "approve" || a === "reject" || a === "withdraw") {
+      setBusy(a);
+      try {
+        const { command } = a === "withdraw" ? await api.commandAction(cmd.id, "cancel") : await api.decideCommand(cmd.id, a, note);
+        setCurrent((c) => (c?.id === cmd.id ? command : c));
+        toast.success(a === "approve" ? "Approved. The changes are running." : a === "reject" ? `Rejected. ${cmd.by ?? "They"} will get an email.` : "Withdrawn. Nothing changed.");
+        void history.refetch();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "That didn't work. Try again.");
+        void history.refetch();
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
     if (a === "edit") {
       // The command in progress keeps its picked campaigns; one from history comes back as text.
       const own = cmd.id === current?.id && lastInput;
@@ -209,6 +244,8 @@ export default function CommandPage() {
   const list = (history.data?.commands ?? []).filter((c) => c.id !== current?.id && c.status !== "QUESTION").reverse();
   /** On "All clients": whose campaigns a command was about. */
   const whose = (c: CommandView) => clients.find((x) => x.id === c.clientId)?.name ?? [...new Set(c.items.map((i) => i.clientName).filter(Boolean))].join(", ");
+  /** An owner looking at someone else's command that waits for approval. */
+  const decides = (c: CommandView) => c.status === "AWAITING" && access.role === "OWNER" && !c.mine;
   const ownerOrMine = (c: CommandView) => canEdit && (c.mine || access.role === "OWNER");
 
   return (
@@ -249,7 +286,7 @@ export default function CommandPage() {
                       }} aria-expanded={expanded} title={c.text} className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 py-2 text-left hover:bg-surface-2">
                       <span className={cn("min-w-0 flex-1 text-sm font-medium", expanded ? "break-words" : "truncate")}>{c.text}</span>
                       <Pill tone={s.tone} className="flex-none text-xs">
-                        {c.undone ? "Undone" : s.label}
+                        {c.undone ? "Undone" : decides(c) ? "Needs your approval" : s.label}
                       </Pill>
                       {!clientId && hasMultiple && whose(c) && (
                         <span className="max-w-[160px] flex-none truncate text-xs text-ink-3 max-[719px]:hidden" title={whose(c)}>
@@ -270,7 +307,15 @@ export default function CommandPage() {
                     {expanded && (
                       <div className="border-t border-line bg-surface-2 p-3">
                         {c.items.length ? (
-                          <CommandResult cmd={c} busy={null} onAction={(a) => void act(c, a)} onNext={next} canAct={ownerOrMine(c) && busy === null} flat />
+                          <CommandResult
+                            cmd={c}
+                            busy={busy === "approve" || busy === "reject" || busy === "withdraw" ? busy : null}
+                            onAction={(a, note) => void act(c, a, note)}
+                            onNext={next}
+                            canAct={ownerOrMine(c) && busy === null}
+                            decides={decides(c)}
+                            flat
+                          />
                         ) : (
                           <p className="m-0 px-1 text-sm text-ink-2">{c.question ?? "Nothing to show."}</p>
                         )}
@@ -364,7 +409,7 @@ export default function CommandPage() {
           )}
 
           {current && !["QUESTION", "UNSUPPORTED", "CANCELLED"].includes(current.status) && (
-            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a) => act(current, a)} onNext={next} canAct={ownerOrMine(current)} />
+            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a, note) => act(current, a, note)} onNext={next} canAct={ownerOrMine(current)} decides={decides(current)} />
           )}
         </div>
 
