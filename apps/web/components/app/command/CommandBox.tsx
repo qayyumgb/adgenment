@@ -354,6 +354,45 @@ export const CommandBox = forwardRef<
     }
   };
 
+  /** The client, Campaigns, Creatives and Audiences chips: inside the box on wider screens, under it on phones (`under`, brand outline). */
+  const chips = (under: boolean) => (
+    <>
+      {scope && (
+        <span className="flex flex-none items-center gap-1.5 empty:hidden after:mx-0.5 after:h-5 after:w-px after:bg-line-2 after:content-['']">
+          {scope}
+        </span>
+      )}
+      {CHIPS.map((c) => (
+        <Menu
+          key={c.kind}
+          width={320}
+          sheet={c.label}
+          className="flex-none"
+          trigger={(p) => (
+            <button
+              {...p}
+              type="button"
+              disabled={disabled}
+              className={cn(
+                "flex items-center gap-1 whitespace-nowrap rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                under
+                  ? "h-9 border-brand/60 bg-surface px-3 text-[14px] font-medium text-brand hover:border-brand active:bg-brand-soft"
+                  : "h-8 border-line bg-surface px-2.5 text-[13px] font-medium text-ink-2 hover:border-line-2 hover:text-ink",
+                p.className
+              )}
+            >
+              <c.icon size={under ? 15 : 14} aria-hidden="true" />
+              {c.label}
+              <ChevronDown size={under ? 14 : 13} className={under ? "text-brand" : "text-ink-3"} aria-hidden="true" />
+            </button>
+          )}
+        >
+          {(close) => <PickList kind={c.kind} clientId={clientId} close={close} onCreate={onCreate} onPick={({ sub: _sub, ...item }) => insert(item)} />}
+        </Menu>
+      ))}
+    </>
+  );
+
   const linked = mentions.filter((m) => value.includes(`${MARK[m.kind]}${m.name}`));
   const noun = query ? NOUN[query.kind] : "campaign";
 
@@ -398,40 +437,15 @@ export const CommandBox = forwardRef<
           {busy ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none" aria-hidden="true" /> : <ArrowUp size={18} />}
         </button>
       </div>
-      {/* Pick by click: each chip opens its list, with "Create new…". */}
-      {/* One line on phones: swipe sideways for the rest. */}
-      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5 max-[599px]:flex-nowrap max-[599px]:overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label="Add to the command">
-        {scope && (
-          <span className="flex flex-none items-center gap-1.5 empty:hidden after:mx-0.5 after:h-5 after:w-px after:bg-line-2 after:content-['']">
-            {scope}
-          </span>
-        )}
-        {CHIPS.map((c) => (
-          <Menu
-            key={c.kind}
-            width={320}
-            sheet={c.label}
-            className="flex-none"
-            trigger={(p) => (
-              <button
-                {...p}
-                type="button"
-                disabled={disabled}
-                className={cn(
-                  "flex h-8 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-surface px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:border-line-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-60",
-                  p.className
-                )}
-              >
-                <c.icon size={14} aria-hidden="true" />
-                {c.label}
-                <ChevronDown size={13} className="text-ink-3" aria-hidden="true" />
-              </button>
-            )}
-          >
-            {(close) => <PickList kind={c.kind} clientId={clientId} close={close} onCreate={onCreate} onPick={({ sub: _sub, ...item }) => insert(item)} />}
-          </Menu>
-        ))}
+      {/* Pick by click: each chip opens its list, with "Create new…". On phones the row sits under the box instead. */}
+      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5 max-[599px]:hidden" role="group" aria-label="Add to the command">
+        {chips(false)}
       </div>
+      </div>
+
+      {/* Phones: under the box, brand outline, one line (swipe sideways for the rest). */}
+      <div className="mt-1 flex items-center gap-2 overflow-x-auto px-0.5 py-1 [scrollbar-width:none] min-[600px]:hidden [&::-webkit-scrollbar]:hidden" role="group" aria-label="Add to the command">
+        {chips(true)}
       </div>
 
       {linked.length > 0 && (
