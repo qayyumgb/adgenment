@@ -254,7 +254,7 @@ router.post("/:id/ads", async (req: Request, res: Response, next: NextFunction) 
       const pageId = await campaignPageId(c, base, token);
       if (!pageId) return res.status(409).json({ error: "Advertix couldn't find which Facebook Page this campaign's ad uses. Sync the account (Connections → Sync now) and try again." });
       const name = `${c.name} — ${lib.name}`;
-      made = await createLibraryAd(token, c, { adSetId: set.adSetId, pageId, base, lib, creativeName: name, adName: name, status: base.status === "ACTIVE" ? "ACTIVE" : "PAUSED", apiBase: apiBase(req) });
+      made = await createLibraryAd(token, c, { adSetId: set.adSetId, pageId, base, lib, creativeName: name, adName: name, status: base.status === "ACTIVE" ? "ACTIVE" : "PAUSED", apiBase: apiBase(req), carousel: true });
     } catch (err) {
       if (err instanceof ActionError) throw err;
       await noteMetaWrite(c.adAccount, err);

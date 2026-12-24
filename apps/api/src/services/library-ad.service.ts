@@ -1,7 +1,8 @@
 /**
  * A library creative as a new ad in a live Meta ad set, with the same text,
  * link, button and Page as an ad already there. Used by A/B tests (C9b) and
- * by "add this creative to the campaign" (Command V2, POST /campaigns/:id/ads).
+ * by "add this creative to the campaign" (Command V2, POST /campaigns/:id/ads),
+ * which also takes carousels: each card keeps its image, headline and link.
  */
 
 import type { Ad, Creative } from "@prisma/client";
@@ -9,6 +10,7 @@ import { prisma } from "../lib/prisma";
 import { metaService, type MetaCallToActionType } from "./meta.service";
 import { assetUrl } from "./assets.service";
 import { ActionError, type CampaignWithAccount } from "./campaign-actions.service";
+import { ensureImageOnAccount } from "./meta-publish.service";
 
 const str = (content: Record<string, unknown>, k: string) => (typeof content[k] === "string" && (content[k] as string).trim() ? (content[k] as string) : null);
 
@@ -25,12 +27,35 @@ function designImageUrl(content: Record<string, unknown>, base?: string | null):
 /** Why this creative can't be an ad yet, or null. No Meta calls. */
 export function libraryMediaProblem(lib: Pick<Creative, "name" | "type" | "content">, base?: string | null): string | null {
   const content = (lib.content ?? {}) as Record<string, unknown>;
-  if (lib.type === "CAROUSEL") return Array.isArray(content.cards) && content.cards.length >= 2 ? null : `“${lib.name}” needs 2 to 10 cards.`;
+  if (lib.type === "CAROUSEL") {
+    const cards = carouselCards(content);
+    if (cards.length < 2 || cards.length > 10) return `“${lib.name}” needs 2 to 10 cards.`;
+    const blank = cards.findIndex((c) => !c.imageHash && !c.imageUrl);
+    return blank >= 0 ? `Card ${blank + 1} of “${lib.name}” has no image. Open it in Creatives and add one.` : null;
+  }
   if (lib.type === "VIDEO") {
     const id = str(content, "videoId");
     return id && /^\d+$/.test(id) ? null : `“${lib.name}” isn't uploaded to Meta yet. Open it in Creatives and upload it first.`;
   }
   return str(content, "imageHash") || str(content, "imageUrl") || str(content, "url") || designImageUrl(content, base) ? null : `“${lib.name}” has no image. Pick an image or video creative.`;
+}
+
+type Card = { imageHash: string | null; imageUrl: string | null; headline: string | null; description: string | null; link: string | null };
+
+/** A library carousel's cards (content.cards), in the shapes the editor and AI save. */
+export function carouselCards(content: Record<string, unknown>): Card[] {
+  const raw = Array.isArray(content.cards) ? content.cards : [];
+  return raw.map((x) => {
+    const c = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+    const link = str(c, "link");
+    return {
+      imageHash: str(c, "imageHash"),
+      imageUrl: str(c, "imageUrl") ?? str(c, "url"),
+      headline: str(c, "headline") ?? str(c, "name"),
+      description: str(c, "description"),
+      link: link && /^https?:\/\//i.test(link) ? link : null,
+    };
+  });
 }
 
 /**
@@ -53,6 +78,20 @@ export function libraryPublishMedia(lib: Pick<Creative, "id" | "name" | "type" |
   if (hash) media.imageHash = hash;
   if (url) media.imageUrl = url;
   return { media, problem };
+}
+
+/** The carousel's cards with each image in the ad account (copied or uploaded there when it isn't). */
+async function carouselMedia(token: string, c: CampaignWithAccount, lib: Creative) {
+  const out: { imageHash: string; headline?: string; description?: string; link?: string }[] = [];
+  // One at a time: Meta rate-limits parallel uploads to one ad account.
+  for (const [i, card] of carouselCards((lib.content ?? {}) as Record<string, unknown>).entries()) {
+    let hash: string | null = null;
+    if (card.imageHash) hash = await ensureImageOnAccount(token, c.workspaceId, c.adAccount.accountId, card.imageHash, card.imageUrl);
+    else if (card.imageUrl) hash = (await metaService.uploadImageFromUrl(token, c.adAccount.accountId, card.imageUrl)).hash;
+    if (!hash) throw new ActionError(409, `Card ${i + 1} of “${lib.name}” isn't in this ad account and couldn't be copied there. Re-save the carousel from Creatives and try again.`);
+    out.push({ imageHash: hash, ...(card.headline ? { headline: card.headline } : {}), ...(card.description ? { description: card.description } : {}), ...(card.link ? { link: card.link } : {}) });
+  }
+  return out;
 }
 
 /** The image hash or video id Meta needs for this creative (uploads an image URL to the account). */
@@ -87,10 +126,26 @@ export async function campaignPageId(c: CampaignWithAccount, base: Pick<Ad, "cre
 export async function createLibraryAd(
   token: string,
   c: CampaignWithAccount,
-  opts: { adSetId: string; pageId: string; base: Pick<Ad, "body" | "headline" | "linkUrl" | "callToAction">; lib: Creative; creativeName: string; adName: string; status: "ACTIVE" | "PAUSED"; apiBase?: string | null }
+  opts: {
+    adSetId: string;
+    pageId: string;
+    base: Pick<Ad, "body" | "headline" | "linkUrl" | "callToAction">;
+    lib: Creative;
+    creativeName: string;
+    adName: string;
+    status: "ACTIVE" | "PAUSED";
+    apiBase?: string | null;
+    /** Take a carousel too (cards without a link open the current ad's link). A/B tests don't. */
+    carousel?: boolean;
+  }
 ): Promise<{ adId: string; creativeId: string }> {
   if (!opts.base.linkUrl) throw new ActionError(409, "The current ad has no link, so the new ad can't copy it.");
-  const media = await libraryMedia(token, c.adAccount.accountId, opts.lib, opts.apiBase);
+  let media: { imageHash?: string; videoId?: string; thumbnailUrl?: string; cards?: Awaited<ReturnType<typeof carouselMedia>> };
+  if (opts.carousel && opts.lib.type === "CAROUSEL") {
+    const problem = libraryMediaProblem(opts.lib, opts.apiBase);
+    if (problem) throw new ActionError(409, problem);
+    media = { cards: await carouselMedia(token, c, opts.lib) };
+  } else media = await libraryMedia(token, c.adAccount.accountId, opts.lib, opts.apiBase);
   const creative = await metaService.createAdCreative(token, c.adAccount.accountId, {
     name: opts.creativeName.slice(0, 200),
     pageId: opts.pageId,

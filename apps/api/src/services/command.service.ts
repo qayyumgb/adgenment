@@ -57,7 +57,7 @@ import { CREDIT_COST, chargeCredits, requireCredits } from "./credits.service";
 import { CHANGE_UNDO_WINDOW_MS } from "./change-log.service";
 import { destinationsFor, metaService, normalizePhone, type MetaDestination, type MetaObjective, type MetaTargeting } from "./meta.service";
 import { metaPublishPreflight } from "./meta-publish.service";
-import { libraryMediaProblem, libraryPublishMedia } from "./library-ad.service";
+import { carouselCards, libraryMediaProblem, libraryPublishMedia } from "./library-ad.service";
 import { zonedInstant } from "../lib/schedule-time";
 import { enqueue } from "../lib/jobs";
 
@@ -1161,15 +1161,19 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
         }
       } else {
         block(statusBlocker(cwa));
-        if (lib.type === "CAROUSEL") block(`“${lib.name}” is a carousel. Add a carousel ad in Meta Ads Manager, or pick an image or video.`);
-        else block(libraryMediaProblem(lib, base));
+        block(libraryMediaProblem(lib, base));
         const set = await datesAdSet(cwa, "ads");
         if ("blocker" in set) block(set.blocker);
         else {
           const base = await prisma.ad.findFirst({ where: { campaignId: c.id, adSet: { externalId: set.adSetId }, status: { in: ["ACTIVE", "PAUSED"] } }, orderBy: { createdAt: "asc" } });
           if (!base) block("This campaign has no ad to copy the text and link from yet. Sync the account (Connections → Sync now) and try again.");
           else if (!base.linkUrl) block("The current ad doesn't open a website, so Advertix can't copy it. Add this ad in Meta Ads Manager.");
-          else {
+          else if (lib.type === "CAROUSEL") {
+            // Each card keeps its own image, headline and link; the text and button come from the current ad.
+            const cards = carouselCards((lib.content ?? {}) as Record<string, unknown>);
+            it.lines.push(`New carousel ad with ${cards.length} cards, and the same text and button as the current one${base.body ? `: “${short(base.body, 90)}”` : ""}`);
+            for (const [i, card] of cards.slice(0, 10).entries()) it.lines.push(`Card ${i + 1}: ${card.headline ? `${short(card.headline, 50)} · ` : ""}opens ${card.link ?? base.linkUrl}`);
+          } else {
             it.lines.push(`New ad with the same text, link and button as the current one${base.body ? `: “${short(base.body, 90)}”` : ""}`);
             it.lines.push(`Opens: ${base.linkUrl}`);
             it.notes.push(base.status === "ACTIVE" && c.status === "ACTIVE" ? "It starts showing once Meta approves it, sharing the campaign's budget." : "It stays paused like the current ad.");
