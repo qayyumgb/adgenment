@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { Campaign } from "@/lib/api";
 import { fmtMoney } from "@/lib/money";
 import { Button, Dialog, Segmented } from "@/components/app/ui";
-import { isLiveOnMeta, isReadOnlySync } from "./useCampaignMutations";
+import { isLive, isReadOnlySync } from "./useCampaignMutations";
 
 type Mode = "pct" | "set";
 
@@ -40,7 +40,7 @@ export function BulkBudgetDialog({
       })
     : [];
   const usable = changes.filter((x) => x.budget > 0 && Math.abs(x.budget - x.current) >= 0.01);
-  const live = usable.filter((x) => isLiveOnMeta(x.campaign)).length;
+  const live = usable.filter((x) => isLive(x.campaign)).length;
 
   const save = async () => {
     setSaving(true);
@@ -123,7 +123,7 @@ export function BulkBudgetDialog({
         )}
         {live > 0 && (
           <p className="text-[13px] text-ink-2">
-            {live} of these {live === 1 ? "is" : "are"} live on Meta and will change there right away.
+            {live} of these {live === 1 ? "is" : "are"} live on their platform and will change there right away.
           </p>
         )}
       </div>

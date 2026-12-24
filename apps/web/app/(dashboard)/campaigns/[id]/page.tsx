@@ -17,7 +17,7 @@ import { Button, ButtonLink, Card, EmptyState, IconButton, Menu, PlatformBadge, 
 import { useCampaignStructure } from "@/components/app/campaign/structure";
 import { AdSetsTab, AdsTab } from "@/components/app/campaign/StructureViews";
 import { objectiveLabel } from "@/components/app/campaigns/CampaignsGrid";
-import { canToggle, isLiveOnMeta, isReadOnlySync, needsPublish, useCampaignMutations } from "@/components/app/campaigns/useCampaignMutations";
+import { canToggle, isLive, isReadOnlySync, needsPublish, setsWord, useCampaignMutations } from "@/components/app/campaigns/useCampaignMutations";
 import { dailySeries, dayLabel } from "@/components/app/campaign/metrics";
 import { OverviewTab } from "@/components/app/campaign/OverviewTab";
 import { SettingsTab } from "@/components/app/campaign/SettingsTab";
@@ -41,9 +41,11 @@ const STATUS_LABEL: Record<Campaign["status"], string> = { ACTIVE: "Active", PAU
 
 const shortDate = (iso: string) => dayLabel(iso.slice(0, 10));
 
-// Ads Manager keys off Meta's own numeric account id, not our internal id.
+// Ads Manager keys off the platform's own account id (Meta's ad account, TikTok's advertiser), not our internal id.
 const adsManagerUrl = (c: Campaign) =>
-  `https://business.facebook.com/adsmanager/manage/campaigns?act=${c.adAccount?.accountId}&selected_campaign_ids=${c.externalId}`;
+  c.platform === "TIKTOK"
+    ? `https://ads.tiktok.com/i18n/perf/campaign?aadvid=${encodeURIComponent(c.adAccount?.accountId ?? "")}`
+    : `https://business.facebook.com/adsmanager/manage/campaigns?act=${c.adAccount?.accountId}&selected_campaign_ids=${c.externalId}`;
 
 export default function CampaignDetailPage() {
   const params = useParams<{ id: string }>();
@@ -113,7 +115,7 @@ export default function CampaignDetailPage() {
 
   const currency = c.adAccount?.currency ?? null;
   const client = clients.find((x) => x.id === c.adAccount?.clientId);
-  const live = isLiveOnMeta(c);
+  const live = isLive(c);
   const platformName = PLATFORM_META[c.platform as PlatformKey]?.name ?? c.platform;
   const since = c.startDate ?? c.publishedAt;
   const budget = Number(c.budget) || 0;
@@ -140,15 +142,15 @@ export default function CampaignDetailPage() {
     const ok = await confirm({
       title: `Delete “${c.name}”?`,
       body: live
-        ? "This deletes the campaign on Meta too: its ad sets and ads stop delivering straight away. Its results here are removed as well. This can't be undone."
+        ? `This deletes the campaign on ${platformName} too: its ${setsWord(c)} and ads stop delivering straight away. Its results here are removed as well. This can't be undone.`
         : "This removes the campaign with its results and creative links. This can't be undone.",
-      confirmLabel: live ? "Delete here and on Meta" : "Delete",
+      confirmLabel: live ? `Delete here and on ${platformName}` : "Delete",
       danger: true,
     });
     if (!ok) return;
     try {
       await api.deleteCampaign(c.id);
-      toast.success(live ? "Campaign deleted here and on Meta" : "Campaign deleted");
+      toast.success(live ? `Campaign deleted here and on ${platformName}` : "Campaign deleted");
       router.push("/campaigns");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Delete failed");
@@ -205,7 +207,7 @@ export default function CampaignDetailPage() {
               <span aria-hidden="true" className={cn("relative h-5 w-[34px] flex-none rounded-full transition-colors", c.status === "ACTIVE" ? "bg-brand" : "bg-line-2")}>
                 <span className={cn("absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,.2)] transition-transform", c.status === "ACTIVE" && "translate-x-[14px]")} />
               </span>
-              {c.status === "ACTIVE" ? "Pause" : live && c.status === "PAUSED" ? "Resume on Meta" : "Resume"}
+              {c.status === "ACTIVE" ? "Pause" : live && c.status === "PAUSED" ? `Resume on ${platformName}` : "Resume"}
             </Button>
             <Button variant="secondary" icon={<Copy size={16} />} onClick={() => setDuplicateOpen(true)} disabled={!canEdit} title={canEdit ? undefined : access.why("edit")}>
               Duplicate
@@ -217,8 +219,8 @@ export default function CampaignDetailPage() {
                 icon={<ExternalLink size={16} />}
                 target="_blank"
                 rel="noopener noreferrer"
-                title="Open in Meta Ads Manager"
-                aria-label="Open in Meta Ads Manager"
+                title={`Open in ${platformName} Ads Manager`}
+                aria-label={`Open in ${platformName} Ads Manager`}
                 className="max-[1279px]:w-10 max-[1279px]:px-0"
               >
                 <span className="max-[1279px]:hidden">Ads Manager</span>

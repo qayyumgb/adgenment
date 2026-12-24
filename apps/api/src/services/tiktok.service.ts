@@ -43,6 +43,9 @@ export interface TikTokCampaign {
   status?: string;
 }
 
+/** Which kind of object a change is for. */
+export type TikTokLevel = "campaign" | "adgroup" | "ad";
+
 /** An ad group from /adgroup/get/ (or /smart_plus/adgroup/get/). */
 export interface TikTokAdGroup {
   adgroup_id: string;
@@ -391,16 +394,65 @@ class TikTokAdsService {
   }
 
   /* ───────────────────────────────── */
-  /* Mutations (not used yet: phase 2) */
+  /* Changes (phase 2: manage)         */
   /* ───────────────────────────────── */
 
-  async updateCampaignStatus(accessToken: string, advertiserId: string, campaignId: string, status: "ENABLE" | "DISABLE" | "DELETE"): Promise<{ campaign_id: string }> {
-    await this.tiktokFetch<TikTokEnvelope<unknown>>(`${API}/campaign/status/update/`, {
+  /**
+   * Switch a campaign, ad group or ad on (ENABLE) or off (DISABLE), or delete it.
+   * Upgraded Smart+ campaigns take the same change on their /smart_plus/ twins.
+   */
+  async setStatus(
+    accessToken: string,
+    advertiserId: string,
+    level: TikTokLevel,
+    id: string,
+    status: "ENABLE" | "DISABLE" | "DELETE",
+    smartPlus = false
+  ): Promise<void> {
+    const key = level === "campaign" ? "campaign_ids" : level === "adgroup" ? "adgroup_ids" : smartPlus ? "smart_plus_ad_ids" : "ad_ids";
+    await this.post(`${smartPlus ? "/smart_plus" : ""}/${level}/status/update/`, accessToken, { advertiser_id: advertiserId, [key]: [id], operation_status: status });
+  }
+
+  /** A campaign's budget (its daily or total amount, in the advertiser's currency) or name. */
+  async updateCampaign(accessToken: string, advertiserId: string, campaignId: string, change: { budget?: number; name?: string }, smartPlus = false): Promise<void> {
+    await this.post(`${smartPlus ? "/smart_plus" : ""}/campaign/update/`, accessToken, {
+      advertiser_id: advertiserId,
+      campaign_id: campaignId,
+      ...(change.budget !== undefined ? { budget: change.budget } : {}),
+      ...(change.name !== undefined ? { campaign_name: change.name } : {}),
+    });
+  }
+
+  /**
+   * An ad group's budget or schedule. Times are "YYYY-MM-DD HH:MM:SS" (UTC).
+   * No end time → runs from its start with no end (SCHEDULE_FROM_NOW).
+   */
+  async updateAdGroup(
+    accessToken: string,
+    advertiserId: string,
+    adgroupId: string,
+    change: { budget?: number; schedule?: { start: string; end: string | null } },
+    smartPlus = false
+  ): Promise<void> {
+    const s = change.schedule;
+    await this.post(`${smartPlus ? "/smart_plus" : ""}/adgroup/update/`, accessToken, {
+      advertiser_id: advertiserId,
+      adgroup_id: adgroupId,
+      ...(change.budget !== undefined ? { budget: change.budget } : {}),
+      ...(s
+        ? s.end
+          ? { schedule_type: "SCHEDULE_START_END", schedule_start_time: s.start, schedule_end_time: s.end }
+          : { schedule_type: "SCHEDULE_FROM_NOW", schedule_start_time: s.start }
+        : {}),
+    });
+  }
+
+  private async post(path: string, accessToken: string, body: Record<string, unknown>): Promise<void> {
+    await this.tiktokFetch<TikTokEnvelope<unknown>>(`${API}${path}`, {
       method: "POST",
       headers: { "Access-Token": accessToken, "content-type": "application/json" },
-      body: JSON.stringify({ advertiser_id: advertiserId, campaign_ids: [campaignId], operation_status: status }),
+      body: JSON.stringify(body),
     });
-    return { campaign_id: campaignId };
   }
 
   /* ───────────────────────────────── */

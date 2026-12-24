@@ -342,6 +342,26 @@ function mapTikTokStatus(operation: string, secondary?: string): CampaignStatus 
   return "DRAFT";
 }
 
+/**
+ * TikTok's delivery state (secondary_status) in the words the campaign page
+ * reads (Meta's): its own switch off → PAUSED, its campaign or ad group off →
+ * CAMPAIGN_PAUSED / ADSET_PAUSED, in review, rejected, billing. Anything else
+ * stays as TikTok says it (the page then goes by our status).
+ */
+export function tiktokEffective(operation: string | undefined, secondary: string | undefined): string | null {
+  const s = (secondary ?? "").toUpperCase();
+  if ((/DELETE/.test(s) && !/NOT_DELETE/.test(s)) || operation === "DELETE") return "DELETED";
+  if (operation === "DISABLE") return "PAUSED";
+  if (/CAMPAIGN_DISABLE/.test(s)) return "CAMPAIGN_PAUSED";
+  if (/ADGROUP_DISABLE/.test(s)) return "ADSET_PAUSED";
+  if (/_STATUS_DISABLE$/.test(s)) return "PAUSED";
+  if (/AUDIT_DENY/.test(s)) return "DISAPPROVED";
+  if (/AUDIT|CONTRACT_PENDING/.test(s)) return "PENDING_REVIEW";
+  if (/BALANCE_EXCEED/.test(s)) return "PENDING_BILLING_INFO";
+  if (/DELIVERY_OK/.test(s)) return "ACTIVE";
+  return secondary ?? null;
+}
+
 const DAY_MS = 86_400_000;
 /** Goals whose TikTok "conversion" is a sale, lead or install (counted as conversions). */
 const TIKTOK_CONVERSION_GOALS = new Set(["APP_PROMOTION", "APP_INSTALL", "LEAD_GENERATION", "WEB_CONVERSIONS", "CONVERSIONS", "PRODUCT_SALES", "CATALOG_SALES", "SHOP_PURCHASES"]);
@@ -1038,13 +1058,23 @@ class SyncService {
     let ads = await tiktokService.getAds(token, adv);
     // Upgraded Smart+ campaigns list their ad groups and ads separately. Best-effort.
     const bare = campaigns.filter((c) => !adGroups.some((g) => g.campaign_id === c.campaign_id) && !/DELETE/.test(c.secondary_status ?? "")).map((c) => c.campaign_id);
+    let smartPlus: string[] | null = null;
     if (bare.length) {
       const [g, a] = await Promise.all([
-        tiktokService.getSmartPlusAdGroups(token, adv, bare).catch(() => []),
+        tiktokService.getSmartPlusAdGroups(token, adv, bare).catch(() => null),
         tiktokService.getSmartPlusAds(token, adv, bare).catch(() => []),
       ]);
-      adGroups = [...adGroups, ...g];
+      adGroups = [...adGroups, ...(g ?? [])];
       ads = [...ads, ...a];
+      // Smart+ campaigns take changes on /smart_plus/ (kept as it was when the list didn't load).
+      if (g) smartPlus = [...new Set(g.map((x) => x.campaign_id))];
+    } else smartPlus = [];
+    if (smartPlus) {
+      const meta = (adAccount.metadata && typeof adAccount.metadata === "object" && !Array.isArray(adAccount.metadata) ? adAccount.metadata : {}) as Record<string, unknown>;
+      const before = Array.isArray(meta.tiktokSmartPlus) ? (meta.tiktokSmartPlus as string[]) : [];
+      if (before.length !== smartPlus.length || smartPlus.some((id) => !before.includes(id))) {
+        await prisma.adAccount.update({ where: { id: adAccount.id }, data: { metadata: { ...meta, tiktokSmartPlus: smartPlus } as Prisma.InputJsonValue } });
+      }
     }
 
     const idMap: Record<string, string> = {}; // TikTok campaign id → ours
@@ -1086,7 +1116,7 @@ class SyncService {
       const data = {
         name: g.adgroup_name || `Ad group ${g.adgroup_id}`,
         status: mapTikTokStatus(g.operation_status ?? "", g.secondary_status),
-        effectiveStatus: g.secondary_status ?? null,
+        effectiveStatus: tiktokEffective(g.operation_status, g.secondary_status),
         dailyBudget: hasBudget && budget.type === "DAILY" ? new Prisma.Decimal(budget.amount.toFixed(2)) : null,
         lifetimeBudget: hasBudget && budget.type === "LIFETIME" ? new Prisma.Decimal(budget.amount.toFixed(2)) : null,
         optimizationGoal: g.optimization_goal ?? null,
@@ -1120,7 +1150,7 @@ class SyncService {
         campaignId: idMap[a.campaign_id],
         name: a.ad_name || `Ad ${a.ad_id}`,
         status: mapTikTokStatus(a.operation_status ?? "", a.secondary_status),
-        effectiveStatus: a.secondary_status ?? null,
+        effectiveStatus: tiktokEffective(a.operation_status, a.secondary_status),
         format,
         imageUrl: (a.video_id && covers.get(a.video_id)) || (a.image_ids?.[0] && images.get(a.image_ids[0])) || null,
         headline: null,

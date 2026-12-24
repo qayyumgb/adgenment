@@ -25,8 +25,8 @@ function resultOf(s: CampaignAdSet, objective: string | null | undefined) {
 /**
  * Campaign detail ad sets and ads (plan B4, guide §5.3): the ad-set grid and
  * ad tiles on Overview, one card per ad set on the Ad sets tab, and every ad
- * on the Ads tab. Meta only; other platforms and unpublished campaigns get
- * an honest empty state.
+ * on the Ads tab. Meta and TikTok (its ad groups are our ad sets); other
+ * platforms and unpublished campaigns get an honest empty state.
  */
 
 const roasText = (v: number | null) => (v === null ? "—" : `${v.toFixed(2)}x`);
@@ -43,7 +43,7 @@ export function StructureEmpty({ campaign: c, kind, onSynced }: { campaign: Camp
   const [syncing, setSyncing] = useState(false);
   const icon = kind === "adsets" ? <Layers size={22} /> : <ImageIcon size={22} />;
   const what = kind === "adsets" ? "Ad sets" : "Ads";
-  if (c.platform !== "META") {
+  if (c.platform !== "META" && c.platform !== "TIKTOK") {
     const name = PLATFORM_META[c.platform as PlatformKey]?.name ?? c.platform;
     return <EmptyState icon={icon} title={`${what} for ${name} aren’t synced yet`} body={`Advertix syncs Meta ad sets and ads first. ${name} campaigns show their campaign-level results for now.`} />;
   }
@@ -51,11 +51,13 @@ export function StructureEmpty({ campaign: c, kind, onSynced }: { campaign: Camp
     if (kind === "ads") return <DraftAds campaign={c} icon={icon} />;
     return <EmptyState icon={icon} title="Publish to see ad sets and ads" body="Once this campaign is on Meta, its ad sets and ads show up here with their results." />;
   }
+  const where = platformWord(c.platform);
   const sync = async () => {
     setSyncing(true);
     try {
-      await api.syncMeta();
-      toast.success("Synced with Meta");
+      if (c.platform === "META") await api.syncMeta();
+      else await api.syncAdAccount(c.adAccountId);
+      toast.success(`Synced with ${where}`);
       onSynced();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Sync failed");
@@ -67,7 +69,7 @@ export function StructureEmpty({ campaign: c, kind, onSynced }: { campaign: Camp
     <EmptyState
       icon={icon}
       title={`${what} show up after the next sync`}
-      body="Advertix pulls ad sets, ads and their daily results with every Meta sync. Run one now to bring this campaign’s in."
+      body={`Advertix pulls ${c.platform === "TIKTOK" ? "ad groups" : "ad sets"}, ads and their daily results with every ${where} sync. Run one now to bring this campaign’s in.`}
       action={
         <Button variant="secondary" icon={<RefreshCw size={16} className={syncing ? "animate-spin motion-reduce:animate-none" : undefined} />} onClick={sync} disabled={syncing}>
           {syncing ? "Syncing…" : "Sync now"}
@@ -281,7 +283,7 @@ export function AdSetsTab({ campaign: c, st, onSynced }: { campaign: Campaign; s
   return (
     <div className="flex flex-col gap-4">
       {data.campaignBudget && (
-        <p className="text-[13px] text-ink-2">This campaign shares one budget across its ad sets (campaign budget). Change it in Settings; Meta spreads it to the ad sets doing best.</p>
+        <p className="text-[13px] text-ink-2">This campaign shares one budget across its {c.platform === "TIKTOK" ? "ad groups" : "ad sets"} (campaign budget). Change it in Settings; {platformWord(c.platform)} spreads it to the ones doing best.</p>
       )}
       {sets.map((s) => {
         const l = deliveryLabel(s);
@@ -338,7 +340,7 @@ export function AdSetsTab({ campaign: c, st, onSynced }: { campaign: Campaign; s
           </Card>
         );
       })}
-      <p className="text-xs text-ink-3">Results cover the last {data.days} days. Pausing or changing a budget here changes it on Meta; Undo is in the Change log for 7 days.</p>
+      <p className="text-xs text-ink-3">Results cover the last {data.days} days. Pausing or changing a budget here changes it on {platformWord(c.platform)}; Undo is in the Change log for 7 days.</p>
       <AdSetBudgetDialog adSet={budgetFor} currency={currency} minDailyBudget={c.adAccount?.minDailyBudget ?? null} onClose={() => setBudgetFor(null)} onSave={st.setAdSetBudget} />
     </div>
   );

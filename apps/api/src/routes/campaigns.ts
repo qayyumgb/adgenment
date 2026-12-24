@@ -15,8 +15,8 @@ import { isMetaError, isNetworkError, friendlyMetaError } from "../lib/meta-erro
 import { changeLog } from "../services/change-log.service";
 import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
-import { metaEndTime, metaStartTime } from "../lib/schedule-time";
-import { datesAdSet } from "../services/campaign-actions.service";
+import { metaEndTime, metaStartTime, tiktokSchedule } from "../lib/schedule-time";
+import { ActionError, canChange, datesAdSet, deleteOnTikTok, editOnTikTok, platformName, setTikTokCampaignStatus, statusBlocker } from "../services/campaign-actions.service";
 
 /** Pull a just-published / launched campaign's ad sets and ads (B4). Never blocks the response. */
 function refreshStructure(campaignId: string) {
@@ -555,6 +555,51 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
           .status(friendly.status)
           .json({ error: friendly.message, detail: friendly.detail });
       }
+    } else if (existing.platform === "TIKTOK" && existing.externalId) {
+      // TikTok (phase 2), pushed first like Meta: name and budget live on the
+      // campaign, dates on its ad group, and the switch on the campaign.
+      const blocker = statusBlocker(existing);
+      if (blocker) return res.status(409).json({ error: blocker });
+      const budgetChanged = budget !== undefined && Number(budget) !== Number(existing.budget);
+      const startChanged = startDate !== undefined && parseDate(startDate)?.getTime() !== existing.startDate?.getTime();
+      const endChanged = endDate !== undefined && parseDate(endDate)?.getTime() !== existing.endDate?.getTime();
+      const targetingChanged =
+        targeting !== undefined && targeting !== null && JSON.stringify(targeting) !== JSON.stringify(existing.targeting ?? null);
+      if (targetingChanged) return res.status(409).json({ error: "Advertix can change audiences on Meta only for now. Change this one in TikTok Ads Manager." });
+      if (isBudgetType(budgetType) && budgetType !== existing.budgetType) {
+        return res.status(409).json({ error: "TikTok can't switch a campaign between a daily and a total budget." });
+      }
+      if (budgetChanged && !(Number(existing.budget) > 0)) {
+        return res.status(409).json({ error: "This campaign's budget is set on its ad groups. Change it per ad group in the Ad sets tab." });
+      }
+      let schedule: { adGroupId: string; start: string; end: string | null } | undefined;
+      if (startChanged || endChanged) {
+        const d = await datesAdSet(existing, "dates");
+        if ("blocker" in d) return res.status(409).json({ error: d.blocker });
+        const group = await prisma.adSet.findFirst({ where: { campaignId: existing.id, externalId: d.adSetId }, select: { startTime: true, endTime: true } });
+        // The ad group's own start goes back as it is unless it's the one changing.
+        const from = startChanged ? parseDate(startDate) : (group?.startTime ?? existing.startDate);
+        const to = endChanged ? parseDate(endDate) : (group?.endTime ?? null);
+        schedule = { adGroupId: d.adSetId, ...tiktokSchedule(from, to, existing.adAccount.timezone) };
+      }
+      try {
+        await editOnTikTok(existing, {
+          name: typeof data.name === "string" && data.name !== existing.name ? data.name : undefined,
+          budget: budgetChanged ? Number(budget) : undefined,
+          status: status === "ACTIVE" || status === "PAUSED" ? status : undefined,
+          schedule,
+        });
+      } catch (err) {
+        if (err instanceof ActionError) return res.status(err.status).json({ error: err.message });
+        throw err;
+      }
+      if (schedule) {
+        const at = (s: string) => new Date(`${s.replace(" ", "T")}Z`);
+        await prisma.adSet.updateMany({
+          where: { campaignId: existing.id, externalId: schedule.adGroupId },
+          data: { ...(startChanged ? { startTime: at(schedule.start) } : {}), ...(endChanged ? { endTime: schedule.end ? at(schedule.end) : null } : {}) },
+        });
+      }
     }
 
     const updated = await prisma.campaign.update({
@@ -564,7 +609,7 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
     await changeLog.recordCampaignUpdate(
       existing,
       updated,
-      { actorType: "USER", userId: req.dbUserId, platformPushed: existing.platform === "META" && Boolean(existing.externalId) },
+      { actorType: "USER", userId: req.dbUserId, platformPushed: canChange(existing.platform) && Boolean(existing.externalId) },
       { clientId: existing.adAccount.clientId, currency: existing.adAccount.currency }
     );
     res.json(updated);
@@ -717,6 +762,17 @@ router.delete(
             );
           }
         }
+      } else if (existing.platform === "TIKTOK" && existing.externalId) {
+        // Deleted on TikTok first (its ad groups and ads go with it); left there, the next sync would bring it back.
+        try {
+          await deleteOnTikTok(existing);
+        } catch (err) {
+          if (req.query.force !== "true") {
+            const e = err instanceof ActionError ? err : new ActionError(502, "Couldn't delete this campaign on TikTok, so it wasn't deleted here either.");
+            return res.status(e.status).json({ error: e.message, canForce: true });
+          }
+          console.warn(`[campaigns/delete] FORCED local delete of ${existing.id}; TikTok campaign ${existing.externalId} still exists`);
+        }
       }
 
       await prisma.campaign.delete({ where: { id: existing.id } });
@@ -729,7 +785,7 @@ router.delete(
         userId: req.dbUserId,
         action: "campaign.delete",
         before: { id: existing.id, name: existing.name, platform: existing.platform, externalId: existing.externalId },
-        platformPushed: existing.platform === "META" && Boolean(existing.externalId),
+        platformPushed: canChange(existing.platform) && Boolean(existing.externalId),
       });
       res.json({ success: true });
     } catch (err) {
@@ -1593,13 +1649,41 @@ router.post(
       if (!campaign.externalId) {
         return res
           .status(400)
-          .json({ error: "Campaign is not published to Meta yet" });
+          .json({ error: `Campaign is not published to ${platformName(campaign.platform)} yet` });
       }
 
       const target =
         (req.body?.status as "ACTIVE" | "PAUSED" | undefined) ?? "ACTIVE";
       if (target !== "ACTIVE" && target !== "PAUSED") {
         return res.status(400).json({ error: "status must be ACTIVE or PAUSED" });
+      }
+
+      if (campaign.platform !== "META") {
+        // TikTok (phase 2): the campaign's switch. Its ad groups and ads keep their own.
+        const blocker = statusBlocker(campaign);
+        if (blocker) return res.status(409).json({ error: blocker });
+        try {
+          await setTikTokCampaignStatus(campaign, target);
+        } catch (err) {
+          if (err instanceof ActionError) return res.status(err.status).json({ error: err.message });
+          throw err;
+        }
+        const updated = await prisma.campaign.update({ where: { id: campaign.id }, data: { status: target } });
+        if (campaign.status !== target) {
+          await changeLog.record({
+            workspaceId: workspace.id,
+            campaignId: campaign.id,
+            campaignName: campaign.name,
+            clientId: campaign.adAccount.clientId,
+            actorType: "USER",
+            userId: req.dbUserId,
+            action: "campaign.status",
+            before: { status: campaign.status },
+            after: { status: target },
+            platformPushed: true,
+          });
+        }
+        return res.json({ success: true, campaign: updated });
       }
 
       const token = metaService.decryptToken(campaign.adAccount.accessToken);

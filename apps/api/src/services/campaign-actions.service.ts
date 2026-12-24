@@ -5,7 +5,7 @@
  * first and only then write locally, so our row never claims a change the
  * platform rejected.
  *
- * Meta only for now: Google, TikTok and LinkedIn are read-only syncs.
+ * Meta and TikTok (phase 2): Google and LinkedIn are read-only syncs.
  */
 
 import { Prisma, type Ad, type AdAccount, type AdSet, type Campaign } from "@prisma/client";
@@ -13,6 +13,8 @@ import { prisma } from "../lib/prisma";
 import { metaService, type MetaScheduleBlock } from "./meta.service";
 import { friendlyMetaError, isMetaError } from "../lib/meta-errors";
 import { noteMetaWrite } from "./meta-security.service";
+import { tiktokService, type TikTokLevel } from "./tiktok.service";
+import { decryptToken } from "../lib/crypto";
 
 export type CampaignWithAccount = Campaign & { adAccount: AdAccount };
 
@@ -28,13 +30,100 @@ export class ActionError extends Error {
   }
 }
 
+const PLATFORM_NAME: Record<string, string> = { META: "Meta", TIKTOK: "TikTok", GOOGLE: "Google Ads", LINKEDIN: "LinkedIn" };
+/** The platform in words: "Meta", "TikTok". */
+export const platformName = (p: string) => PLATFORM_NAME[p] ?? p;
+/** Platforms Advertix makes changes on; the rest are read-only syncs. */
+export const canChange = (platform: string) => platform === "META" || platform === "TIKTOK";
+/** What the platform calls an ad set. */
+const setWord = (c: { platform: string }) => (c.platform === "TIKTOK" ? "ad group" : "ad set");
+
 /** Why Advertix can't change this campaign's status on the platform, or null if it can. */
 export function statusBlocker(c: CampaignWithAccount): string | null {
-  if (c.platform !== "META") return "Advertix can change campaigns on Meta only for now.";
-  if (!c.externalId) return "This campaign isn't live on Meta yet.";
+  if (!canChange(c.platform)) return "Advertix can change campaigns on Meta and TikTok only for now.";
+  if (!c.externalId) return `This campaign isn't live on ${platformName(c.platform)} yet.`;
   if (!c.adAccount.isActive) return "The ad account is disconnected. Reconnect it in Connections.";
   return null;
 }
+
+/* ── TikTok ──────────────────────────────────────────────────────────── */
+
+/** An Upgraded Smart+ campaign (sync notes them): its changes go to /smart_plus/. */
+export function isSmartPlus(c: CampaignWithAccount): boolean {
+  const m = c.adAccount.metadata;
+  if (!c.externalId || !m || typeof m !== "object" || Array.isArray(m)) return false;
+  const ids = (m as Record<string, unknown>).tiktokSmartPlus;
+  return Array.isArray(ids) && ids.includes(c.externalId);
+}
+
+/** A TikTok refusal in plain words. Nothing changed on TikTok when it refuses. */
+export function tiktokError(err: unknown): ActionError {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/\(code: NETWORK\)/.test(raw)) return new ActionError(502, "TikTok didn't respond. Nothing was changed, so it's safe to try again.", raw);
+  const said = raw.replace(/^TikTok API:\s*/, "").replace(/\s*\((code|status): [^)]*\)\s*$/, "").trim().replace(/\.$/, "");
+  if (/access.?token|authori[sz]/i.test(said)) return new ActionError(409, "Advertix lost access to this TikTok account. Reconnect it in Connections.", raw);
+  if (/too many|too frequent|rate.?limit|\bqps\b/i.test(said)) return new ActionError(502, "TikTok is busy right now. Nothing was changed. Try again in a minute.", raw);
+  return new ActionError(400, `TikTok didn't accept this change: ${said || "it gave no reason"}. Nothing was changed.`, raw);
+}
+
+type TikTokCall = (token: string, advertiserId: string, smartPlus: boolean) => Promise<void>;
+
+/** One change on TikTok for this campaign's advertiser. */
+async function onTikTok(c: CampaignWithAccount, what: string, call: TikTokCall): Promise<void> {
+  try {
+    await call(decryptToken(c.adAccount.accessToken), c.adAccount.accountId, isSmartPlus(c));
+  } catch (err) {
+    const e = tiktokError(err);
+    console.error(`[campaign-actions] TikTok ${what} failed: ${e.detail ?? e.message}`);
+    throw e;
+  }
+}
+
+const tiktokSwitch = (status: "ACTIVE" | "PAUSED") => (status === "ACTIVE" ? "ENABLE" : "DISABLE");
+const switchOn = (c: CampaignWithAccount, level: TikTokLevel, id: string, status: "ACTIVE" | "PAUSED") =>
+  onTikTok(c, `${level} ${id} → ${status}`, (t, adv, sp) => tiktokService.setStatus(t, adv, level, id, tiktokSwitch(status), sp));
+
+/**
+ * A campaign edit on TikTok (PUT /campaigns/:id): name and budget on the
+ * campaign, dates on its ad group, then the switch. Our row is written after.
+ */
+export async function editOnTikTok(
+  c: CampaignWithAccount,
+  e: { name?: string; budget?: number; status?: "ACTIVE" | "PAUSED"; schedule?: { adGroupId: string; start: string; end: string | null } }
+): Promise<void> {
+  await onTikTok(c, `edit ${c.id}`, async (t, adv, sp) => {
+    if (e.name !== undefined || e.budget !== undefined) await tiktokService.updateCampaign(t, adv, c.externalId!, { name: e.name, budget: e.budget }, sp);
+    if (e.schedule) await tiktokService.updateAdGroup(t, adv, e.schedule.adGroupId, { schedule: { start: e.schedule.start, end: e.schedule.end } }, sp);
+    if (e.status) await tiktokService.setStatus(t, adv, "campaign", c.externalId!, tiktokSwitch(e.status), sp);
+  });
+  if (e.status) await cascadeSwitch(c, e.status);
+}
+
+/** Turn the campaign on or off on TikTok (its ad groups and ads keep their own switches). */
+export async function setTikTokCampaignStatus(c: CampaignWithAccount, status: "ACTIVE" | "PAUSED"): Promise<void> {
+  await switchOn(c, "campaign", c.externalId!, status);
+  await cascadeSwitch(c, status);
+}
+
+/**
+ * How the campaign's ad groups and ads deliver now, until the next sync says
+ * exactly: off with the campaign, or back on with it (an ad under an ad group
+ * that's off stays off). Their own switches don't change.
+ */
+async function cascadeSwitch(c: CampaignWithAccount, status: "ACTIVE" | "PAUSED"): Promise<void> {
+  if (status === "PAUSED") {
+    await prisma.adSet.updateMany({ where: { campaignId: c.id, status: "ACTIVE" }, data: { status: "PAUSED", effectiveStatus: "CAMPAIGN_PAUSED" } });
+    await prisma.ad.updateMany({ where: { campaignId: c.id, status: "ACTIVE" }, data: { status: "PAUSED", effectiveStatus: "CAMPAIGN_PAUSED" } });
+    return;
+  }
+  await prisma.adSet.updateMany({ where: { campaignId: c.id, effectiveStatus: "CAMPAIGN_PAUSED" }, data: { status: "ACTIVE", effectiveStatus: "ACTIVE" } });
+  await prisma.ad.updateMany({ where: { campaignId: c.id, effectiveStatus: "CAMPAIGN_PAUSED", adSet: { status: "ACTIVE" } }, data: { status: "ACTIVE", effectiveStatus: "ACTIVE" } });
+  await prisma.ad.updateMany({ where: { campaignId: c.id, effectiveStatus: "CAMPAIGN_PAUSED" }, data: { effectiveStatus: "ADSET_PAUSED" } });
+}
+
+/** Delete the campaign on TikTok (its ad groups and ads go with it). */
+export const deleteOnTikTok = (c: CampaignWithAccount) =>
+  onTikTok(c, `delete ${c.id}`, (t, adv, sp) => tiktokService.setStatus(t, adv, "campaign", c.externalId!, "DELETE", sp));
 
 /** Why Advertix can't change this campaign's daily budget on the platform, or null if it can. */
 export function budgetBlocker(c: CampaignWithAccount): string | null {
@@ -45,7 +134,7 @@ export function budgetBlocker(c: CampaignWithAccount): string | null {
   // with a campaign budget (CBO) → we stored it, so it's on the campaign.
   // Otherwise each ad set has its own budget (Ad sets tab).
   if (!c.externalAdSetId && !(Number(c.budget) > 0)) {
-    return "This campaign's budget is set on its ad sets. Change it per ad set in the Ad sets tab.";
+    return `This campaign's budget is set on its ${setWord(c)}s. Change it per ${setWord(c)} in the Ad sets tab.`;
   }
   return null;
 }
@@ -67,8 +156,10 @@ export async function datesAdSet(c: CampaignWithAccount, what: "dates" | "audien
     take: 2,
   });
   if (sets.length === 1) return { adSetId: sets[0].externalId };
-  if (!sets.length) return { blocker: "Advertix hasn't loaded this campaign's ad set yet. Sync the account (Connections → Sync now) and try again." };
-  return { blocker: what === "ads" ? "This campaign has several ad sets. Add the ad to the one you want in Meta Ads Manager." : `This campaign has several ad sets, each with its own ${what}. Change them per ad set in Meta Ads Manager.` };
+  const word = setWord(c);
+  const where = `${platformName(c.platform)} Ads Manager`;
+  if (!sets.length) return { blocker: `Advertix hasn't loaded this campaign's ${word} yet. Sync the account (Connections → Sync now) and try again.` };
+  return { blocker: what === "ads" ? `This campaign has several ${word}s. Add the ad to the one you want in ${where}.` : `This campaign has several ${word}s, each with its own ${what}. Change them per ${word} in ${where}.` };
 }
 
 function platformError(err: unknown): ActionError {
@@ -89,9 +180,14 @@ export async function setDailyBudget(c: CampaignWithAccount, amount: number): Pr
   if (!Number.isFinite(amount) || amount <= 0) throw new ActionError(400, "Budget must be a positive number.");
   const min = c.adAccount.minDailyBudget;
   if (min && amount < min) {
-    throw new ActionError(400, `Meta's minimum daily budget for this account is ${min}.`);
+    throw new ActionError(400, `${platformName(c.platform)}'s minimum daily budget for this account is ${min}.`);
   }
 
+  if (c.platform === "TIKTOK") {
+    await onTikTok(c, `budget ${c.id} → ${amount}`, (t, adv, sp) => tiktokService.updateCampaign(t, adv, c.externalId!, { budget: amount }, sp));
+    await prisma.campaign.update({ where: { id: c.id }, data: { budget: new Prisma.Decimal(amount.toFixed(2)) } });
+    return;
+  }
   const token = metaService.decryptToken(c.adAccount.accessToken);
   try {
     if (c.externalAdSetId) {
@@ -122,6 +218,7 @@ export async function setDailyBudget(c: CampaignWithAccount, amount: number): Pr
 export function scheduleBlocker(c: CampaignWithAccount): string | null {
   const s = statusBlocker(c);
   if (s) return s;
+  if (c.platform !== "META") return "Smart hours works on Meta campaigns for now.";
   if (!c.externalAdSetId) return "This campaign wasn't published from Advertix, so set its hours on each ad set in Ads Manager.";
   if (c.budgetType !== "LIFETIME") return "Meta allows hour schedules only on a total (lifetime) budget.";
   return null;
@@ -158,6 +255,11 @@ export async function setAdSchedule(c: CampaignWithAccount, schedule: MetaSchedu
 export async function setName(c: CampaignWithAccount, name: string): Promise<void> {
   const blocker = statusBlocker(c);
   if (blocker) throw new ActionError(409, blocker);
+  if (c.platform === "TIKTOK") {
+    await onTikTok(c, `rename ${c.id}`, (t, adv, sp) => tiktokService.updateCampaign(t, adv, c.externalId!, { name }, sp));
+    await prisma.campaign.update({ where: { id: c.id }, data: { name } });
+    return;
+  }
   const token = metaService.decryptToken(c.adAccount.accessToken);
   try {
     await metaService.updateCampaign(token, c.externalId!, { name });
@@ -177,6 +279,11 @@ export async function setStatus(c: CampaignWithAccount, status: "ACTIVE" | "PAUS
   const blocker = statusBlocker(c);
   if (blocker) throw new ActionError(409, blocker);
 
+  if (c.platform === "TIKTOK") {
+    await setTikTokCampaignStatus(c, status);
+    await prisma.campaign.update({ where: { id: c.id }, data: { status } });
+    return;
+  }
   const token = metaService.decryptToken(c.adAccount.accessToken);
   try {
     await metaService.updateCampaign(token, c.externalId!, { status });
@@ -197,7 +304,7 @@ export async function setStatus(c: CampaignWithAccount, status: "ACTIVE" | "PAUS
   }
 }
 
-/* ── Ad sets and ads (plan B4, Meta) ─────────────────────────────────── */
+/* ── Ad sets and ads (plan B4; TikTok's ad groups are our ad sets) ───── */
 
 /**
  * The ad set's / ad's own on-off switch, which can differ from how it
@@ -214,10 +321,11 @@ export function ownStatus(row: { status: string; effectiveStatus: string | null 
 export function adSetBudgetBlocker(c: CampaignWithAccount, s: AdSet): string | null {
   const blocker = statusBlocker(c);
   if (blocker) return blocker;
-  if (s.status === "ENDED") return "This ad set has ended.";
+  const word = setWord(c);
+  if (s.status === "ENDED") return `This ${word} has ended.`;
   if (s.dailyBudget === null) {
-    if (s.lifetimeBudget !== null) return "This ad set has a lifetime budget. Change it in Meta Ads Manager.";
-    return "This campaign shares one budget across its ad sets. Change it on the campaign.";
+    if (s.lifetimeBudget !== null) return `This ${word} has a lifetime budget. Change it in ${platformName(c.platform)} Ads Manager.`;
+    return `This campaign shares one budget across its ${word}s. Change it on the campaign.`;
   }
   return null;
 }
@@ -226,25 +334,28 @@ export function adSetBudgetBlocker(c: CampaignWithAccount, s: AdSet): string | n
 export function childStatusBlocker(c: CampaignWithAccount, row: { status: string }): string | null {
   const blocker = statusBlocker(c);
   if (blocker) return blocker;
-  if (row.status === "ENDED") return "It has ended or was deleted on Meta.";
-  if (row.status === "DRAFT") return "Meta is still reviewing it, or it needs attention in Ads Manager.";
+  if (row.status === "ENDED") return `It has ended or was deleted on ${platformName(c.platform)}.`;
+  if (row.status === "DRAFT") return `${platformName(c.platform)} is still reviewing it, or it needs attention in Ads Manager.`;
   return null;
 }
 
 export async function setAdSetStatus(c: CampaignWithAccount, s: AdSet, status: "ACTIVE" | "PAUSED"): Promise<void> {
   const blocker = childStatusBlocker(c, s);
   if (blocker) throw new ActionError(409, blocker);
-  const token = metaService.decryptToken(c.adAccount.accessToken);
-  try {
-    await metaService.updateAdSet(token, s.externalId, { status });
-  } catch (err) {
-    const e = platformError(err);
-    await noteMetaWrite(c.adAccount, err);
-    console.error(`[campaign-actions] ad set ${s.id} → ${status} failed: ${e.detail ?? e.message}`);
-    throw e;
+  if (c.platform === "TIKTOK") await switchOn(c, "adgroup", s.externalId, status);
+  else {
+    const token = metaService.decryptToken(c.adAccount.accessToken);
+    try {
+      await metaService.updateAdSet(token, s.externalId, { status });
+    } catch (err) {
+      const e = platformError(err);
+      await noteMetaWrite(c.adAccount, err);
+      console.error(`[campaign-actions] ad set ${s.id} → ${status} failed: ${e.detail ?? e.message}`);
+      throw e;
+    }
+    // A write that worked clears an earlier Meta security-check flag.
+    await noteMetaWrite(c.adAccount, null);
   }
-  // A write that worked clears an earlier Meta security-check flag.
-  await noteMetaWrite(c.adAccount, null);
   // A resumed ad set still doesn't deliver while its campaign is paused.
   const effectiveStatus = status === "ACTIVE" && c.status !== "ACTIVE" ? "CAMPAIGN_PAUSED" : status;
   await prisma.adSet.update({ where: { id: s.id }, data: { status: effectiveStatus === status ? status : "PAUSED", effectiveStatus } });
@@ -255,18 +366,22 @@ export async function setAdSetDailyBudget(c: CampaignWithAccount, s: AdSet, amou
   if (blocker) throw new ActionError(409, blocker);
   if (!Number.isFinite(amount) || amount <= 0) throw new ActionError(400, "Budget must be a positive number.");
   const min = c.adAccount.minDailyBudget;
-  if (min && amount < min) throw new ActionError(400, `Meta's minimum daily budget for this account is ${min}.`);
-  const token = metaService.decryptToken(c.adAccount.accessToken);
-  try {
-    await metaService.updateAdSet(token, s.externalId, { dailyBudget: amount });
-  } catch (err) {
-    const e = platformError(err);
-    await noteMetaWrite(c.adAccount, err);
-    console.error(`[campaign-actions] ad set budget ${s.id} → ${amount} failed: ${e.detail ?? e.message}`);
-    throw e;
+  if (min && amount < min) throw new ActionError(400, `${platformName(c.platform)}'s minimum daily budget for this account is ${min}.`);
+  if (c.platform === "TIKTOK") {
+    await onTikTok(c, `ad group budget ${s.id} → ${amount}`, (t, adv, sp) => tiktokService.updateAdGroup(t, adv, s.externalId, { budget: amount }, sp));
+  } else {
+    const token = metaService.decryptToken(c.adAccount.accessToken);
+    try {
+      await metaService.updateAdSet(token, s.externalId, { dailyBudget: amount });
+    } catch (err) {
+      const e = platformError(err);
+      await noteMetaWrite(c.adAccount, err);
+      console.error(`[campaign-actions] ad set budget ${s.id} → ${amount} failed: ${e.detail ?? e.message}`);
+      throw e;
+    }
+    // A write that worked clears an earlier Meta security-check flag.
+    await noteMetaWrite(c.adAccount, null);
   }
-  // A write that worked clears an earlier Meta security-check flag.
-  await noteMetaWrite(c.adAccount, null);
   const value = new Prisma.Decimal(amount.toFixed(2));
   await prisma.adSet.update({ where: { id: s.id }, data: { dailyBudget: value } });
   // Advertix publishes one ad set per campaign and shows its budget as the campaign's.
@@ -276,17 +391,20 @@ export async function setAdSetDailyBudget(c: CampaignWithAccount, s: AdSet, amou
 export async function setAdStatus(c: CampaignWithAccount, ad: Ad, status: "ACTIVE" | "PAUSED"): Promise<void> {
   const blocker = childStatusBlocker(c, ad);
   if (blocker) throw new ActionError(409, blocker);
-  const token = metaService.decryptToken(c.adAccount.accessToken);
-  try {
-    await metaService.updateAdStatus(token, ad.externalId, status);
-  } catch (err) {
-    const e = platformError(err);
-    await noteMetaWrite(c.adAccount, err);
-    console.error(`[campaign-actions] ad ${ad.id} → ${status} failed: ${e.detail ?? e.message}`);
-    throw e;
+  if (c.platform === "TIKTOK") await switchOn(c, "ad", ad.externalId, status);
+  else {
+    const token = metaService.decryptToken(c.adAccount.accessToken);
+    try {
+      await metaService.updateAdStatus(token, ad.externalId, status);
+    } catch (err) {
+      const e = platformError(err);
+      await noteMetaWrite(c.adAccount, err);
+      console.error(`[campaign-actions] ad ${ad.id} → ${status} failed: ${e.detail ?? e.message}`);
+      throw e;
+    }
+    // A write that worked clears an earlier Meta security-check flag.
+    await noteMetaWrite(c.adAccount, null);
   }
-  // A write that worked clears an earlier Meta security-check flag.
-  await noteMetaWrite(c.adAccount, null);
   // A resumed ad still doesn't deliver while its ad set or campaign is off.
   const parent = await prisma.adSet.findUnique({ where: { id: ad.adSetId }, select: { status: true, effectiveStatus: true } });
   const effectiveStatus =

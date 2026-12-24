@@ -26,6 +26,7 @@ import { money } from "../lib/format";
 import { approvalContext } from "../lib/approval-context";
 import { internalRequest, type InternalResult } from "../lib/internal-request";
 import { allocatable } from "./allocator.service";
+import { canChange, platformName } from "./campaign-actions.service";
 import { notifyMembers } from "./notifications.service";
 
 export const APPROVAL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
@@ -128,7 +129,7 @@ async function evaluate(workspaceId: string, method: string, path: string, body:
         : await prisma.changeLog.findFirst({ where: { workspaceId, suggestionId: m[2], undoneAt: null }, orderBy: { createdAt: "desc" } });
     if (!e?.campaignId || e.undoneAt) return null;
     const c = await loadCampaign(workspaceId, e.campaignId);
-    if (!c || c.platform !== "META" || !c.externalId) return null;
+    if (!c || !canChange(c.platform) || !c.externalId) return null;
     const client = c.adAccount.client;
     const before = (e.before ?? {}) as Record<string, unknown>;
     const held = (reason: string): Held => ({ summary: `Undo: ${e.summary}`, reason, campaignId: c.id, campaignName: c.name, clientId: client?.id ?? null });
@@ -155,7 +156,7 @@ async function evaluate(workspaceId: string, method: string, path: string, body:
   if (!c) return null;
   const client = c.adAccount.client;
   const cur = c.adAccount.currency;
-  const live = c.platform === "META" && Boolean(c.externalId);
+  const live = canChange(c.platform) && Boolean(c.externalId);
   const held = (summary: string, reason: string): Held => ({ summary, reason, campaignId: c.id, campaignName: c.name, clientId: client?.id ?? null });
   const status = typeof body.status === "string" ? body.status : null;
 
@@ -171,7 +172,7 @@ async function evaluate(workspaceId: string, method: string, path: string, body:
     return client?.askFirst && live ? held("Add a new ad", askFirstReason(client.name)) : null;
   }
   if (method === "DELETE") {
-    return client?.askFirst && live ? held("Delete the campaign (on Meta too)", askFirstReason(client.name)) : null;
+    return client?.askFirst && live ? held(`Delete the campaign (on ${platformName(c.platform)} too)`, askFirstReason(client.name)) : null;
   }
   // Drafts and read-only platforms don't spend from Advertix: nothing to hold.
   if (!live) return null;

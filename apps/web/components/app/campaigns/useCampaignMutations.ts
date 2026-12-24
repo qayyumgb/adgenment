@@ -4,11 +4,18 @@ import { useState } from "react";
 import toast from "react-hot-toast";
 import { useApiClient, type Campaign, type CampaignStatus } from "@/lib/api";
 import { useConfirm } from "@/components/app/ui";
+import { platformWord } from "@/components/app/campaign/structure";
 
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : "That didn't work. Try again.");
 
-/** Live on Meta → changes must go to Meta (via /launch or PUT), not just our row. */
-export const isLiveOnMeta = (c: Campaign) => c.platform === "META" && Boolean(c.externalId);
+/** Platforms Advertix makes changes on (TikTok since phase 2). */
+const WRITABLE = new Set(["META", "TIKTOK"]);
+
+/** Live on Meta or TikTok → changes must go to the platform (via /launch or PUT), not just our row. */
+export const isLive = (c: Campaign) => WRITABLE.has(c.platform) && Boolean(c.externalId);
+
+/** What the platform calls its ad sets, plural: "ad sets", "ad groups". */
+export const setsWord = (c: Campaign) => (c.platform === "TIKTOK" ? "ad groups" : "ad sets");
 
 /**
  * A Meta campaign that was never published has nothing on Meta to start, so
@@ -17,11 +24,11 @@ export const isLiveOnMeta = (c: Campaign) => c.platform === "META" && Boolean(c.
 export const needsPublish = (c: Campaign) => c.platform === "META" && !c.externalId;
 
 /**
- * Google, TikTok and LinkedIn are read-only syncs: changing a synced campaign
- * there from Advertix would only change our copy (and the next sync would put
- * it back), so status and budget edits are offered for Meta and local drafts only.
+ * Google and LinkedIn are read-only syncs: changing a synced campaign there
+ * from Advertix would only change our copy (and the next sync would put it
+ * back), so status and budget edits are offered for Meta, TikTok and local drafts only.
  */
-export const isReadOnlySync = (c: Campaign) => c.platform !== "META" && Boolean(c.externalId);
+export const isReadOnlySync = (c: Campaign) => !WRITABLE.has(c.platform) && Boolean(c.externalId);
 
 /** Status toggles only make sense for running / paused campaigns that can actually change. */
 export const canToggle = (c: Campaign) =>
@@ -46,7 +53,7 @@ export function useCampaignMutations(onMutate: () => void) {
     });
 
   const setStatus = (c: Campaign, next: "ACTIVE" | "PAUSED") =>
-    isLiveOnMeta(c) ? api.launchCampaign(c.id, next) : api.updateCampaign(c.id, { status: next as CampaignStatus });
+    isLive(c) ? api.launchCampaign(c.id, next) : api.updateCampaign(c.id, { status: next as CampaignStatus });
 
   // Server-side copy (B5): a local draft; schedule dates already past are dropped.
   const duplicateOne = (c: Campaign) => api.duplicateCampaign(c.id);
@@ -87,7 +94,7 @@ export function useCampaignMutations(onMutate: () => void) {
       mark(c.id, true);
       try {
         await setStatus(c, next);
-        toast.success(`Campaign ${next === "ACTIVE" ? "resumed" : "paused"}${isLiveOnMeta(c) ? " on Meta" : ""}`);
+        toast.success(`Campaign ${next === "ACTIVE" ? "resumed" : "paused"}${isLive(c) ? ` on ${platformWord(c.platform)}` : ""}`);
         onMutate();
       } catch (err) {
         toast.error(errorText(err));
@@ -119,17 +126,17 @@ export function useCampaignMutations(onMutate: () => void) {
       // Say plainly that this reaches Meta: deleting a live campaign stops real spend.
       const ok = await confirm({
         title: `Delete “${c.name}”?`,
-        body: isLiveOnMeta(c)
-          ? "This deletes the campaign on Meta too: its ad sets and ads stop delivering straight away. Its results here are removed as well. This can't be undone."
+        body: isLive(c)
+          ? `This deletes the campaign on ${platformWord(c.platform)} too: its ${setsWord(c)} and ads stop delivering straight away. Its results here are removed as well. This can't be undone.`
           : "This removes the campaign with its results and creative links. This can't be undone.",
-        confirmLabel: isLiveOnMeta(c) ? "Delete here and on Meta" : "Delete",
+        confirmLabel: isLive(c) ? `Delete here and on ${platformWord(c.platform)}` : "Delete",
         danger: true,
       });
       if (!ok) return;
       mark(c.id, true);
       try {
         await api.deleteCampaign(c.id);
-        toast.success(isLiveOnMeta(c) ? "Campaign deleted here and on Meta" : "Campaign deleted");
+        toast.success(isLive(c) ? `Campaign deleted here and on ${platformWord(c.platform)}` : "Campaign deleted");
         onMutate();
       } catch (err) {
         toast.error(errorText(err));

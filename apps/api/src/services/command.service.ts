@@ -50,7 +50,7 @@ import type { Access } from "../lib/access";
 import { audienceLine } from "../lib/targeting";
 import { internalRequest } from "../lib/internal-request";
 import { aiService } from "./ai.service";
-import { budgetBlocker, datesAdSet, ownStatus, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
+import { budgetBlocker, datesAdSet, ownStatus, platformName, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
 import { cancel as withdrawApproval, decide as decideApproval, holdReason, requestCommandApproval } from "./approvals.service";
 import { approvalContext } from "../lib/approval-context";
 import { CREDIT_COST, CreditsError, chargeCredits, requireCredits } from "./credits.service";
@@ -331,7 +331,7 @@ You can only produce these actions:
 - create_campaign: make a new draft campaign on Meta, when they ask for a new campaign ("create a campaign called Winter Sale", "launch a new campaign for…"). campaignName: its name, if they give one, else "". goal: "traffic" (website visits), "sales", "leads", "awareness" or "engagement" (messages, calls, Page likes, reactions) when they say what it's for, else "".
 Never ask whether to create something they described or named that isn't listed: return the create action (or leave the ref empty with the name in creativeName or audienceName), and Advertix asks the person itself. Any change can be made later instead of now ("resume it at 1:10 AM", "pause /X tonight at 11", "set it to $80 a day tomorrow at 9"): runTime is the time of day as HH:MM in 24 hours, on the person's clock given in <now>, and runDate is the day (YYYY-MM-DD) counted from <now>'s date (not <today>), or null for <now>'s date. Both empty ("" and null) means straight away. If they give a day but no time for a change ("resume it on Friday"), ask what time. This is about when Advertix makes the change; a campaign's own start and end dates are update_schedule's startDate and endDate, as before. A create action goes before the actions that use what it makes. Those actions leave that ref empty, and for a new campaign use the same campaignName. Amounts and dates for a new campaign go on update_budget and update_schedule actions with its campaignName, as for any campaign.
 
-<campaigns> lists the campaigns this person can change, each with a label like [C1]. Campaigns they picked with "/" appear in the command as "/Name [C1]". <creatives> lists their creatives with labels like [R1]; ones picked with "@" appear as "@Name [R1]". <audiences> lists their saved audiences with labels like [A1]; ones picked with "#" appear as "#Name [A1]". People also name things in their own words: lower case, typos, part of the name, or with extra words such as "the", "campaign", "ads", "video" or the platform ("on Meta", "on Facebook"). Find what they mean in the lists and use its label as campaignRef, creativeRef or audienceRef; use the platform they mention to tell campaigns apart. Advertix shows the person what was matched before anything runs, so don't ask when one clearly fits. If two or more fit equally, ask which one, naming them. If none fits, put just the name words in campaignName, creativeName or audienceName (without "the", "campaign" or the platform) and leave the ref empty.
+<campaigns> lists the campaigns this person can change, each with a label like [C1]. Campaigns they picked with "/" appear in the command as "/Name [C1]". <creatives> lists their creatives with labels like [R1]; ones picked with "@" appear as "@Name [R1]". <audiences> lists their saved audiences with labels like [A1]; ones picked with "#" appear as "#Name [A1]". People also name things in their own words: lower case, typos, part of the name, or with extra words such as "the", "campaign", "ads", "video" or the platform ("on Meta", "on Facebook", "on TikTok"). Find what they mean in the lists and use its label as campaignRef, creativeRef or audienceRef; use the platform they mention to tell campaigns apart. Advertix shows the person what was matched before anything runs, so don't ask when one clearly fits. If two or more fit equally, ask which one, naming them. If none fits, put just the name words in campaignName, creativeName or audienceName (without "the", "campaign" or the platform) and leave the ref empty.
 
 Add update_budget only when they give a budget (an amount, or a change such as "raise it by 20%"); ages, audience sizes and other numbers aren't budgets. Make one action per campaign per change: "pause A and B" is two actions; a new budget and a new end date for one campaign is two actions. "Launch A with @X and #Y at $50 a day from 1 Jan" is update_budget and update_schedule for A, then launch_campaign for A with creativeRef and audienceRef; the launch goes after the other changes to the same campaign. Text fields an action doesn't use are empty strings (""), and so is goal; budgetMode, amount, period and dates it doesn't use are null; keepPaused is false unless asked.
 
@@ -1206,8 +1206,8 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
       const days = daysBetween(from, end) + 1;
       it.lines.push(`About ${money(Number(c.budget) * days, cur)} at ${money(Number(c.budget), cur)} a day until then.`);
     }
-    if (end && c.budgetType === "LIFETIME" && !draft) it.notes.push("It has a total budget, so Meta spreads what's left over the new dates.");
-    if (end && c.status === "ENDED" && fromEnd && fromEnd < today) it.notes.push(`It ended on ${niceDay(fromEnd)}. If it's switched on in Meta, a later end date starts it spending again straight away.`);
+    if (end && c.budgetType === "LIFETIME" && !draft) it.notes.push(`It has a total budget, so ${platformName(c.platform)} spreads what's left over the new dates.`);
+    if (end && c.status === "ENDED" && fromEnd && fromEnd < today) it.notes.push(`It ended on ${niceDay(fromEnd)}. If it's switched on in ${platformName(c.platform)}, a later end date starts it spending again straight away.`);
     if (draft) it.notes.push(draftNote);
     it.before = { startDate: fromStart, endDate: fromEnd };
     it.after = { startDate: startDay ?? fromStart, endDate: end ?? fromEnd };
@@ -2249,13 +2249,13 @@ export async function undoCommand(access: Access, user: User, id: string) {
         else if (ymd(c.startDate) !== it.after.startDate || ymd(c.endDate) !== it.after.endDate) u.problems.push(changed);
         const body: Record<string, unknown> = {};
         if (bStart !== it.after.startDate) {
-          if (!bStart) u.problems.push("It had no start date before; change it in Meta Ads Manager.");
+          if (!bStart) u.problems.push(`It had no start date before; change it in ${platformName(c.platform)} Ads Manager.`);
           else if (bStart < localDay(c.adAccount.timezone)) u.problems.push("The old start date is in the past now.");
           else body.startDate = bStart;
           if (bStart) u.lines.push(`Start: back to ${niceDay(bStart)}`);
         }
         if (bEnd !== it.after.endDate) {
-          if (!bEnd) u.problems.push("It had no end date before. Remove the end date in Meta Ads Manager.");
+          if (!bEnd) u.problems.push(`It had no end date before. Remove the end date in ${platformName(c.platform)} Ads Manager.`);
           else if (bEnd < localDay(c.adAccount.timezone)) u.problems.push("The old end date has passed. Pause the campaign instead.");
           else body.endDate = bEnd;
           if (bEnd) u.lines.push(`End: back to ${niceDay(bEnd)}`);

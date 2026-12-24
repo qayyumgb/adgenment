@@ -440,7 +440,7 @@ export default function CommandPage() {
             <div className="flex flex-col gap-2 rounded-card border border-line bg-surface px-4 py-3.5" aria-live="polite">
               <span className="text-sm text-ink-2">You asked: “{current.text}”</span>
               <span className="text-[15px] [text-wrap:pretty]">{current.question}</span>
-              <span className="text-sm text-ink-2">For now, Command can pause, resume, launch and duplicate Meta campaigns, change their budgets, dates and audiences, add creatives, and make new creatives, audiences and draft campaigns.</span>
+              <span className="text-sm text-ink-2">For now, Command can pause and resume Meta and TikTok campaigns and change their budgets and dates. On Meta it can also launch and duplicate campaigns, change audiences, add creatives, and make new creatives, audiences and draft campaigns.</span>
               {current.mine && current.gap === "unsupported" && <AskForThis cmd={current} onDone={(c) => setCurrent((x) => (x?.id === c.id ? c : x))} className="mt-1 border-t border-line pt-3" />}
             </div>
           )}
@@ -496,7 +496,7 @@ export default function CommandPage() {
             placeholder={asking ? "Type your answer…" : "e.g. Pause /Winter Sale, or launch /Spring Promo with @Banner"}
           />
           <p className="m-0 text-xs text-ink-3 max-[599px]:hidden">
-            Type <kbd className="rounded border border-line-2 px-1 font-sans">/</kbd> for a campaign, <kbd className="rounded border border-line-2 px-1 font-sans">@</kbd> for a creative, <kbd className="rounded border border-line-2 px-1 font-sans">#</kbd> for an audience · Ask for a new ad or audience and Advertix makes it with AI · Enter to send · Each new command uses 1 AI credit · Meta campaigns for now
+            Type <kbd className="rounded border border-line-2 px-1 font-sans">/</kbd> for a campaign, <kbd className="rounded border border-line-2 px-1 font-sans">@</kbd> for a creative, <kbd className="rounded border border-line-2 px-1 font-sans">#</kbd> for an audience · Ask for a new ad or audience and Advertix makes it with AI · Enter to send · Each new command uses 1 AI credit · Meta and TikTok campaigns for now
           </p>
         </div>
       </PageBody>

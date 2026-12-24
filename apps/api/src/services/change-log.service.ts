@@ -15,6 +15,8 @@ import { money } from "../lib/format";
 import { approvalContext } from "../lib/approval-context";
 import {
   ActionError,
+  canChange,
+  platformName,
   setAdSetDailyBudget,
   setAdSetStatus,
   setAdStatus,
@@ -260,7 +262,8 @@ class ChangeLogService {
 
     const before = (e.before ?? {}) as Record<string, unknown>;
     const after = (e.after ?? {}) as Record<string, unknown>;
-    const live = c.platform === "META" && Boolean(c.externalId);
+    const live = canChange(c.platform) && Boolean(c.externalId);
+    const notLive = () => new ActionError(409, `This campaign isn't live on ${platformName(c.platform)}.`);
     if (!live && c.externalId) throw new ActionError(409, "This campaign is managed on its platform. Change it there.");
     const changed = () => new ActionError(409, "This has changed again since, so Undo would overwrite that change. Edit the campaign instead.");
 
@@ -278,13 +281,13 @@ class ChangeLogService {
       if (c.status !== after.status) throw changed();
       const target = String(before.status);
       if (live) {
-        if (target !== "ACTIVE" && target !== "PAUSED") throw new ActionError(409, "Only active / paused can be restored on Meta.");
+        if (target !== "ACTIVE" && target !== "PAUSED") throw new ActionError(409, `Only active / paused can be restored on ${platformName(c.platform)}.`);
         await setStatus(c as CampaignWithAccount, target);
       } else {
         await prisma.campaign.update({ where: { id: c.id }, data: { status: target as "ACTIVE" | "PAUSED" | "DRAFT" | "ENDED" } });
       }
     } else if (e.action === "adset.status" || e.action === "adset.budget") {
-      if (!live) throw new ActionError(409, "This campaign isn't live on Meta.");
+      if (!live) throw notLive();
       const s = await prisma.adSet.findFirst({ where: { id: String(after.adSetId), campaignId: c.id } });
       if (!s) throw new ActionError(410, "The ad set no longer exists.");
       if (e.action === "adset.status") {
@@ -297,7 +300,7 @@ class ChangeLogService {
         await setAdSetDailyBudget(c as CampaignWithAccount, s, target);
       }
     } else if (e.action === "ad.status") {
-      if (!live) throw new ActionError(409, "This campaign isn't live on Meta.");
+      if (!live) throw notLive();
       const ad = await prisma.ad.findFirst({ where: { id: String(after.adId), campaignId: c.id } });
       if (!ad) throw new ActionError(410, "The ad no longer exists.");
       if (ownStatus(ad) !== after.status) throw changed();
@@ -305,7 +308,7 @@ class ChangeLogService {
     } else if (e.action === "experiment.scale") {
       throw new ActionError(409, "Undo this from the test on the Experiments page.");
     } else if (e.action === "adset.schedule") {
-      if (!live) throw new ActionError(409, "This campaign isn't live on Meta.");
+      if (!live) throw notLive();
       const current = await getAdSchedule(c as CampaignWithAccount);
       if (!sameSchedule(current, (after.schedule ?? []) as MetaScheduleBlock[])) throw changed();
       const target = (before.schedule ?? []) as MetaScheduleBlock[];

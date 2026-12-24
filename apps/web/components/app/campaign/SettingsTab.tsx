@@ -7,7 +7,8 @@ import { useApiClient, type Campaign } from "@/lib/api";
 import { currencySymbol } from "@/lib/money";
 import { cn } from "@/lib/cn";
 import { Button, Card, CardHeader } from "@/components/app/ui";
-import { isLiveOnMeta, isReadOnlySync } from "@/components/app/campaigns/useCampaignMutations";
+import { isLive, isReadOnlySync, setsWord } from "@/components/app/campaigns/useCampaignMutations";
+import { platformWord } from "@/components/app/campaign/structure";
 import { AutoPauseCard } from "./AutoPauseCard";
 
 const input =
@@ -37,7 +38,7 @@ export function SettingsTab({ campaign: c, onSaved, onDelete }: { campaign: Camp
     setBusy(true);
     try {
       await api.updateCampaign(c.id, { name: name.trim(), budget });
-      toast.success(isLiveOnMeta(c) ? "Saved here and on Meta" : "Campaign saved");
+      toast.success(isLive(c) ? `Saved here and on ${platformWord(c.platform)}` : "Campaign saved");
       onSaved();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Save failed");
@@ -54,8 +55,8 @@ export function SettingsTab({ campaign: c, onSaved, onDelete }: { campaign: Camp
           sub={
             readOnly
               ? "This campaign is synced from the platform. Change its name and budget there; Advertix picks it up on the next sync."
-              : isLiveOnMeta(c)
-                ? "Changes are applied on Meta right away."
+              : isLive(c)
+                ? `Changes are applied on ${platformWord(c.platform)} right away.`
                 : "Saved in Advertix. Publish to send it to the platform."
           }
         />
@@ -97,8 +98,8 @@ export function SettingsTab({ campaign: c, onSaved, onDelete }: { campaign: Camp
         <div className="min-w-[220px] flex-1">
           <div className="font-semibold">Delete campaign</div>
           <div className="text-[13px] text-ink-2">
-            {isLiveOnMeta(c)
-              ? "Deletes it on Meta too — its ad set and ad stop delivering immediately — along with its metrics here."
+            {isLive(c)
+              ? `Deletes it on ${platformWord(c.platform)} too — its ${setsWord(c)} and ads stop delivering immediately — along with its metrics here.`
               : "Removes the campaign and its metrics from Advertix."}{" "}
             This can’t be undone.
           </div>

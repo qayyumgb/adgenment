@@ -46,3 +46,27 @@ export function metaEndTime(end: Date | null | undefined, tz: string | null | un
   if (!end) return undefined;
   return (isDay(end) ? zonedInstant(dayOf(end), [23, 59, 59], tz) : end).toISOString();
 }
+
+/** An instant as TikTok's schedule times: "YYYY-MM-DD HH:MM:SS" in UTC. */
+export function tiktokTimeString(t: Date): string {
+  return t.toISOString().slice(0, 19).replace("T", " ");
+}
+
+/**
+ * Campaign days → a TikTok ad group's schedule: from 00:00 on the start day
+ * to 23:59:59 on the end day, in the account's zone. A start day that's
+ * already begun → a few minutes from now; a start time TikTok gave us (the
+ * ad group's own, kept as it is) goes back unchanged. No end → it runs on
+ * (TikTok's SCHEDULE_FROM_NOW).
+ */
+export function tiktokSchedule(start: Date | null | undefined, end: Date | null | undefined, tz: string | null | undefined, now = new Date()): { start: string; end: string | null } {
+  const soon = new Date(Math.ceil((now.getTime() + 10 * 60_000) / 60_000) * 60_000);
+  let from = soon;
+  if (start && !isDay(start)) from = start;
+  else if (start) {
+    const t = zonedInstant(dayOf(start), [0, 0, 0], tz);
+    if (t.getTime() > now.getTime()) from = t;
+  }
+  const to = metaEndTime(end, tz);
+  return { start: tiktokTimeString(from), end: to ? tiktokTimeString(new Date(to)) : null };
+}
