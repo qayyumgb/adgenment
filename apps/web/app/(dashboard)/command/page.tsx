@@ -61,6 +61,14 @@ export default function CommandPage() {
 
   const history = useApi((c) => c.getCommands(clientId), [clientId], { key: "commands", keepPrevious: true });
 
+  // Newest commands sit next to the box: open the page at its end, once the list is in (again after switching client).
+  const landed = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!history.data || landed.current === clientId) return;
+    landed.current = clientId;
+    requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
+  }, [history.data, clientId]);
+
   // From ⌘K: "Run as command" opens this page with the text filled in (sent only on Enter).
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("q");
@@ -145,14 +153,15 @@ export default function CommandPage() {
     box.current?.fill(n.text);
   };
 
-  const list = (history.data?.commands ?? []).filter((c) => c.id !== current?.id && c.status !== "QUESTION");
+  // Oldest first, so the newest is just above the box.
+  const list = (history.data?.commands ?? []).filter((c) => c.id !== current?.id && c.status !== "QUESTION").reverse();
   const ownerOrMine = (c: CommandView) => canEdit && (c.mine || access.role === "OWNER");
 
   return (
     <>
       <PageHeader kicker="Your workspace · command" title="Command" summary="Type what to change. Advertix shows a preview, and nothing runs until you confirm." />
       <PageBody className="mx-auto w-full max-w-[980px] flex-1 gap-4 pb-0">
-        {/* Recent commands first; what's being worked on sits just above the box, like a chat. */}
+        {/* Like a chat: recent commands oldest to newest, then what's being worked on, then the box. */}
         <section className="flex flex-col gap-2" aria-labelledby="cmd-history">
           <h2 id="cmd-history" className="m-0 text-sm font-semibold text-ink-2">
             Recent commands
