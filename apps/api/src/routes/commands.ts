@@ -3,7 +3,7 @@ import { getAccess } from "../lib/access";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { apiBase } from "../services/assets.service";
-import { cancelCommand, confirmCommand, listCommands, mentionCampaigns, mentionLibrary, parseCommand, retryCommand, undoCommand } from "../services/command.service";
+import { cancelCommand, confirmCommand, getCommand, listCommands, mentionCampaigns, mentionLibrary, parseCommand, retryCommand, undoCommand } from "../services/command.service";
 
 /**
  * Advertix Command (V1). Permissions are in lib/access (capabilityFor): the
@@ -47,6 +47,16 @@ router.get("/mentions", async (req: Request, res: Response, next: NextFunction) 
     if (kind === "creative") return res.json({ creatives: await mentionLibrary(access, "creative", req.query.q, req.query.clientId, apiBase(req)) });
     if (kind === "audience") return res.json({ audiences: await mentionLibrary(access, "audience", req.query.q, req.query.clientId) });
     res.json({ campaigns: await mentionCampaigns(access, req.query.q, req.query.clientId) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /commands/:id — one command (the page follows a run with it). After /mentions, so that path wins. */
+router.get("/:id", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { access, user } = await ctx(req);
+    res.json({ command: await getCommand(access, user, req.params.id) });
   } catch (err) {
     next(err);
   }

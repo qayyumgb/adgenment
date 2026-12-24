@@ -58,6 +58,7 @@ import { metaService, type MetaTargeting } from "./meta.service";
 import { metaPublishPreflight } from "./meta-publish.service";
 import { libraryMediaProblem, libraryPublishMedia } from "./library-ad.service";
 import { zonedInstant } from "../lib/schedule-time";
+import { enqueue } from "../lib/jobs";
 
 const DAY = 86_400_000;
 const MAX_TEXT = 500;
@@ -79,6 +80,8 @@ const MAX_AHEAD_MS = 90 * 86_400_000;
 /** A scheduled time this close counts as now; one passed by more than this when confirming doesn't run. */
 const NOW_SLACK_MS = 2 * 60 * 1000;
 const RUN_CONCURRENCY = 3;
+/** A run with no progress for this long was cut off (a restart mid-run); its changes are marked so they can be checked and retried. */
+const STUCK_MS = 15 * 60 * 1000;
 
 const bad = (message: string, status = 400) => Object.assign(new Error(message), { status });
 
@@ -88,7 +91,7 @@ const ACTION_TYPES = ["pause", "resume", "update_budget", "update_schedule", "la
 const GOALS = ["traffic", "sales", "leads", "awareness"] as const;
 export type Goal = (typeof GOALS)[number];
 export type ActionType = (typeof ACTION_TYPES)[number];
-export type ItemStatus = "ready" | "blocked" | "skipped" | "running" | "done" | "failed" | "waiting" | "scheduled" | "cancelled";
+export type ItemStatus = "ready" | "blocked" | "skipped" | "queued" | "running" | "done" | "failed" | "waiting" | "scheduled" | "cancelled";
 export type CommandStatus = "QUESTION" | "PREVIEW" | "RUNNING" | "DONE" | "PARTIAL" | "FAILED" | "WAITING" | "CANCELLED" | "UNSUPPORTED" | "SCHEDULED";
 export type MentionKind = "campaign" | "creative" | "audience";
 
@@ -276,7 +279,7 @@ You can only produce these actions:
 - create_creative: make a new creative (an ad) with AI, when they ask for a new one ("with a new ad about our 30% off coats", "make an image ad for…", "write an ad for…") instead of naming one in <creatives>. creativeBrief: what it should be about, in their words (the product, the offer, who it's for, the feel). Advertix opens its creative studio with that; you never write the ad yourself.
 - create_audience: make a new saved audience with AI, when they describe the people to reach ("women 25-40 in the UK who like yoga") or ask for a new audience, and no audience in <audiences> fits. audienceBrief: the people, in their words.
 - create_campaign: make a new draft campaign on Meta, when they ask for a new campaign ("create a campaign called Winter Sale", "launch a new campaign for…"). campaignName: its name, if they give one, else "". goal: "traffic" (website visits), "sales", "leads" or "awareness" when they say what it's for, else "".
-Never ask whether to create something they described or named that isn't listed: return the create action (or leave the ref empty with the name in creativeName or audienceName), and Advertix asks the person itself. Any change can be made later instead of now ("resume it at 1:10 AM", "pause /X tonight at 11", "set it to $80 a day tomorrow at 9"): runTime is the time of day as HH:MM in 24 hours, on the person's clock given in <now>, and runDate is the day (YYYY-MM-DD), or null for today. Both empty ("" and null) means straight away. If they give a day but no time for a change ("resume it on Friday"), ask what time. This is about when Advertix makes the change; a campaign's own start and end dates are update_schedule's startDate and endDate, as before. A create action goes before the actions that use what it makes. Those actions leave that ref empty, and for a new campaign use the same campaignName. Amounts and dates for a new campaign go on update_budget and update_schedule actions with its campaignName, as for any campaign.
+Never ask whether to create something they described or named that isn't listed: return the create action (or leave the ref empty with the name in creativeName or audienceName), and Advertix asks the person itself. Any change can be made later instead of now ("resume it at 1:10 AM", "pause /X tonight at 11", "set it to $80 a day tomorrow at 9"): runTime is the time of day as HH:MM in 24 hours, on the person's clock given in <now>, and runDate is the day (YYYY-MM-DD) counted from <now>'s date (not <today>), or null for <now>'s date. Both empty ("" and null) means straight away. If they give a day but no time for a change ("resume it on Friday"), ask what time. This is about when Advertix makes the change; a campaign's own start and end dates are update_schedule's startDate and endDate, as before. A create action goes before the actions that use what it makes. Those actions leave that ref empty, and for a new campaign use the same campaignName. Amounts and dates for a new campaign go on update_budget and update_schedule actions with its campaignName, as for any campaign.
 
 <campaigns> lists the campaigns this person can change, each with a label like [C1]. Campaigns they picked with "/" appear in the command as "/Name [C1]". <creatives> lists their creatives with labels like [R1]; ones picked with "@" appear as "@Name [R1]". <audiences> lists their saved audiences with labels like [A1]; ones picked with "#" appear as "#Name [A1]". People also name things in their own words: lower case, typos, part of the name, or with extra words such as "the", "campaign", "ads", "video" or the platform ("on Meta", "on Facebook"). Find what they mean in the lists and use its label as campaignRef, creativeRef or audienceRef; use the platform they mention to tell campaigns apart. Advertix shows the person what was matched before anything runs, so don't ask when one clearly fits. If two or more fit equally, ask which one, naming them. If none fits, put just the name words in campaignName, creativeName or audienceName (without "the", "campaign" or the platform) and leave the ref empty.
 
@@ -484,7 +487,12 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
     map.size ? `<${tag}>\n${[...map].map(([l, x]) => line(x, l) + (ctx.picked.has((x as { id: string }).id) ? ` · picked with ${mark}` : "")).join("\n")}\n</${tag}>` : `<${tag}>none</${tag}>`;
   // Times of day ("at 1:10 AM") are on the person's clock: their browser's zone, else the account's.
   const personTz = stored.tz || tz || "UTC";
-  const nowLocal = new Intl.DateTimeFormat("en-GB", { timeZone: personTz, weekday: "long", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date());
+  // Spelled out (ISO day, weekday, tomorrow's date), so "tonight" or "tomorrow at 9" lands on the right day near midnight.
+  const nowAt = new Date();
+  const localToday = localDay(personTz, nowAt);
+  const localTime = new Intl.DateTimeFormat("en-GB", { timeZone: personTz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(nowAt);
+  const localWeekday = new Intl.DateTimeFormat("en-US", { timeZone: personTz, weekday: "long" }).format(nowAt);
+  const nowLocal = `${localToday} ${localTime}, ${localWeekday}; tomorrow is ${localDay(personTz, new Date(nowAt.getTime() + DAY))}`;
   const prompt = [
     `<today>${today} (${weekday})</today>`,
     `<now>${nowLocal} (${personTz})</now>`,
@@ -604,11 +612,25 @@ function whenLabel(at: Date, tz: string, now = new Date()): string {
   return `${day === today ? "today" : day === tomorrow ? "tomorrow" : niceDay(day)} at ${time}`;
 }
 
+/**
+ * The model now and then writes last year for a day ahead ("tomorrow" as
+ * 2025-12-25 on 24 Dec 2026). A day in the past whose month and day come up
+ * again within the scheduling window means that coming day.
+ */
+function sameDayAhead(runDate: string | null, today: string): string | null {
+  if (!runDate || runDate >= today) return null;
+  const md = runDate.slice(4);
+  const year = Number(today.slice(0, 4));
+  const next = `${year}${md}` >= today ? `${year}${md}` : `${year + 1}${md}`;
+  const ahead = Date.parse(`${next}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`);
+  return Number.isFinite(ahead) && ahead <= MAX_AHEAD_MS && Number(runDate.slice(0, 4)) >= year - 1 ? next : null;
+}
+
 /** A change asked for at a time: when it runs, on the person's clock, and what that means. */
 async function applyWhen(access: Access, it: CommandItem, a: PlanAction, tz: string) {
   if (!a.runTime || CREATES[a.type] || it.status === "skipped") return;
   const [h, m] = a.runTime.split(":").map(Number);
-  const day = a.runDate ?? localDay(tz);
+  const day = sameDayAhead(a.runDate, localDay(tz)) ?? a.runDate ?? localDay(tz);
   const at = zonedInstant(day, [h, m, 0], tz);
   const now = Date.now();
   const label = whenLabel(at, tz);
@@ -1410,10 +1432,17 @@ async function runItem(workspaceId: string, user: User, it: CommandItem): Promis
  * through, the rest for that campaign wait for a retry. Different campaigns
  * run side by side.
  */
-async function runItems(workspaceId: string, user: User, items: CommandItem[], which: (it: CommandItem) => boolean) {
+async function runItems(workspaceId: string, user: User, items: CommandItem[], which: (it: CommandItem) => boolean, progress?: (items: CommandItem[]) => Promise<void>) {
   const out = [...items];
   const queue = out.map((it, i) => ({ it, i })).filter(({ it }) => which(it));
-  for (const { i } of queue) out[i] = { ...out[i], status: "running", error: null };
+  for (const { i } of queue) out[i] = { ...out[i], status: "queued", error: null };
+  // Each change's status is saved as it moves (queued → running → done), one save at a time.
+  let saving = Promise.resolve();
+  const save = () => {
+    if (!progress) return;
+    const snapshot = [...out];
+    saving = saving.then(() => progress(snapshot)).catch((err) => console.error("[command] progress:", err instanceof Error ? err.message : err));
+  };
   const groups = new Map<string, number[]>();
   for (const { it, i } of queue) {
     const key = it.campaignId ?? it.id;
@@ -1432,13 +1461,76 @@ async function runItems(workspaceId: string, user: User, items: CommandItem[], w
             out[i] = { ...out[i], status: "failed", error: why, finishedAt: new Date().toISOString() };
             continue;
           }
+          out[i] = { ...out[i], status: "running" };
+          save();
           out[i] = await runItem(workspaceId, user, out[i]);
+          save();
           if (out[i].status === "failed" || out[i].status === "waiting") stop = out[i];
         }
       }
     })
   );
+  await saving;
   return out;
+}
+
+/**
+ * Run a command's queued changes: the "command-run" job, or in this process
+ * when the job queue is off. The person sees each change move on the page
+ * (and can leave it: the run carries on). Changes run as the person who
+ * confirmed them, through the same routes, so roles and approvals apply.
+ */
+export async function executeCommand(id: string) {
+  const log = await prisma.commandLog.findUnique({ where: { id } });
+  if (!log || log.status !== "RUNNING") return;
+  // One runner per command, even if two pick it up at once.
+  const claimed = await prisma.commandLog.updateMany({ where: { id, status: "RUNNING", updatedAt: log.updatedAt }, data: { updatedAt: new Date() } });
+  if (!claimed.count) return;
+  const items = (log.items ?? []) as unknown as CommandItem[];
+  const queued = (it: CommandItem) => it.status === "queued";
+  try {
+    const user = await prisma.user.findUnique({ where: { id: log.userId } });
+    const done = user
+      ? await runItems(log.workspaceId, user, items, queued, (now) => prisma.commandLog.update({ where: { id }, data: { items: now as unknown as Prisma.InputJsonValue } }).then(() => undefined))
+      : items.map((it) => (queued(it) ? { ...it, status: "failed" as const, error: "The person who confirmed it no longer has an account.", finishedAt: new Date().toISOString() } : it));
+    await prisma.commandLog.update({ where: { id }, data: { status: overall(done), items: done as unknown as Prisma.InputJsonValue } });
+  } catch (err) {
+    console.error(`[command] run ${id}:`, err instanceof Error ? err.message : err);
+    const now = ((await prisma.commandLog.findUnique({ where: { id }, select: { items: true } }))?.items ?? items) as unknown as CommandItem[];
+    const failed = now.map((it) => (it.status === "queued" || it.status === "running" ? { ...it, status: "failed" as const, error: it.status === "running" ? "Something went wrong while making this change. Check the campaign before you retry." : "Didn't run: something went wrong first. Retry it.", finishedAt: new Date().toISOString() } : it));
+    await prisma.commandLog.update({ where: { id }, data: { status: overall(failed), items: failed as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+  }
+}
+
+/** Runs started in this process (queue off), so tests can wait for them. */
+const inline = new Map<string, Promise<void>>();
+
+/** Hand a RUNNING command to the job queue; without the queue, run it here in the background. */
+async function startRun(id: string) {
+  const job = await enqueue("command-run", { id }, id).catch((err) => {
+    console.error("[command] enqueue:", err instanceof Error ? err.message : err);
+    return null;
+  });
+  if (job) return;
+  const p = executeCommand(id)
+    .catch((err) => console.error(`[command] run ${id}:`, err instanceof Error ? err.message : err))
+    .finally(() => inline.delete(id));
+  inline.set(id, p);
+}
+
+/** Commands whose run was cut off (the API restarted mid-run): say so on each change, so it can be checked and retried. */
+async function recoverStuck(now = new Date()) {
+  const stuck = await prisma.commandLog.findMany({ where: { status: "RUNNING", updatedAt: { lt: new Date(now.getTime() - STUCK_MS) } }, take: 50 });
+  for (const log of stuck) {
+    const items = ((log.items ?? []) as unknown as CommandItem[]).map((it) =>
+      it.status === "running"
+        ? { ...it, status: "failed" as const, error: "Advertix restarted while making this change. Check the campaign before you retry.", finishedAt: now.toISOString() }
+        : it.status === "queued"
+          ? { ...it, status: "failed" as const, error: "Didn't run: Advertix restarted first. Retry it.", finishedAt: now.toISOString() }
+          : it
+    );
+    await prisma.commandLog.updateMany({ where: { id: log.id, status: "RUNNING", updatedAt: log.updatedAt }, data: { status: overall(items), items: items as unknown as Prisma.InputJsonValue } });
+  }
 }
 
 function overall(items: CommandItem[]): CommandStatus {
@@ -1479,8 +1571,12 @@ export async function confirmCommand(access: Access, user: User, id: string) {
     if (at > now + 30_000) items[i] = { ...it, status: "scheduled" };
     else if (at < now - NOW_SLACK_MS) items[i] = { ...it, status: "failed", error: "Its time passed before you confirmed, so it didn't run. Run the command again with a new time.", call: null, finishedAt: new Date().toISOString() };
   }
-  const done = await runItems(access.workspaceId, user, items, (it) => it.status === "ready");
-  return view(await prisma.commandLog.update({ where: { id }, data: { status: overall(done), items: done as unknown as Prisma.InputJsonValue } }), user);
+  for (const [i, it] of items.entries()) if (it.status === "ready") items[i] = { ...it, status: "queued", error: null };
+  // Everything is for later: nothing to run now.
+  if (!items.some((it) => it.status === "queued")) return view(await prisma.commandLog.update({ where: { id }, data: { status: overall(items), items: items as unknown as Prisma.InputJsonValue } }), user);
+  const saved = await prisma.commandLog.update({ where: { id }, data: { items: items as unknown as Prisma.InputJsonValue } });
+  await startRun(id);
+  return view(saved, user);
 }
 
 /** POST /commands/:id/retry: run the failed items again. */
@@ -1488,8 +1584,22 @@ export async function retryCommand(access: Access, user: User, id: string) {
   const claimed = await prisma.commandLog.updateMany({ where: { id, workspaceId: access.workspaceId, userId: user.id, status: { in: ["PARTIAL", "FAILED", "SCHEDULED"] } }, data: { status: "RUNNING" } });
   if (!claimed.count) throw bad("Only a command with failed changes can be retried.", 409);
   const log = await prisma.commandLog.findUniqueOrThrow({ where: { id } });
-  const done = await runItems(access.workspaceId, user, (log.items ?? []) as unknown as CommandItem[], (it) => it.status === "failed" && Boolean(it.call));
-  return view(await prisma.commandLog.update({ where: { id }, data: { status: overall(done), items: done as unknown as Prisma.InputJsonValue } }), user);
+  const items = ((log.items ?? []) as unknown as CommandItem[]).map((it) => (it.status === "failed" && it.call ? { ...it, status: "queued" as const, error: null } : it));
+  if (!items.some((it) => it.status === "queued")) {
+    await prisma.commandLog.update({ where: { id }, data: { status: log.status === "RUNNING" ? overall(items) : log.status } });
+    throw bad("Only a command with failed changes can be retried.", 409);
+  }
+  const saved = await prisma.commandLog.update({ where: { id }, data: { items: items as unknown as Prisma.InputJsonValue } });
+  await startRun(id);
+  return view(saved, user);
+}
+
+/** GET /commands/:id: one command, for the page to follow a run. */
+export async function getCommand(access: Access, user: User, id: string) {
+  const log = await prisma.commandLog.findFirst({ where: { id, workspaceId: access.workspaceId, ...(access.role === "OWNER" ? {} : { userId: user.id }) }, include: { user: { select: { id: true, name: true, email: true } } } });
+  if (!log) throw bad("Command not found.", 404);
+  const { user: by, ...row } = log;
+  return { ...view(row, by), mine: by.id === user.id };
 }
 
 /** POST /commands/:id/cancel: drop a preview or an open question, or the changes still scheduled. */
@@ -1520,23 +1630,15 @@ export async function runScheduledCommands(now = new Date()) {
   if (ticking) return;
   ticking = true;
   try {
+    await recoverStuck(now);
     const logs = await prisma.commandLog.findMany({ where: { status: "SCHEDULED" }, orderBy: { updatedAt: "asc" }, take: 100 });
     const due = (it: CommandItem) => it.status === "scheduled" && Boolean(it.runAt) && Date.parse(it.runAt!) <= now.getTime();
     for (const log of logs) {
       const items = (log.items ?? []) as unknown as CommandItem[];
       if (!items.some(due)) continue;
-      const claimed = await prisma.commandLog.updateMany({ where: { id: log.id, status: "SCHEDULED", updatedAt: log.updatedAt }, data: { status: "RUNNING" } });
-      if (!claimed.count) continue;
-      try {
-        const user = await prisma.user.findUnique({ where: { id: log.userId } });
-        const done = user
-          ? await runItems(log.workspaceId, user, items, due)
-          : items.map((it) => (due(it) ? { ...it, status: "failed" as const, error: "The person who scheduled it no longer has an account.", finishedAt: new Date().toISOString() } : it));
-        await prisma.commandLog.update({ where: { id: log.id }, data: { status: overall(done), items: done as unknown as Prisma.InputJsonValue } });
-      } catch (err) {
-        console.error(`[command] scheduled ${log.id}:`, err instanceof Error ? err.message : err);
-        await prisma.commandLog.update({ where: { id: log.id }, data: { status: "SCHEDULED" } }).catch(() => undefined);
-      }
+      const queued = items.map((it) => (due(it) ? { ...it, status: "queued" as const } : it));
+      const claimed = await prisma.commandLog.updateMany({ where: { id: log.id, status: "SCHEDULED", updatedAt: log.updatedAt }, data: { status: "RUNNING", items: queued as unknown as Prisma.InputJsonValue } });
+      if (claimed.count) await startRun(log.id);
     }
   } finally {
     ticking = false;
@@ -1691,7 +1793,7 @@ function view(log: LogRow, user: { id: string; name: string | null; email: strin
   const raw = (log.items ?? []) as unknown as CommandItem[];
   const items = raw.map(({ call, before, after, ...rest }) => ({ ...rest, link: rest.link ?? null, next: rest.next ?? null, runnable: Boolean(call) }));
   const canUndo =
-    !log.undoOfId && !extra.undone && Boolean(log.confirmedAt) && Date.now() - (log.confirmedAt?.getTime() ?? 0) < CHANGE_UNDO_WINDOW_MS && raw.some((it) => it.status === "done" && reversible(it));
+    !log.undoOfId && !extra.undone && log.status !== "RUNNING" && Boolean(log.confirmedAt) && Date.now() - (log.confirmedAt?.getTime() ?? 0) < CHANGE_UNDO_WINDOW_MS && raw.some((it) => it.status === "done" && reversible(it));
   return {
     id: log.id,
     text: log.text,
@@ -1767,4 +1869,4 @@ export async function mentionLibrary(access: Access, kind: "creative" | "audienc
 }
 
 /** For tests. */
-export const _test = { PlanZ, clean, buildItems, overall, runItems, webUrl, matchNames, madeSet, PLAN_SCHEMA, SYSTEM };
+export const _test = { waitForRun: (id: string) => inline.get(id) ?? Promise.resolve(), PlanZ, clean, buildItems, overall, runItems, webUrl, matchNames, madeSet, PLAN_SCHEMA, SYSTEM };

@@ -11,7 +11,8 @@ import { daypartTick, startDaypartScheduler } from "./dayparting.service";
 import { retentionTick, startRetentionScheduler } from "./retention.service";
 import { cleanupDesigns, startDesignCleanupScheduler } from "./designs.service";
 import { billingReconcileTick, startBillingReconcileScheduler } from "./billing.service";
-import { runScheduledCommands, startCommandScheduler } from "./command.service";
+import { executeCommand, runScheduledCommands, startCommandScheduler } from "./command.service";
+import type { WorkQueue } from "../lib/jobs";
 import { startSyncScheduler, syncQueues, syncSchedulerEnabled, syncTick } from "./sync-scheduler.service";
 
 /**
@@ -55,7 +56,15 @@ export const RECURRING: Recurring[] = [
   { name: "design-cleanup", cron: "47 * * * *", enabled: on("DESIGN_CLEANUP_ENABLED"), run: () => cleanupDesigns(), timer: startDesignCleanupScheduler, expireInMinutes: 30 },
 ];
 
+/**
+ * Confirmed commands (Advertix Command): run off the request, so the page
+ * shows each change live and a slow platform doesn't hold the request open.
+ * Never retried by the queue: a change might have gone through before a
+ * failure, so the person retries it, after checking.
+ */
+const COMMAND_RUN: WorkQueue<{ id: string }> = { name: "command-run", concurrency: 2, run: ({ id }) => executeCommand(id), retryLimit: 0, retryDelaySeconds: 30, expireInMinutes: 15 };
+
 /** Start the background jobs: the queue, or the in-process timers if it can't start. */
 export function startBackgroundJobs() {
-  return startJobs(RECURRING, syncQueues);
+  return startJobs(RECURRING, [...syncQueues, COMMAND_RUN]);
 }

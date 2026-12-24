@@ -33,6 +33,7 @@ const ITEM: Record<CommandItem["status"], { label: string; tone: PillTone }> = {
   ready: { label: "Ready", tone: "brand" },
   blocked: { label: "Can't run", tone: "neg" },
   skipped: { label: "Nothing to change", tone: "muted" },
+  queued: { label: "Queued", tone: "muted" },
   running: { label: "Running", tone: "brand" },
   done: { label: "Done", tone: "pos" },
   failed: { label: "Failed", tone: "neg" },
@@ -60,7 +61,7 @@ function heading(c: CommandView) {
     case "PREVIEW":
       return { title: c.undoOfId ? "Check the undo before it runs" : "Check before it runs", sub: ready ? "Nothing changes until you confirm." : "Nothing here can run as it is. Edit the command and try again." };
     case "RUNNING":
-      return { title: "Making the changes…", sub: "Each change runs on its own; this takes a few seconds." };
+      return { title: "Making the changes…", sub: "Each change shows here as it happens. You can leave this page; it carries on." };
     case "DONE":
       return { title: "Done", sub: "Every change is in Activity, where each one can also be undone for 7 days." };
     case "PARTIAL":
@@ -193,7 +194,7 @@ export function CommandResult({
           <ItemRow key={it.id} it={it} onNext={canAct ? onNext : undefined} />
         ))}
       </ul>
-      {canAct && (cmd.status === "PREVIEW" || cmd.canRetry || cmd.canUndo || cmd.status === "RUNNING" || scheduled) && (
+      {canAct && (cmd.status === "PREVIEW" || cmd.canRetry || cmd.canUndo || (cmd.status === "RUNNING" && busy === "confirm") || scheduled) && (
         <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3 sm:px-5 max-[599px]:[&>*]:flex-1">
           {cmd.status === "PREVIEW" || cmd.status === "RUNNING" ? (
             <>

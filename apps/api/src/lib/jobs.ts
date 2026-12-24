@@ -41,6 +41,8 @@ export type WorkQueue<T extends object> = {
 /** The Postgres schema pg-boss keeps its tables in. */
 const schema = () => process.env.JOB_QUEUE_SCHEMA || "pgboss";
 let boss: PgBoss | null = null;
+/** This instance's workers per work queue, woken when a job is sent. */
+const workers = new Map<string, string[]>();
 
 /** True when jobs go through the queue; false when the in-process timers run instead. */
 export const queueRunning = () => boss !== null;
@@ -52,7 +54,9 @@ export const queueRunning = () => boss !== null;
  */
 export async function enqueue(name: string, data: object, key?: string): Promise<string | null> {
   if (!boss) return null;
-  return boss.send(name, data, key ? { singletonKey: key } : {});
+  const id = await boss.send(name, data, key ? { singletonKey: key } : {});
+  if (id) for (const w of workers.get(name) ?? []) boss.notifyWorker(w);
+  return id;
 }
 
 /**
@@ -105,11 +109,15 @@ export async function startJobs(recurring: Recurring[], queues: WorkQueue<any>[]
     }
     for (const q of queues) {
       await ensureQueue(b, q.name, { policy: "stately", retryLimit: q.retryLimit, retryDelay: q.retryDelaySeconds, retryBackoff: true, expireInSeconds: q.expireInMinutes * 60 });
+      const ids: string[] = [];
       for (let i = 0; i < q.concurrency; i++) {
-        await b.work<object>(q.name, { pollingIntervalSeconds: 10 }, async ([job]) => {
-          await q.run(job.data);
-        });
+        ids.push(
+          await b.work<object>(q.name, { pollingIntervalSeconds: 10 }, async ([job]) => {
+            await q.run(job.data);
+          })
+        );
       }
+      workers.set(q.name, ids);
     }
     boss = b;
     console.log(`[jobs] queue started: ${recurring.filter((r) => r.enabled).length} scheduled jobs, ${queues.length} work queues`);

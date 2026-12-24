@@ -124,6 +124,50 @@ export default function CommandPage() {
     }
   };
 
+  /** Say how a run ended (it may end after the page asked, while it watched). */
+  const announce = (command: CommandView) => {
+    if (command.status === "SCHEDULED") toast.success(command.items.some((i) => i.status === "done") ? "Done, and the rest is scheduled." : "Scheduled.");
+    else if (command.status === "DONE") toast.success(command.items.filter((i) => i.status === "done").length > 1 ? "Changes made." : "Change made.");
+    else if (command.status === "WAITING") toast.success("Sent to an owner for approval.");
+    else if (command.status === "PARTIAL") toast.error("Some changes didn't go through.");
+    else if (command.status === "FAILED") toast.error("Nothing changed. See why below.");
+  };
+
+  // Follow a run live (each change as it moves), and a scheduled command when its time comes.
+  const following = useRef({ api, history, announce });
+  following.current = { api, history, announce };
+  useEffect(() => {
+    if (!current || busy) return;
+    const scheduledAt = current.items.filter((i) => i.status === "scheduled" && i.runAt).map((i) => Date.parse(i.runAt!));
+    const delay =
+      current.status === "RUNNING" ? 1500 : current.status === "SCHEDULED" && scheduledAt.length ? Math.min(Math.max(Math.min(...scheduledAt) - Date.now() + 5000, 10_000), 3_600_000) : null;
+    if (delay === null) return;
+    const { id, status: was } = current;
+    const t = setTimeout(async () => {
+      const { api: client, history: list, announce: say } = following.current;
+      try {
+        const { command } = await client.getCommand(id);
+        setCurrent((c) => (c?.id === id ? command : c));
+        if (command.status !== "RUNNING" && command.status !== was) {
+          say(command);
+          void list.refetch();
+        }
+      } catch {
+        // Look again shortly.
+        setCurrent((c) => (c?.id === id ? { ...c } : c));
+      }
+    }, delay);
+    return () => clearTimeout(t);
+  }, [current, busy]);
+
+  // A run started elsewhere (another tab, or before a reload) moves in the list too.
+  const listRunning = (history.data?.commands ?? []).some((c) => c.status === "RUNNING" && c.id !== current?.id);
+  useEffect(() => {
+    if (!listRunning) return;
+    const t = setInterval(() => void following.current.history.refetch(), 3000);
+    return () => clearInterval(t);
+  }, [listRunning]);
+
   const act = async (cmd: CommandView, a: CommandAction) => {
     if (a === "edit") {
       // The command in progress keeps its picked campaigns; one from history comes back as text.
@@ -136,7 +180,7 @@ export default function CommandPage() {
       return;
     }
     setBusy(a);
-    if (a === "confirm") setCurrent({ ...cmd, status: "RUNNING", items: cmd.items.map((i) => (i.status === "ready" && !i.runAt ? { ...i, status: "running" } : i)) });
+    if (a === "confirm") setCurrent({ ...cmd, status: "RUNNING", items: cmd.items.map((i) => (i.status === "ready" && !i.runAt ? { ...i, status: "queued" } : i)) });
     try {
       const { command } = await api.commandAction(cmd.id, a);
       // A scheduled command stays in view once cancelled, with what already ran.
@@ -144,13 +188,8 @@ export default function CommandPage() {
       else setCurrent(command);
       if (a === "cancel" && cmd.status === "SCHEDULED") toast.success("Cancelled. Nothing else runs.");
       if (a === "undo") toEnd();
-      if (a === "confirm" || a === "retry") {
-        if (command.status === "SCHEDULED") toast.success(command.items.some((i) => i.status === "done") ? "Done, and the rest is scheduled." : "Scheduled.");
-        else if (command.status === "DONE") toast.success(command.items.filter((i) => i.status === "done").length > 1 ? "Changes made." : "Change made.");
-        else if (command.status === "WAITING") toast.success("Sent to an owner for approval.");
-        else if (command.status === "PARTIAL") toast.error("Some changes didn't go through.");
-        else if (command.status === "FAILED") toast.error("Nothing changed. See why below.");
-      }
+      // Usually it's running now: the page follows it (above) and says how it ended.
+      if ((a === "confirm" || a === "retry") && command.status !== "RUNNING") announce(command);
       void history.refetch();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "That didn't work. Try again.");
