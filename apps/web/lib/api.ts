@@ -129,7 +129,7 @@ export interface CommandCreateOffer {
   /** The client it's for, or null for shared. */
   clientId: string | null;
   /** A new campaign: what the command says about it. */
-  goal?: "traffic" | "sales" | "leads" | "awareness" | null;
+  goal?: "traffic" | "sales" | "leads" | "awareness" | "engagement" | null;
   budget?: number | null;
   budgetType?: "DAILY" | "LIFETIME" | null;
   startDate?: string | null;

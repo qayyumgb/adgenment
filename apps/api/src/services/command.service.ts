@@ -55,7 +55,7 @@ import { cancel as withdrawApproval, decide as decideApproval, holdReason, reque
 import { approvalContext } from "../lib/approval-context";
 import { CREDIT_COST, chargeCredits, requireCredits } from "./credits.service";
 import { CHANGE_UNDO_WINDOW_MS } from "./change-log.service";
-import { metaService, type MetaTargeting } from "./meta.service";
+import { destinationsFor, metaService, normalizePhone, type MetaDestination, type MetaObjective, type MetaTargeting } from "./meta.service";
 import { metaPublishPreflight } from "./meta-publish.service";
 import { libraryMediaProblem, libraryPublishMedia } from "./library-ad.service";
 import { zonedInstant } from "../lib/schedule-time";
@@ -89,7 +89,24 @@ const bad = (message: string, status = 400) => Object.assign(new Error(message),
 /* ── Types ─────────────────────────────────────────────────────────────────── */
 
 const ACTION_TYPES = ["pause", "resume", "update_budget", "update_schedule", "launch_campaign", "attach_creative", "set_audience", "duplicate_campaign", "create_creative", "create_audience", "create_campaign"] as const;
-const GOALS = ["traffic", "sales", "leads", "awareness"] as const;
+const GOALS = ["traffic", "sales", "leads", "awareness", "engagement"] as const;
+/** Where a launched ad sends people, as the model names it. */
+const DESTS = ["website", "whatsapp", "messenger", "instagram_direct", "call", "page_likes", "post", "instagram_profile"] as const;
+type Dest = (typeof DESTS)[number];
+const DEST_META: Record<Dest, MetaDestination> = { website: "WEBSITE", whatsapp: "WHATSAPP", messenger: "MESSENGER", instagram_direct: "INSTAGRAM_DIRECT", call: "CALL", page_likes: "PAGE_LIKES", post: "ON_POST", instagram_profile: "INSTAGRAM_PROFILE" };
+const DEST_LABEL: Record<MetaDestination, string> = {
+  WEBSITE: "a website",
+  WHATSAPP: "WhatsApp",
+  MESSENGER: "Messenger",
+  INSTAGRAM_DIRECT: "Instagram messages",
+  CALL: "phone calls",
+  PAGE_LIKES: "Page likes",
+  ON_POST: "reactions on the ad",
+  INSTAGRAM_PROFILE: "an Instagram profile",
+};
+/** The goal a new campaign needs for a destination (a website works with any). */
+const GOAL_FOR_DEST: Partial<Record<MetaDestination, Goal>> = { WHATSAPP: "engagement", MESSENGER: "engagement", INSTAGRAM_DIRECT: "engagement", CALL: "engagement", PAGE_LIKES: "engagement", ON_POST: "engagement", INSTAGRAM_PROFILE: "traffic" };
+const OBJECTIVE_LABEL: Record<string, string> = { OUTCOME_TRAFFIC: "Traffic", OUTCOME_SALES: "Sales", OUTCOME_LEADS: "Leads", OUTCOME_AWARENESS: "Awareness", OUTCOME_ENGAGEMENT: "Engagement", OUTCOME_APP_PROMOTION: "App promotion" };
 export type Goal = (typeof GOALS)[number];
 export type ActionType = (typeof ACTION_TYPES)[number];
 export type ItemStatus = "ready" | "blocked" | "skipped" | "queued" | "running" | "done" | "failed" | "waiting" | "scheduled" | "cancelled";
@@ -166,7 +183,7 @@ const DATE = { anyOf: [{ type: "string", format: "date" }, { type: "null" }] };
 // Text fields are plain strings ("" = not given): structured outputs allow
 // at most 16 nullable fields per schema, and the plan has more than that.
 const STR = { type: "string" };
-const ACTION_FIELDS = ["type", "campaignRef", "campaignName", "budgetMode", "amount", "period", "startDate", "endDate", "creativeRef", "creativeName", "audienceRef", "audienceName", "newName", "adText", "headline", "linkUrl", "pageName", "keepPaused", "creativeBrief", "audienceBrief", "goal", "runDate", "runTime"];
+const ACTION_FIELDS = ["type", "campaignRef", "campaignName", "budgetMode", "amount", "period", "startDate", "endDate", "creativeRef", "creativeName", "audienceRef", "audienceName", "newName", "adText", "headline", "linkUrl", "pageName", "keepPaused", "creativeBrief", "audienceBrief", "goal", "runDate", "runTime", "destination", "phone"];
 const PLAN_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -214,6 +231,8 @@ const PLAN_SCHEMA = {
           goal: { type: "string", enum: ["", ...GOALS] },
           runDate: DATE,
           runTime: STR,
+          destination: { type: "string", enum: ["", ...DESTS] },
+          phone: STR,
         },
       },
     },
@@ -256,12 +275,18 @@ const PlanZ = z.object({
         creativeBrief: opt,
         audienceBrief: opt,
         goal: z
-          .enum(["", "traffic", "sales", "leads", "awareness"])
+          .enum(["", ...GOALS])
           .nullable()
           .default(null)
           .transform((v) => v || null),
         runDate: day.nullable().default(null),
         runTime: opt.transform((v) => (v && /^([01]\d|2[0-3]):[0-5]\d$/.test(v.trim()) ? v.trim() : null)),
+        destination: z
+          .enum(["", ...DESTS])
+          .nullable()
+          .default(null)
+          .transform((v) => (v ? DEST_META[v] : null)),
+        phone: opt,
       })
     )
     .max(MAX_ACTIONS * 2),
@@ -276,13 +301,13 @@ You can only produce these actions:
 - resume: switch a paused campaign back on.
 - update_budget: change a campaign's budget. budgetMode is "set" (amount is the new budget), "increase_amount"/"decrease_amount" (amount is the change in money), or "increase_percent"/"decrease_percent" (amount is the percent, 20 for 20%). period is "daily" for a per-day amount ("$50 a day", "daily budget") or "total" for a total over the whole run; null when the command doesn't say. An amount means the campaign's own kind of budget (daily or total, as listed) unless they say otherwise, so never ask which.
 - update_schedule: change a campaign's start and/or end date. Dates are YYYY-MM-DD; null keeps that date as it is. Work out relative dates ("next Friday", "end of the month", "15 Jan") from today's date given below; a date without a year is the next one on or after today.
-- launch_campaign: publish a draft campaign to Meta and start it ("launch", "publish", "go live", "run it"). keepPaused is true only when they say to publish it but keep it paused or off, else false. creativeRef: the creative it should run, if they name one. audienceRef: the audience, if they name one. adText: the ad's main text, only if they wrote it out. headline: only if they wrote one. linkUrl: the web address the ad opens, only if they gave it. pageName: the Facebook Page, only if they named it. creativeBrief and audienceBrief: when they describe a new ad or the people to reach instead of naming one, the description in their words (on this action too, with create_creative or create_audience before it). Leave these empty when not given: Advertix asks for what's missing itself, so never ask for them.
+- launch_campaign: publish a draft campaign to Meta and start it ("launch", "publish", "go live", "run it"). keepPaused is true only when they say to publish it but keep it paused or off, else false. creativeRef: the creative it should run, if they name one. audienceRef: the audience, if they name one. adText: the ad's main text, only if they wrote it out. headline: only if they wrote one. destination: where the ad sends people, when they say: "website" (a link to a site), "whatsapp" (chats on WhatsApp), "messenger" (chats on Messenger), "instagram_direct" (Instagram messages), "call" (phone calls), "page_likes" (likes for their Facebook Page), "post" (reactions, comments and shares on the ad) or "instagram_profile" (visits to their Instagram profile); else "". phone: the number to call, only for "call" and only if they gave it. linkUrl: the web address the ad opens, only if they gave it. pageName: the Facebook Page, only if they named it. creativeBrief and audienceBrief: when they describe a new ad or the people to reach instead of naming one, the description in their words (on this action too, with create_creative or create_audience before it). Leave these empty when not given: Advertix asks for what's missing itself, so never ask for them.
 - attach_creative: add a creative to a campaign ("add @X to /Y", "use @X in /Y"). creativeRef is the creative.
 - set_audience: make a campaign target a saved audience ("use #X for /Y", "target #X"). audienceRef is the audience.
 - duplicate_campaign: copy a campaign as a new draft. newName is the copy's name if they give one. Changes they want for the copy go on this same action: amount with budgetMode "set" for its budget, startDate/endDate for its dates, audienceRef for its audience. The copy doesn't exist until the command runs, so nothing else in the same command can change or launch it.
 - create_creative: make a new creative (an ad) with AI, when they ask for a new one ("with a new ad about our 30% off coats", "make an image ad for…", "write an ad for…") instead of naming one in <creatives>. creativeBrief: what it should be about, in their words (the product, the offer, who it's for, the feel). Advertix opens its creative studio with that; you never write the ad yourself.
 - create_audience: make a new saved audience with AI, when they describe the people to reach ("women 25-40 in the UK who like yoga") or ask for a new audience, and no audience in <audiences> fits. audienceBrief: the people, in their words.
-- create_campaign: make a new draft campaign on Meta, when they ask for a new campaign ("create a campaign called Winter Sale", "launch a new campaign for…"). campaignName: its name, if they give one, else "". goal: "traffic" (website visits), "sales", "leads" or "awareness" when they say what it's for, else "".
+- create_campaign: make a new draft campaign on Meta, when they ask for a new campaign ("create a campaign called Winter Sale", "launch a new campaign for…"). campaignName: its name, if they give one, else "". goal: "traffic" (website visits), "sales", "leads", "awareness" or "engagement" (messages, calls, Page likes, reactions) when they say what it's for, else "".
 Never ask whether to create something they described or named that isn't listed: return the create action (or leave the ref empty with the name in creativeName or audienceName), and Advertix asks the person itself. Any change can be made later instead of now ("resume it at 1:10 AM", "pause /X tonight at 11", "set it to $80 a day tomorrow at 9"): runTime is the time of day as HH:MM in 24 hours, on the person's clock given in <now>, and runDate is the day (YYYY-MM-DD) counted from <now>'s date (not <today>), or null for <now>'s date. Both empty ("" and null) means straight away. If they give a day but no time for a change ("resume it on Friday"), ask what time. This is about when Advertix makes the change; a campaign's own start and end dates are update_schedule's startDate and endDate, as before. A create action goes before the actions that use what it makes. Those actions leave that ref empty, and for a new campaign use the same campaignName. Amounts and dates for a new campaign go on update_budget and update_schedule actions with its campaignName, as for any campaign.
 
 <campaigns> lists the campaigns this person can change, each with a label like [C1]. Campaigns they picked with "/" appear in the command as "/Name [C1]". <creatives> lists their creatives with labels like [R1]; ones picked with "@" appear as "@Name [R1]". <audiences> lists their saved audiences with labels like [A1]; ones picked with "#" appear as "#Name [A1]". People also name things in their own words: lower case, typos, part of the name, or with extra words such as "the", "campaign", "ads", "video" or the platform ("on Meta", "on Facebook"). Find what they mean in the lists and use its label as campaignRef, creativeRef or audienceRef; use the platform they mention to tell campaigns apart. Advertix shows the person what was matched before anything runs, so don't ask when one clearly fits. If two or more fit equally, ask which one, naming them. If none fits, put just the name words in campaignName, creativeName or audienceName (without "the", "campaign" or the platform) and leave the ref empty.
@@ -805,7 +830,10 @@ function campaignOffer(name: string | null, actions: PlanAction[], clientId: str
     name,
     brief: null,
     clientId,
-    goal: same.map((x) => x.goal).find((g): g is Goal => Boolean(g)) ?? null,
+    goal:
+      same.map((x) => x.goal).find((g): g is Goal => Boolean(g)) ??
+      same.map((x) => (x.type === "launch_campaign" && x.destination ? GOAL_FOR_DEST[x.destination] : undefined)).find((g): g is Goal => Boolean(g)) ??
+      null,
     budget: priced ? round2(priced.amount!) : null,
     budgetType: priced ? (priced.period === "total" ? "LIFETIME" : "DAILY") : null,
     startDate: dates?.startDate ?? null,
@@ -1286,10 +1314,28 @@ async function launchItems(
   const description = texts(content, "descriptions")[0] || "";
   const cta = texts(content, "ctas").map((x) => x.toUpperCase().replace(/[^A-Z]+/g, "_")).find((x) => CTAS.has(x)) ?? "LEARN_MORE";
 
-  // 4. Where it sends people.
-  const link = webUrl(a.linkUrl);
-  if (a.linkUrl && !link) return blocked(`“${clean(a.linkUrl, 120)}” isn't a web address. Use one like https://yoursite.com/offer.`);
-  if (!link) {
+  // 4. Where it sends people: a website (the default), a chat, a call, Page likes, reactions or an Instagram profile.
+  const destination: MetaDestination = a.destination ?? "WEBSITE";
+  const objective = metaService.mapObjectiveToMeta(c.objective) as MetaObjective;
+  const allowed = destinationsFor(objective);
+  if (!allowed.includes(destination)) {
+    const goal = OBJECTIVE_LABEL[objective] ?? c.objective;
+    const can = allowed.map((d) => DEST_LABEL[d]);
+    const need = GOAL_FOR_DEST[destination];
+    return blocked(
+      `${c.name} has the ${goal} goal, which can't send people to ${DEST_LABEL[destination]}. It can send people to ${can.length > 1 ? `${can.slice(0, -1).join(", ")} or ${can[can.length - 1]}` : can[0]}.${need ? ` For ${DEST_LABEL[destination]}, make a new campaign with the ${need[0].toUpperCase()}${need.slice(1)} goal, like “create a ${need} campaign for ${DEST_LABEL[destination]}”.` : ""}`
+    );
+  }
+  const toSite = destination === "WEBSITE";
+  const link = toSite ? webUrl(a.linkUrl) : null;
+  if (toSite && a.linkUrl && !link) return blocked(`“${clean(a.linkUrl, 120)}” isn't a web address. Use one like https://yoursite.com/offer.`);
+  let phone: string | null = null;
+  if (destination === "CALL") {
+    phone = normalizePhone(a.phone);
+    if (a.phone && !phone) return blocked(`“${clean(a.phone, 40)}” isn't a phone number Meta accepts. Use + and the country code, like +92 300 1234567.`);
+    if (!phone) return { ask: { question: `What number should people call from the ad for ${c.name}? Start with + and the country code, like +92 300 1234567.`, options: [] } };
+  }
+  if (toSite && !link) {
     const recent = await prisma.ad.findMany({ where: { campaign: { adAccountId: c.adAccountId }, linkUrl: { not: null } }, select: { linkUrl: true }, orderBy: { createdAt: "desc" }, take: 50 });
     const links = [...new Set(recent.map((x) => x.linkUrl!).filter((u) => webUrl(u)))].slice(0, 4);
     return { ask: { question: `Which web page should the ad for ${c.name} open? Pick one, or type the address.`, options: links.map((u) => ({ label: u, id: null, kind: null, platform: null })) } };
@@ -1332,8 +1378,16 @@ async function launchItems(
   const payload = {
     pageId: page.id,
     targeting,
-    destination: "WEBSITE",
-    creative: { message: adText, ...(headline ? { headline } : {}), ...(description ? { description } : {}), linkUrl: link, callToAction: cta, ...media },
+    destination,
+    creative: {
+      message: adText,
+      ...(headline ? { headline } : {}),
+      ...(description ? { description } : {}),
+      // Chats, calls, likes and reactions use Meta's own button for the destination.
+      ...(toSite ? { linkUrl: link, callToAction: cta } : {}),
+      ...(phone ? { phone } : {}),
+      ...media,
+    },
   };
 
   // 7. What Meta would refuse, checked without creating anything.
@@ -1345,12 +1399,12 @@ async function launchItems(
         adAccountId: c.adAccount.accountId,
         accountName: c.adAccount.accountName ?? "this ad account",
         objective: c.objective,
-        destination: "WEBSITE",
+        destination,
         pageId: page.id,
         targeting: targeting as unknown as MetaTargeting,
-        creative: media,
+        creative: { ...media, ...(phone ? { phone } : {}) },
       });
-      for (const i of issues) it.problems.push(i.step === "goal" && /can't send people there/.test(i.message) ? "This campaign's goal doesn't send people to a website. Launch it from the campaign wizard instead." : i.message);
+      for (const i of issues) it.problems.push(i.message);
     } catch (err) {
       console.error("[command] launch preflight skipped:", err instanceof Error ? err.message : err);
     }
@@ -1360,7 +1414,24 @@ async function launchItems(
   it.lines.push(`Audience: ${audienceName ?? "its saved targeting"}${audienceLine(targeting) ? ` · ${audienceLine(targeting)}` : ""}`);
   it.lines.push(`Ad text: “${short(adText, 140)}”${a.adText ? "" : " (from the creative)"}`);
   if (headline) it.lines.push(`Headline: ${short(headline, 80)}`);
-  it.lines.push(`Opens: ${link}`);
+  it.lines.push(
+    toSite
+      ? `Opens: ${link}`
+      : destination === "CALL"
+        ? `Calls: ${phone} (a Call now button; Facebook on phones only, people 18 and over)`
+        : destination === "WHATSAPP"
+          ? "Sends people to: a WhatsApp chat with the Page's WhatsApp number"
+          : destination === "MESSENGER"
+            ? "Sends people to: a Messenger chat with the Page"
+            : destination === "INSTAGRAM_DIRECT"
+              ? "Sends people to: Instagram messages with the Page's Instagram account"
+              : destination === "INSTAGRAM_PROFILE"
+                ? "Sends people to: the Page's Instagram profile (Instagram only)"
+                : destination === "PAGE_LIKES"
+                  ? "Asks people to like the Page"
+                  : "Gets reactions, comments and shares on the ad"
+  );
+  if (destination === "WHATSAPP") it.notes.push("The Page needs a WhatsApp Business number linked in Meta Business Suite, or Meta refuses the ad.");
   it.lines.push(`Page: ${page.name}`);
   if (budget > 0) {
     it.lines.push(`${lifetime ? "Total" : "Daily"} budget: ${money(budget, cur)} · runs ${startDay && startDay > today ? niceDay(startDay) : "from today"} → ${endDay ? niceDay(endDay) : "no end date"}`);

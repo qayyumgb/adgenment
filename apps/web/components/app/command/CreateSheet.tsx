@@ -202,10 +202,11 @@ function PlannerModal({ clientId, prompt, onClose, onCreated }: { clientId: stri
 }
 
 const GOALS = [
-  { id: "traffic", value: "Traffic", label: "Website visits", hint: "Sends people to your site. Works without any tracking set up." },
+  { id: "traffic", value: "Traffic", label: "Traffic", hint: "Sends people to your site (or your Instagram profile). Works without any tracking set up." },
   { id: "sales", value: "Conversions", label: "Sales", hint: "Finds people likely to buy. Needs the Meta Pixel recording purchases." },
   { id: "leads", value: "Lead Generation", label: "Leads", hint: "Finds people likely to get in touch. Needs the Meta Pixel on your site." },
   { id: "awareness", value: "Awareness", label: "Awareness", hint: "Reaches as many people as it can for the money." },
+  { id: "engagement", value: "Engagement", label: "Engagement", hint: "Chats on WhatsApp, Messenger or Instagram, calls, Page likes, or reactions on the ad." },
 ] as const;
 type GoalId = (typeof GOALS)[number]["id"];
 
