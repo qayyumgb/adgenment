@@ -111,23 +111,29 @@ export default function CommandPage() {
 
   const asking = current?.status === "QUESTION";
 
-  /** Send the box, or (for a tapped choice, or something just made for the command) the given answer. */
-  const send = async (chosen?: Pick<CommandView["options"][number], "label" | "id" | "kind">, made?: Created) => {
+  /**
+   * Send the box, or (for a tapped choice, or something just made for the
+   * command) the given answer, or a whole new command (`direct`: "Launch /Draft").
+   */
+  const send = async (chosen?: Pick<CommandView["options"][number], "label" | "id" | "kind">, made?: Created, direct?: { text: string; mentions: Picked[] }) => {
     const pick = made ? { label: made.name, id: made.id, kind: made.kind } : chosen;
-    const value = pick ? (pick.id && pick.kind ? `${MARK[pick.kind]}${pick.label}` : pick.label) : text.trim();
+    const value = direct ? direct.text : pick ? (pick.id && pick.kind ? `${MARK[pick.kind]}${pick.label}` : pick.label) : text.trim();
     if (!value || busy) return;
-    const picked = pick
-      ? pick.id && pick.kind
-        ? [{ id: pick.id, kind: pick.kind }]
-        : []
-      : mentions.filter((m) => text.includes(`${MARK[m.kind]}${m.name}`)).map((m) => ({ id: m.id, kind: m.kind }));
+    const picked = direct
+      ? direct.mentions.map((m) => ({ id: m.id, kind: m.kind }))
+      : pick
+        ? pick.id && pick.kind
+          ? [{ id: pick.id, kind: pick.kind }]
+          : []
+        : mentions.filter((m) => text.includes(`${MARK[m.kind]}${m.name}`)).map((m) => ({ id: m.id, kind: m.kind }));
+    const asking = current?.status === "QUESTION" && !direct;
     setChoosing(pick ? (pick.id ?? pick.label) : null);
     setBusy("parse");
     try {
       const { command } = asking
         ? await api.parseCommand({ commandId: current!.id, answer: value, mentions: picked, ...(made ? { created: { id: made.id, kind: made.kind } } : {}) })
         : await api.parseCommand({ text: value, mentions: picked, clientId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone });
-      if (!asking) setLastInput({ text, mentions });
+      if (!asking) setLastInput(direct ?? { text, mentions });
       setCurrent(command);
       setText("");
       if (!asking) setMentions([]);
@@ -238,6 +244,13 @@ export default function CommandPage() {
     } finally {
       setBusy(null);
     }
+  };
+
+  /** "Launch it" on a command that touched a draft: a new launch command, previewed before anything runs. */
+  const launch = (cmd: CommandView, d: { id: string; name: string }) => {
+    // A preview with nothing to change is done with.
+    if (cmd.status === "PREVIEW") void api.commandAction(cmd.id, "cancel").catch(() => undefined);
+    void send(undefined, undefined, { text: `Launch /${d.name}`, mentions: [{ id: d.id, name: d.name, kind: "campaign", platform: "META" }] });
   };
 
   /** "Launch the copy": fill the box with the next command, its campaign already picked. */
@@ -415,7 +428,7 @@ export default function CommandPage() {
           )}
 
           {current && !["QUESTION", "UNSUPPORTED", "CANCELLED"].includes(current.status) && (
-            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a, note) => act(current, a, note)} onNext={next} canAct={ownerOrMine(current)} decides={decides(current)} />
+            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a, note) => act(current, a, note)} onNext={next} onLaunch={(d) => launch(current, d)} canAct={ownerOrMine(current)} decides={decides(current)} />
           )}
         </div>
 

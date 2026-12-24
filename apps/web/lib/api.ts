@@ -181,6 +181,8 @@ export interface CommandView {
   items: CommandItem[];
   /** What Edit puts back in the box: the command with its answers, picked items as chips (null for older commands). */
   edit: { text: string; mentions: { id: string; name: string; kind: MentionKind; platform?: string | null; creativeType?: CreativeType | null }[] } | null;
+  /** A draft this command changed (or found already done): offer to launch it. */
+  launchDraft: { id: string; name: string } | null;
   undoOfId: string | null;
   undone: boolean;
   canUndo: boolean;

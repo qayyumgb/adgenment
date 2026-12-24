@@ -58,10 +58,14 @@ export const COMMAND_STATUS: Record<CommandView["status"], { label: string; tone
   REJECTED: { label: "Rejected", tone: "neg" },
 };
 
+/** A preview where every change is already in place: nothing to confirm. */
+const nothingToDo = (c: CommandView) => c.status === "PREVIEW" && c.items.length > 0 && c.items.every((i) => i.status === "skipped");
+
 function heading(c: CommandView, decides: boolean) {
   const ready = c.items.filter((i) => i.status === "ready").length;
   switch (c.status) {
     case "PREVIEW":
+      if (nothingToDo(c)) return { title: "Nothing to change", sub: "It's already the way you asked." };
       return {
         title: c.undoOfId ? "Check the undo before it runs" : "Check before it runs",
         sub: !ready
@@ -174,6 +178,7 @@ export function CommandResult({
   busy,
   onAction,
   onNext,
+  onLaunch,
   canAct,
   flat = false,
   decides = false,
@@ -184,6 +189,8 @@ export function CommandResult({
   onAction: (a: CommandAction, note?: string) => void;
   /** "Launch the copy": put the next command in the box. */
   onNext?: (n: NextStep) => void;
+  /** The command touched a draft: launch it (a new command, previewed before anything runs). */
+  onLaunch?: (draft: { id: string; name: string }) => void;
   /** The person can change campaigns (and this is their command, or they're an owner). */
   canAct: boolean;
   /** In the history list: no card around it. */
@@ -249,9 +256,26 @@ export function CommandResult({
           )}
         </div>
       )}
+      {canAct && onLaunch && cmd.launchDraft && (
+        <div className="flex flex-wrap items-center gap-3 border-t border-line bg-brand-soft/40 px-4 py-3 sm:px-5">
+          <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-brand-soft text-brand-ink" aria-hidden="true">
+            <Rocket size={16} />
+          </span>
+          <p className="m-0 min-w-0 flex-1 text-sm text-ink">
+            <b className="font-semibold">{cmd.launchDraft.name}</b> is still a draft, so nothing runs on Meta yet. Launch it?
+          </p>
+          <Button variant="primary" size="sm" icon={<Rocket size={15} />} onClick={() => onLaunch(cmd.launchDraft!)} disabled={busy !== null} className="max-[599px]:w-full">
+            Launch
+          </Button>
+        </div>
+      )}
       {canAct && (cmd.status === "PREVIEW" || cmd.canRetry || cmd.canUndo || (cmd.status === "RUNNING" && busy === "confirm") || scheduled) && (
         <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3 sm:px-5 max-[599px]:[&>*]:flex-1">
-          {cmd.status === "PREVIEW" || cmd.status === "RUNNING" ? (
+          {nothingToDo(cmd) ? (
+            <Button variant="secondary" onClick={() => onAction("cancel")} loading={busy === "cancel"} disabled={busy !== null && busy !== "cancel"}>
+              Close
+            </Button>
+          ) : cmd.status === "PREVIEW" || cmd.status === "RUNNING" ? (
             <>
               <Button variant="primary" onClick={() => onAction("confirm")} loading={busy === "confirm" || cmd.status === "RUNNING"} disabled={!ready.length || (busy !== null && busy !== "confirm")}>
                 {forApproval || waiting ? "Send for approval" : later ? (ready.length > 1 ? `Schedule ${ready.length} changes` : "Schedule") : launches ? (starts ? "Confirm and launch" : "Confirm and publish") : ready.length > 1 ? `Confirm ${ready.length} changes` : "Confirm"}

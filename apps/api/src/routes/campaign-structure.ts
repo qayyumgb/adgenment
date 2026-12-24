@@ -235,7 +235,11 @@ router.post("/:id/ads", async (req: Request, res: Response, next: NextFunction) 
     const entry = { workspaceId: c.workspaceId, campaignId: c.id, campaignName: c.name, clientId: accountClient, actorType: "USER" as const, userId: req.dbUserId };
 
     if (!c.externalId) {
-      await prisma.creative.update({ where: { id: lib.id }, data: { campaignId: c.id } });
+      // A draft publishes one ad: this creative replaces any other linked to it.
+      await prisma.$transaction([
+        prisma.creative.updateMany({ where: { campaignId: c.id, id: { not: lib.id } }, data: { campaignId: null } }),
+        prisma.creative.update({ where: { id: lib.id }, data: { campaignId: c.id } }),
+      ]);
       await changeLog.record({ ...entry, action: "campaign.creative", after: { creativeId: lib.id, creative: lib.name } });
       return res.json({ ok: true, draft: true });
     }

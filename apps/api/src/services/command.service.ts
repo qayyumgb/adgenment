@@ -152,6 +152,8 @@ export type CommandItem = {
   guard?: Guard | null;
   /** Runs after the changes to this campaign (an audience deleted once the draft using it is gone). */
   runAfter?: string | null;
+  /** Its campaign was a draft when previewed: the page offers to launch it (never sent to the browser). */
+  onDraft?: boolean;
 };
 /** What an Undo deletes; allow: drafts deleted by the same Undo, which may still use it. */
 type Guard = { kind: "draft" | "creative" | "audience"; id: string; allow?: string[] };
@@ -764,7 +766,7 @@ function blank(id: string, a: Pick<PlanAction, "type">, name: string, problem: s
 }
 
 function start(id: string, a: Pick<PlanAction, "type">, c: Loaded): CommandItem {
-  return { ...blank(id, a, c.name, ""), status: "ready", campaignId: c.id, clientName: c.adAccount.client?.name ?? null, platform: c.platform };
+  return { ...blank(id, a, c.name, ""), status: "ready", campaignId: c.id, clientName: c.adAccount.client?.name ?? null, platform: c.platform, onDraft: !c.externalId };
 }
 
 /** One action, resolved against the lists. */
@@ -1152,9 +1154,12 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
       it.title = `Add “${lib.name}” to ${c.name}`;
       it.lines.push(`Creative: ${lib.name} (${lib.type.toLowerCase()})`);
       if (draft) {
-        if (lib.campaignId === c.id) return skip("It's already on this draft.");
+        // A draft publishes one ad: linking a creative replaces the one linked before.
+        const others = await prisma.creative.findMany({ where: { campaignId: c.id, workspaceId: c.workspaceId, id: { not: lib.id } }, select: { name: true }, take: 5 });
+        if (lib.campaignId === c.id && !others.length) return skip("It's already the creative this draft launches with.");
         block(libraryMediaProblem(lib, base));
-        it.lines.push("Used for the ad when the draft is launched.");
+        it.lines.push("Becomes the ad when the draft is launched.");
+        if (others.length) it.lines.push(`Replaces ${others.map((o) => `“${o.name}”`).join(", ")} as the creative for launch`);
         if (lib.campaignId) {
           const other = await prisma.campaign.findUnique({ where: { id: lib.campaignId }, select: { name: true } });
           if (other) it.notes.push(`It's linked to “${other.name}” now; this moves the link here.`);
@@ -1260,6 +1265,22 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
 
 /* ── Launch ──────────────────────────────────────────────────────────────── */
 
+/**
+ * The creative a draft launches with: the one linked to it. Drafts linked to
+ * several before linking replaced (Dec 2026) use the one linked last.
+ */
+async function linkedCreative(c: Loaded): Promise<LibCreative | null> {
+  const linked = await prisma.creative.findMany({ where: { campaignId: c.id, workspaceId: c.workspaceId }, include: LIB_INCLUDE, orderBy: { createdAt: "desc" } });
+  if (linked.length < 2) return linked[0] ?? null;
+  const entries = await prisma.changeLog.findMany({ where: { workspaceId: c.workspaceId, campaignId: c.id, action: "campaign.creative" }, select: { after: true }, orderBy: { createdAt: "desc" }, take: 20 });
+  for (const e of entries) {
+    const id = (e.after as { creativeId?: unknown } | null)?.creativeId;
+    const hit = linked.find((x) => x.id === id);
+    if (hit) return hit;
+  }
+  return linked[0];
+}
+
 const CTAS = new Set(["LEARN_MORE", "SIGN_UP", "SHOP_NOW", "DOWNLOAD", "GET_QUOTE", "SUBSCRIBE", "CONTACT_US", "APPLY_NOW", "BOOK_TRAVEL", "WATCH_MORE", "ORDER_NOW"]);
 
 /** A web address the ad can open ("shop.com/sale" → "https://shop.com/sale"), or null. */
@@ -1310,7 +1331,7 @@ async function launchItems(
   if (!c.adAccount.isActive) return blocked("The ad account is disconnected. Reconnect it in Connections.");
 
   // 1. The creative: named here, added in this command, or already on the draft.
-  const creative = overlay.creative ?? (await prisma.creative.findFirst({ where: { campaignId: c.id, workspaceId: c.workspaceId }, include: LIB_INCLUDE, orderBy: { createdAt: "desc" } }));
+  const creative = overlay.creative ?? (await linkedCreative(c));
   if (!creative) return { ask: { question: `Which creative should ${c.name} run? Pick one, type @ to search, or create one with AI.`, options: await libChoices(access, clientId, c, "creative", base), create: libOffer("creative", a, c) } };
   const mismatch = clientMismatch(creative, c);
   if (mismatch) return blocked(mismatch);
@@ -1529,11 +1550,8 @@ async function runItem(workspaceId: string, user: User, it: CommandItem, approva
     }
     // Undo pauses the new ad (its Meta id); a creative only linked to a draft has nothing to pause.
     if (it.type === "attach_creative") done.after = { ...it.after, ...(typeof b.adId === "string" ? { adId: b.adId } : {}), ...(b.draft === true ? { draft: true } : {}) };
-    // Linked to a draft: no ad exists until it's launched, so offer that next (launch picks the linked creative).
-    if (it.type === "attach_creative" && b.draft === true && it.campaignId) {
-      done.notes = [...it.notes, "Linked to the draft. It becomes the ad when you launch it."];
-      done.next = { label: `Launch ${it.campaignName}`, text: `Launch /${it.campaignName} `, mentions: [{ id: it.campaignId, name: it.campaignName, kind: "campaign" }] };
-    }
+    // Linked to a draft: no ad exists until it's launched (the page offers Launch for the command).
+    if (it.type === "attach_creative" && b.draft === true) done.notes = [...it.notes, "Linked to the draft. It becomes the ad when you launch it."];
     return done;
   }
   const message = typeof b.error === "string" && b.error ? b.error : "The platform didn't accept this change. Nothing was changed.";
@@ -2109,6 +2127,19 @@ export async function undoCommand(access: Access, user: User, id: string) {
 
 const SIGIL: Record<MentionKind, string> = { campaign: "/", creative: "@", audience: "#" };
 
+/**
+ * The draft to offer launching after this command: one it changed, made, or
+ * found already done, once nothing else is left to confirm. Not when the
+ * command launches something itself, or for an undo.
+ */
+function launchDraft(log: LogRow, raw: CommandItem[]): { id: string; name: string } | null {
+  if (log.undoOfId || raw.some((it) => it.type === "launch_campaign")) return null;
+  const settled = log.status === "DONE" || log.status === "PARTIAL" || (log.status === "PREVIEW" && raw.length > 0 && raw.every((it) => it.status === "skipped"));
+  if (!settled) return null;
+  const it = raw.find((x) => x.onDraft && x.campaignId && x.type !== "duplicate_campaign" && (x.status === "done" || x.status === "skipped"));
+  return it ? { id: it.campaignId!, name: it.campaignName } : null;
+}
+
 /** An answer as words that still make sense without the question: "Page Acme", "link shop.com/sale". */
 function answerWords(q: string, a: string): string {
   const say = (word: string) => (new RegExp(`\\b${word}\\b`, "i").test(a) ? a : `${word} ${a}`);
@@ -2152,7 +2183,7 @@ function options(log: LogRow): CommandOption[] {
 
 function view(log: LogRow, user: { id: string; name: string | null; email: string } | null, extra: { undone?: boolean } = {}) {
   const raw = (log.items ?? []) as unknown as CommandItem[];
-  const items = raw.map(({ call, before, after, guard, runAfter, ...rest }) => ({ ...rest, link: rest.link ?? null, next: rest.next ?? null, runnable: Boolean(call) }));
+  const items = raw.map(({ call, before, after, guard, runAfter, onDraft, ...rest }) => ({ ...rest, link: rest.link ?? null, next: rest.next ?? null, runnable: Boolean(call) }));
   const canUndo =
     !log.undoOfId && !extra.undone && log.status !== "RUNNING" && Boolean(log.confirmedAt) && Date.now() - (log.confirmedAt?.getTime() ?? 0) < CHANGE_UNDO_WINDOW_MS && raw.some((it) => it.status === "done" && reversible(it));
   return {
@@ -2168,6 +2199,8 @@ function view(log: LogRow, user: { id: string; name: string | null; email: strin
     items,
     /** What Edit puts back in the box: the command with its answers, picked items as chips. */
     edit: editInput(log),
+    /** A draft this command changed (or found already done): the page offers to launch it. */
+    launchDraft: launchDraft(log, raw),
     undoOfId: log.undoOfId,
     undone: Boolean(extra.undone),
     canUndo,
