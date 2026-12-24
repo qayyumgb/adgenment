@@ -325,21 +325,80 @@ function mapGoogleChannelType(type: string): string {
 // Google uses 2037-12-30 as the "no end date" sentinel for ongoing campaigns.
 const GOOGLE_NO_END_DATE = "2037-12-30";
 
-function mapTikTokStatus(status: string): CampaignStatus {
-  switch (status) {
-    case "ENABLE":
-    case "CAMPAIGN_STATUS_ENABLE":
-    case "ACTIVE":
-      return "ACTIVE";
-    case "DISABLE":
-    case "CAMPAIGN_STATUS_DISABLE":
-    case "PAUSE":
-      return "PAUSED";
-    case "DELETE":
-    case "CAMPAIGN_STATUS_DELETE":
-      return "ENDED";
-    default:
-      return "DRAFT";
+/**
+ * TikTok's switch (operation_status ENABLE / DISABLE) and delivery state
+ * (secondary_status, e.g. CAMPAIGN_STATUS_DELETE, ADGROUP_STATUS_TIME_DONE,
+ * AD_STATUS_DISABLE) → ours. Deleted or finished → ENDED; switched off →
+ * PAUSED; anything else that's on (in review, out of budget, delivering) → ACTIVE.
+ */
+function mapTikTokStatus(operation: string, secondary?: string): CampaignStatus {
+  const s = (secondary ?? "").toUpperCase();
+  if ((/DELETE/.test(s) && !/NOT_DELETE/.test(s)) || /TIME_DONE|_END$|_FINISH/.test(s) || operation === "DELETE") return "ENDED";
+  if (operation === "DISABLE" || /_DISABLE$|_PAUSE/.test(s)) return "PAUSED";
+  if (operation === "ENABLE" || /ENABLE|DELIVERY_OK|AUDIT|BUDGET_EXCEED|NOT_START/.test(s)) return "ACTIVE";
+  // Older v1.3 campaign `status` values.
+  if (operation === "CAMPAIGN_STATUS_ENABLE" || operation === "ACTIVE") return "ACTIVE";
+  if (operation === "CAMPAIGN_STATUS_DISABLE" || operation === "PAUSE") return "PAUSED";
+  return "DRAFT";
+}
+
+const DAY_MS = 86_400_000;
+/** Goals whose TikTok "conversion" is a sale, lead or install (counted as conversions). */
+const TIKTOK_CONVERSION_GOALS = new Set(["APP_PROMOTION", "APP_INSTALL", "LEAD_GENERATION", "WEB_CONVERSIONS", "CONVERSIONS", "PRODUCT_SALES", "CATALOG_SALES", "SHOP_PURCHASES"]);
+/** Goals whose "conversion" is an engagement (follows, profile visits): kept out of conversions. */
+const TIKTOK_ENGAGEMENT_GOALS = new Set(["ENGAGEMENT", "COMMUNITY_INTERACTION"]);
+
+/** A budget and its kind. BUDGET_MODE_INFINITE: no campaign budget (it's on the ad groups) → 0, as for Meta. */
+function tiktokBudget(amount: number | undefined, mode: string | undefined): { amount: number; type: BudgetType } {
+  const a = typeof amount === "number" && amount > 0 ? amount : 0;
+  if (mode === "BUDGET_MODE_TOTAL") return { amount: a, type: "LIFETIME" };
+  if (mode === "BUDGET_MODE_INFINITE") return { amount: 0, type: "DAILY" };
+  return { amount: a, type: "DAILY" };
+}
+
+/** "YYYY-MM-DD HH:MM:SS" (UTC, as TikTok's schedule times are) → a Date. */
+function tiktokTime(v: string | undefined): Date | null {
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(v ?? "");
+  if (!m) return null;
+  const d = new Date(`${m[1]}T${m[2]}Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** A report day ("YYYY-MM-DD 00:00:00", the advertiser's) → that date at 00:00 UTC, like every other platform's days. */
+function tiktokDay(v: string): Date {
+  return new Date(`${v.slice(0, 10)}T00:00:00Z`);
+}
+
+/** Today (or another moment) as YYYY-MM-DD in a time zone; UTC when the zone is unknown. */
+function ymdIn(tz: string | null | undefined, at: Date): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: tz || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+  } catch {
+    return at.toISOString().slice(0, 10);
+  }
+}
+
+function tiktokFormat(adFormat: string | undefined, a: { video_id?: string; image_ids?: string[] }): string {
+  const f = (adFormat ?? "").toUpperCase();
+  if (f.includes("CAROUSEL")) return "CAROUSEL";
+  if (f.includes("VIDEO") || a.video_id) return "VIDEO";
+  if (f.includes("IMAGE") || a.image_ids?.length) return "IMAGE";
+  return "UNKNOWN";
+}
+
+/**
+ * A daily report with purchase metrics. TikTok refuses the whole request
+ * over one metric it doesn't offer for an account, so on a refusal it asks
+ * again with the basics only (purchase value is then 0, never guessed).
+ */
+async function tiktokReportWithFallback(token: string, adv: string, level: "AUCTION_CAMPAIGN" | "AUCTION_AD", dimensions: string[], start: string, end: string) {
+  const basics = ["spend", "impressions", "clicks", "conversion"];
+  try {
+    return await tiktokService.getReport(token, adv, { level, dimensions, metrics: [...basics, "complete_payment", "total_complete_payment_rate"], start, end });
+  } catch (err) {
+    if (err instanceof Error && /code: NETWORK/.test(err.message)) throw err;
+    console.warn(`[sync/tiktok] ${level} report without purchase metrics:`, err instanceof Error ? err.message : err);
+    return tiktokService.getReport(token, adv, { level, dimensions, metrics: basics, start, end });
   }
 }
 
@@ -962,114 +1021,219 @@ class SyncService {
    * Sync a TikTok Ads advertiser. TikTok returns budgets and spend in the
    * advertiser's currency (not micros) so no conversion is needed.
    */
+  /**
+   * Sync a TikTok advertiser: campaigns, ad groups (our ad sets) and ads, then
+   * the last 30 days of daily results per campaign and per ad, and 30-day
+   * reach and frequency. Days are the advertiser's own (TikTok reports in its
+   * time zone). Revenue is TikTok's purchase value (total_complete_payment_rate)
+   * when it reports one, else 0: never made up.
+   */
   async syncTikTokAccount(adAccount: AdAccount): Promise<SyncResult> {
-    const accessToken = decryptToken(adAccount.accessToken);
-    const advertiserId = adAccount.accountId;
+    const token = decryptToken(adAccount.accessToken);
+    const adv = adAccount.accountId;
 
-    // 1. Pull campaigns and upsert.
-    const campaigns = await tiktokService.getCampaigns(
-      accessToken,
-      advertiserId
-    );
-    const idMap: Record<string, string> = {};
-    let campaignsSynced = 0;
-
-    for (const tc of campaigns) {
-      if (!tc.campaign_id) continue;
-      const status = mapTikTokStatus(tc.status);
-      const budgetType: BudgetType =
-        tc.budget_mode === "BUDGET_MODE_TOTAL" ? "LIFETIME" : "DAILY";
-
-      const campaign = await prisma.campaign.upsert({
-        where: {
-          adAccountId_externalId: {
-            adAccountId: adAccount.id,
-            externalId: tc.campaign_id,
-          },
-        },
-        create: {
-          workspaceId: adAccount.workspaceId,
-          adAccountId: adAccount.id,
-          platform: "TIKTOK",
-          externalId: tc.campaign_id,
-          name: tc.campaign_name,
-          status,
-          objective: tc.objective_type,
-          budget: new Prisma.Decimal((tc.budget ?? 0).toFixed(2)),
-          budgetType,
-          startDate: tc.create_time ? new Date(tc.create_time) : null,
-          endDate: null,
-          targeting: Prisma.JsonNull,
-        },
-        update: {
-          name: tc.campaign_name,
-          status,
-          objective: tc.objective_type,
-          budget: new Prisma.Decimal((tc.budget ?? 0).toFixed(2)),
-          budgetType,
-        },
-      });
-      idMap[tc.campaign_id] = campaign.id;
-      campaignsSynced++;
+    // 1. Campaigns, ad groups and ads (one call each, every page).
+    const campaigns = await tiktokService.getCampaigns(token, adv);
+    let adGroups = await tiktokService.getAdGroups(token, adv);
+    let ads = await tiktokService.getAds(token, adv);
+    // Upgraded Smart+ campaigns list their ad groups and ads separately. Best-effort.
+    const bare = campaigns.filter((c) => !adGroups.some((g) => g.campaign_id === c.campaign_id) && !/DELETE/.test(c.secondary_status ?? "")).map((c) => c.campaign_id);
+    if (bare.length) {
+      const [g, a] = await Promise.all([
+        tiktokService.getSmartPlusAdGroups(token, adv, bare).catch(() => []),
+        tiktokService.getSmartPlusAds(token, adv, bare).catch(() => []),
+      ]);
+      adGroups = [...adGroups, ...g];
+      ads = [...ads, ...a];
     }
 
-    // 2. Pull last-30d daily metrics.
-    const today = new Date();
-    const start = new Date(today);
-    start.setUTCDate(today.getUTCDate() - 30);
-    const startStr = start.toISOString().slice(0, 10);
-    const endStr = today.toISOString().slice(0, 10);
+    const idMap: Record<string, string> = {}; // TikTok campaign id → ours
+    const objectiveOf: Record<string, string> = {}; // TikTok campaign id → objective
+    for (const tc of campaigns) {
+      const groups = adGroups.filter((g) => g.campaign_id === tc.campaign_id);
+      const budget = tiktokBudget(tc.budget, tc.budget_mode);
+      // A TikTok campaign's dates are its ad groups': the first start, and the last end if every one ends.
+      const starts = groups.map((g) => tiktokTime(g.schedule_start_time)).filter((d): d is Date => d !== null);
+      const ends = groups.map((g) => tiktokTime(g.schedule_end_time));
+      const startDate = starts.length ? new Date(Math.min(...starts.map((d) => d.getTime()))) : null;
+      const endDate = ends.length && ends.every((d) => d !== null) && groups.every((g) => g.schedule_type !== "SCHEDULE_FROM_NOW") ? new Date(Math.max(...ends.map((d) => d!.getTime()))) : null;
+      const data = {
+        name: tc.campaign_name || `Campaign ${tc.campaign_id}`,
+        status: mapTikTokStatus(tc.operation_status ?? tc.status ?? "", tc.secondary_status),
+        objective: tc.objective_type ?? "UNKNOWN",
+        budget: new Prisma.Decimal(budget.amount.toFixed(2)),
+        budgetType: budget.type,
+        ...(groups.length ? { startDate, endDate } : {}),
+      };
+      const row = await prisma.campaign.upsert({
+        where: { adAccountId_externalId: { adAccountId: adAccount.id, externalId: tc.campaign_id } },
+        create: { workspaceId: adAccount.workspaceId, adAccountId: adAccount.id, platform: "TIKTOK", externalId: tc.campaign_id, targeting: Prisma.JsonNull, ...data },
+        update: data,
+      });
+      idMap[tc.campaign_id] = row.id;
+      objectiveOf[tc.campaign_id] = data.objective;
+    }
+    const ourCampaignIds = Object.values(idMap);
 
-    const metrics = await tiktokService.getCampaignMetrics(
-      accessToken,
-      advertiserId,
-      startStr,
-      endStr
-    );
+    // Ad groups → ad sets.
+    const adSetMap: Record<string, string> = {};
+    const adSetCampaign: Record<string, string> = {}; // TikTok ad group id → TikTok campaign id
+    for (const g of adGroups) {
+      const campaignId = idMap[g.campaign_id];
+      if (!campaignId || adSetMap[g.adgroup_id]) continue;
+      const budget = tiktokBudget(g.budget, g.budget_mode);
+      const hasBudget = budget.amount > 0;
+      const data = {
+        name: g.adgroup_name || `Ad group ${g.adgroup_id}`,
+        status: mapTikTokStatus(g.operation_status ?? "", g.secondary_status),
+        effectiveStatus: g.secondary_status ?? null,
+        dailyBudget: hasBudget && budget.type === "DAILY" ? new Prisma.Decimal(budget.amount.toFixed(2)) : null,
+        lifetimeBudget: hasBudget && budget.type === "LIFETIME" ? new Prisma.Decimal(budget.amount.toFixed(2)) : null,
+        optimizationGoal: g.optimization_goal ?? null,
+        startTime: tiktokTime(g.schedule_start_time),
+        endTime: g.schedule_type === "SCHEDULE_FROM_NOW" ? null : tiktokTime(g.schedule_end_time),
+      };
+      const row = await prisma.adSet.upsert({
+        where: { campaignId_externalId: { campaignId, externalId: g.adgroup_id } },
+        create: { campaignId, externalId: g.adgroup_id, targeting: Prisma.JsonNull, ...data },
+        update: data,
+      });
+      adSetMap[g.adgroup_id] = row.id;
+      adSetCampaign[g.adgroup_id] = g.campaign_id;
+    }
 
-    let metricsSynced = 0;
-    for (const m of metrics) {
-      const ourCampaignId = idMap[m.campaign_id];
-      if (!ourCampaignId || !m.stat_time_day) continue;
+    // Ads, with a cover image for previews (best-effort).
+    const ours = ads.filter((a) => adSetMap[a.adgroup_id] && idMap[a.campaign_id]);
+    const videoIds = [...new Set(ours.map((a) => a.video_id).filter((v): v is string => Boolean(v)))];
+    const imageIds = [...new Set(ours.flatMap((a) => a.image_ids ?? []))];
+    const [covers, images] = await Promise.all([
+      videoIds.length ? tiktokService.getVideoCovers(token, adv, videoIds).catch(() => new Map<string, string>()) : Promise.resolve(new Map<string, string>()),
+      imageIds.length ? tiktokService.getImageUrls(token, adv, imageIds).catch(() => new Map<string, string>()) : Promise.resolve(new Map<string, string>()),
+    ]);
+    const adMap: Record<string, string> = {};
+    const adCampaign: Record<string, string> = {}; // TikTok ad id → TikTok campaign id
+    for (const a of ours) {
+      if (adMap[a.ad_id]) continue;
+      const adSetId = adSetMap[a.adgroup_id];
+      const format = tiktokFormat(a.ad_format, a);
+      const data = {
+        campaignId: idMap[a.campaign_id],
+        name: a.ad_name || `Ad ${a.ad_id}`,
+        status: mapTikTokStatus(a.operation_status ?? "", a.secondary_status),
+        effectiveStatus: a.secondary_status ?? null,
+        format,
+        imageUrl: (a.video_id && covers.get(a.video_id)) || (a.image_ids?.[0] && images.get(a.image_ids[0])) || null,
+        headline: null,
+        body: a.ad_text ?? null,
+        callToAction: a.call_to_action ?? null,
+        linkUrl: a.landing_page_url ?? null,
+        description: null,
+        // A TikTok video id isn't playable in the Meta preview; the cover stands in.
+        videoId: null,
+        pageName: a.display_name ?? null,
+        cards: Prisma.JsonNull,
+      };
+      const row = await prisma.ad.upsert({
+        where: { adSetId_externalId: { adSetId, externalId: a.ad_id } },
+        create: { adSetId, externalId: a.ad_id, ...data },
+        update: data,
+      });
+      adMap[a.ad_id] = row.id;
+      adCampaign[a.ad_id] = a.campaign_id;
+    }
 
+    // Deleted on TikTok (no longer listed) → ended here; history stays.
+    await prisma.adSet.updateMany({
+      where: { campaignId: { in: ourCampaignIds }, externalId: { notIn: Object.keys(adSetMap) }, status: { not: "ENDED" } },
+      data: { status: "ENDED", effectiveStatus: "DELETED" },
+    });
+    await prisma.ad.updateMany({
+      where: { campaignId: { in: ourCampaignIds }, externalId: { notIn: Object.keys(adMap) }, status: { not: "ENDED" } },
+      data: { status: "ENDED", effectiveStatus: "DELETED" },
+    });
+
+    // 2. The last 30 days of results, in the advertiser's days (TikTok's daily limit is 30 days).
+    const end = ymdIn(adAccount.timezone, new Date());
+    const start = ymdIn(adAccount.timezone, new Date(Date.now() - 29 * DAY_MS));
+    const report = (level: "AUCTION_CAMPAIGN" | "AUCTION_AD", dims: string[]) => tiktokReportWithFallback(token, adv, level, dims, start, end);
+
+    const results = (objective: string, m: Record<string, string>) => {
       const spend = parseFloat(m.spend || "0") || 0;
       const impressions = parseInt(m.impressions || "0", 10) || 0;
       const clicks = parseInt(m.clicks || "0", 10) || 0;
-      const conversions = parseFloat(m.conversions || "0") || 0;
-      // TikTok doesn't return revenue directly — use 2x spend as a coarse
-      // ROAS-2 placeholder. Real revenue should come from the merchant's
-      // own pixel/conversion tracking in a future enhancement.
-      const revenue = spend * 2;
+      const outcome = parseFloat(m.conversion || "0") || 0;
+      // TikTok's "conversion" is the optimization event: a sale or lead only for those goals.
+      const conversions = TIKTOK_CONVERSION_GOALS.has(objective) ? outcome : 0;
+      const engagements = TIKTOK_ENGAGEMENT_GOALS.has(objective) ? outcome : 0;
+      const revenue = parseFloat(m.total_complete_payment_rate || "0") || 0;
+      return { spend, impressions, clicks, conversions, engagements, revenue };
+    };
 
-      const ctr = impressions > 0 ? clicks / impressions : 0;
-      const cpc = clicks > 0 ? spend / clicks : 0;
-      const cpm = impressions > 0 ? (spend / impressions) * 1000 : 0;
-      const roas = spend > 0 ? revenue / spend : 0;
-
-      const date = dayUTC(m.stat_time_day);
-
+    let metricsSynced = 0;
+    const campaignRows = await report("AUCTION_CAMPAIGN", ["campaign_id", "stat_time_day"]);
+    const writes: Prisma.PrismaPromise<unknown>[] = [];
+    for (const r of campaignRows) {
+      const ttId = r.dimensions.campaign_id;
+      const campaignId = idMap[ttId];
+      const day = r.dimensions.stat_time_day;
+      if (!campaignId || !day) continue;
+      const v = results(objectiveOf[ttId] ?? "", r.metrics);
+      const date = tiktokDay(day);
       const data = {
-        impressions,
-        clicks,
-        spend: new Prisma.Decimal(spend.toFixed(2)),
-        conversions: Math.round(conversions),
-        revenue: new Prisma.Decimal(revenue.toFixed(2)),
-        ctr,
-        cpc,
-        cpm,
-        roas,
+        impressions: v.impressions,
+        clicks: v.clicks,
+        spend: new Prisma.Decimal(v.spend.toFixed(2)),
+        conversions: Math.round(v.conversions),
+        engagements: Math.round(v.engagements),
+        revenue: new Prisma.Decimal(v.revenue.toFixed(2)),
+        ctr: v.impressions > 0 ? v.clicks / v.impressions : 0,
+        cpc: v.clicks > 0 ? v.spend / v.clicks : 0,
+        cpm: v.impressions > 0 ? (v.spend / v.impressions) * 1000 : 0,
+        roas: v.spend > 0 ? v.revenue / v.spend : 0,
       };
-
-      await prisma.campaignMetrics.upsert({
-        where: { campaignId_date: { campaignId: ourCampaignId, date } },
-        create: { campaignId: ourCampaignId, date, ...data },
-        update: data,
-      });
+      writes.push(prisma.campaignMetrics.upsert({ where: { campaignId_date: { campaignId, date } }, create: { campaignId, date, ...data }, update: data }));
       metricsSynced++;
     }
 
+    if (Object.keys(adMap).length) {
+      const adRows = await report("AUCTION_AD", ["ad_id", "stat_time_day"]);
+      for (const r of adRows) {
+        const ttId = r.dimensions.ad_id;
+        const adId = adMap[ttId];
+        const day = r.dimensions.stat_time_day;
+        if (!adId || !day) continue;
+        const v = results(objectiveOf[adCampaign[ttId]] ?? "", r.metrics);
+        const date = tiktokDay(day);
+        const data = {
+          impressions: v.impressions,
+          clicks: v.clicks,
+          spend: new Prisma.Decimal(v.spend.toFixed(2)),
+          conversions: Math.round(v.conversions),
+          engagements: Math.round(v.engagements),
+          revenue: new Prisma.Decimal(v.revenue.toFixed(2)),
+        };
+        writes.push(prisma.adMetrics.upsert({ where: { adId_date: { adId, date } }, create: { adId, date, ...data }, update: data }));
+      }
+    }
+    for (let i = 0; i < writes.length; i += 100) await prisma.$transaction(writes.slice(i, i + 100));
+
+    // 30-day reach and frequency per ad and ad group (fatigue). Best-effort.
+    const reachOf = async (level: "AUCTION_AD" | "AUCTION_ADGROUP", dim: "ad_id" | "adgroup_id", map: Record<string, string>) => {
+      if (!Object.keys(map).length) return;
+      const rows = await tiktokService.getReport(token, adv, { level, dimensions: [dim], metrics: ["reach", "frequency"], start, end }).catch(() => []);
+      const updates = rows
+        .filter((r) => map[r.dimensions[dim]])
+        .map((r) => {
+          const data = { reach30d: parseInt(r.metrics.reach || "0", 10) || 0, frequency30d: parseFloat(r.metrics.frequency || "0") || 0 };
+          return level === "AUCTION_AD" ? prisma.ad.update({ where: { id: map[r.dimensions[dim]] }, data }) : prisma.adSet.update({ where: { id: map[r.dimensions[dim]] }, data });
+        });
+      for (let i = 0; i < updates.length; i += 100) await prisma.$transaction(updates.slice(i, i + 100));
+    };
+    await reachOf("AUCTION_AD", "ad_id", adMap);
+    await reachOf("AUCTION_ADGROUP", "adgroup_id", adSetMap);
+
     await prisma.adAccount.update({ where: { id: adAccount.id }, data: { lastSyncedAt: new Date() } });
-    return { platform: "TIKTOK", campaignsSynced, metricsSynced };
+    return { platform: "TIKTOK", campaignsSynced: campaigns.length, metricsSynced };
   }
 
   /**

@@ -12,7 +12,7 @@ import { CellText, DataGrid, type GridColumn } from "@/components/app/grid";
 import { Button, Card, EmptyState, IconButton, Menu, MenuItem, Pill, PLATFORM_META, Skeleton, Toggle, type PlatformKey } from "@/components/app/ui";
 import { AdSetBudgetDialog } from "./AdSetBudgetDialog";
 import { AdTile } from "./AdTile";
-import { DELIVERY_TONE, adSetRead, ctrOf, deliveryLabel, roasOf, type CampaignStructureState } from "./structure";
+import { DELIVERY_TONE, adSetRead, ctrOf, deliveryLabel, platformWord, roasOf, type CampaignStructureState } from "./structure";
 import { campaignOutcome, isEngagement, outcomeLabels } from "./metrics";
 
 /** What an ad set counts as a result (its own goal, else the campaign's objective), and how many. */
@@ -213,7 +213,7 @@ export function AdSetsGrid({ campaign: c, st, onBudget }: { campaign: Campaign; 
               {(close) => (
                 <>
                   <MenuItem icon={s.switchOn ? <Pause size={15} /> : <Play size={15} />} disabled={Boolean(s.statusBlocker)} hint={s.statusBlocker ?? undefined} onSelect={() => (close(), void st.toggleAdSet(s))}>
-                    {s.switchOn ? "Pause on Meta" : "Resume on Meta"}
+                    {s.switchOn ? `Pause on ${platformWord(c.platform)}` : `Resume on ${platformWord(c.platform)}`}
                   </MenuItem>
                   <MenuItem icon={<Pencil size={15} />} disabled={Boolean(s.budgetBlocker)} hint={s.budgetBlocker ?? undefined} onSelect={() => (close(), onBudget(s))}>
                     Change daily budget
@@ -260,7 +260,7 @@ export function OverviewStructure({ campaign: c, st }: { campaign: Campaign; st:
           </div>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
             {ads.slice(0, 4).map((a) => (
-              <AdTile key={a.id} ad={a} currency={currency} adSetName={data.adSets.length > 1 ? names.get(a.adSetId) : undefined} />
+              <AdTile key={a.id} ad={a} currency={currency} platform={c.platform} adSetName={data.adSets.length > 1 ? names.get(a.adSetId) : undefined} />
             ))}
           </div>
         </section>
@@ -299,7 +299,7 @@ export function AdSetsTab({ campaign: c, st, onSynced }: { campaign: Campaign; s
               <span className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-[13px]">
                 <span className="flex items-center gap-2" title={s.statusBlocker ?? undefined}>
                   <Toggle checked={s.switchOn} onChange={() => void st.toggleAdSet(s)} label={`${s.switchOn ? "Pause" : "Resume"} ${s.name}`} disabled={st.busy(s.id) || Boolean(s.statusBlocker)} />
-                  <span className="text-ink-2">{s.switchOn ? "On" : "Off"} on Meta</span>
+                  <span className="text-ink-2">{s.switchOn ? "On" : "Off"} on {platformWord(c.platform)}</span>
                 </span>
                 {s.adCount > 0 && (
                   <Link href={`/campaigns/${c.id}?tab=ads&adset=${s.id}`} scroll={false} className="font-semibold text-brand no-underline hover:text-brand-hover">
@@ -381,7 +381,7 @@ export function AdsTab({ campaign: c, st, adSetFilter, onSynced }: { campaign: C
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
         {shown.map((a) => (
-          <AdTile key={a.id} ad={a} currency={currency} adSetName={withAds.length > 1 ? names.get(a.adSetId) : undefined} full busy={st.busy(a.id)} onToggle={() => void st.toggleAd(a)} />
+          <AdTile key={a.id} ad={a} currency={currency} platform={c.platform} adSetName={withAds.length > 1 ? names.get(a.adSetId) : undefined} full busy={st.busy(a.id)} onToggle={() => void st.toggleAd(a)} />
         ))}
       </div>
     </div>

@@ -7,7 +7,7 @@ import type { CampaignAd } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { Button, Card, Dialog, Pill, Toggle } from "@/components/app/ui";
-import { DELIVERY_TONE, FORMAT_LABEL, FREQ_CEILING, ctrOf, deliveryLabel, roasOf } from "./structure";
+import { DELIVERY_TONE, FORMAT_LABEL, FREQ_CEILING, ctrOf, deliveryLabel, platformWord, roasOf } from "./structure";
 
 // The wizard's live preview (Facebook / Instagram / Reels mock-ups), loaded only when opened.
 const MetaAdPreview = dynamic(() => import("@/components/app/new-campaign/MetaAdPreview").then((m) => m.MetaAdPreview), {
@@ -17,6 +17,32 @@ const MetaAdPreview = dynamic(() => import("@/components/app/new-campaign/MetaAd
 
 /** "GET_QUOTE" → "Get Quote", the way Meta labels the button. */
 const ctaLabel = (v: string | null) => (v && v !== "NO_BUTTON" ? v.toLowerCase().split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : "");
+
+/** A full-screen vertical ad as TikTok shows it: the cover, the account, the text and the button. */
+function FeedPreview({ imageUrl, name, text, cta, video }: { imageUrl: string | null; name: string; text: string; cta: string; video: boolean }) {
+  const [broken, setBroken] = useState(false);
+  return (
+    <div className="relative mx-auto aspect-[9/16] w-full max-w-[300px] overflow-hidden rounded-2xl bg-[#111] text-white">
+      {imageUrl && !broken ? (
+        /* eslint-disable-next-line @next/next/no-img-element -- TikTok CDN URLs, not optimisable */
+        <img src={imageUrl} alt="" onError={() => setBroken(true)} className="absolute inset-0 h-full w-full object-cover" />
+      ) : (
+        <span className="absolute inset-0 flex items-center justify-center text-sm text-white/60">No preview image</span>
+      )}
+      {video && (
+        <span className="absolute left-1/2 top-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/40" aria-hidden="true">
+          <span className="ml-1 h-0 w-0 border-y-[11px] border-l-[18px] border-y-transparent border-l-white" />
+        </span>
+      )}
+      <div className="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-3.5 pt-16">
+        <span className="text-sm font-semibold">{name}</span>
+        {text && <span className="line-clamp-3 text-[13px] leading-snug [text-wrap:pretty]">{text}</span>}
+        <span className="text-[11px] text-white/70">Sponsored</span>
+        {cta && <span className="mt-1 rounded-md bg-[#fe2c55] py-2 text-center text-[13px] font-semibold">{cta}</span>}
+      </div>
+    </div>
+  );
+}
 
 /**
  * One ad (guide §5.3 ad tiles): creative, ROAS / CTR / spend and a
@@ -31,8 +57,11 @@ export function AdTile({
   full = false,
   busy = false,
   onToggle,
+  platform = "META",
 }: {
   ad: CampaignAd;
+  /** Where it runs: TikTok ads get a TikTok-style preview and "on TikTok" wording. */
+  platform?: string;
   currency: string | null;
   adSetName?: string;
   full?: boolean;
@@ -54,6 +83,8 @@ export function AdTile({
   const freqColor = fatigued ? "bg-neg" : ad.fatigue.level === "watch" ? "bg-warn" : "bg-brand";
   const img = src && src !== brokenSrc ? src : null;
   const ended = ad.status === "ENDED";
+  const where = platformWord(platform);
+  const meta = platform === "META";
   // The frequency is already on the line above; keep only the rest of the read.
   const rest = ad.fatigue.reason?.replace(/^Frequency [\d.]+(: | and )/, "") ?? null;
   const reason = rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : null;
@@ -140,7 +171,7 @@ export function AdTile({
         </div>
 
         {ended ? (
-          <p className="mt-auto text-xs text-ink-2">{ad.effectiveStatus === "DELETED" ? "Deleted on Meta. Its results stay in the campaign totals." : "This ad has ended."}</p>
+          <p className="mt-auto text-xs text-ink-2">{ad.effectiveStatus === "DELETED" ? `Deleted on ${where}. Its results stay in the campaign totals.` : "This ad has ended."}</p>
         ) : (
           <div className="mt-auto flex flex-col gap-1.5">
             <span className="relative h-1.5 rounded-full bg-surface-3" role="meter" aria-label="Frequency" aria-valuemin={0} aria-valuemax={FREQ_CEILING} aria-valuenow={Math.min(freq, FREQ_CEILING)}>
@@ -155,15 +186,16 @@ export function AdTile({
           open={previewing}
           onClose={() => setPreviewing(false)}
           title={ad.name}
-          sub="How the ad looks on Meta. Switch between Facebook, Instagram and Reels / Stories."
-          width={560}
+          sub={meta ? "How the ad looks on Meta. Switch between Facebook, Instagram and Reels / Stories." : `How the ad looks on ${where}. The cover stands in for the video, which plays on ${where}.`}
+          width={meta ? 560 : 420}
           footer={
             <Button variant="secondary" onClick={() => setPreviewing(false)}>
               Close
             </Button>
           }
         >
-          {previewing && (
+          {previewing && !meta && <FeedPreview imageUrl={ad.imageUrl} name={ad.pageName || where} text={ad.body ?? ""} cta={ctaLabel(ad.callToAction)} video={ad.format === "VIDEO"} />}
+          {previewing && meta && (
             <MetaAdPreview
               pageName={ad.pageName || "Your Page"}
               imageUrl={ad.format === "VIDEO" ? null : ad.imageUrl}
@@ -181,7 +213,7 @@ export function AdTile({
 
         {full && onToggle && !ended && (
           <div className="flex items-center justify-between gap-3 border-t border-line pt-3 text-[13px]">
-            <span className="text-ink-2">{ad.switchOn ? "On" : "Off"} on Meta</span>
+            <span className="text-ink-2">{ad.switchOn ? "On" : "Off"} on {where}</span>
             <span title={ad.statusBlocker ?? undefined}>
               <Toggle checked={ad.switchOn} onChange={onToggle} label={`${ad.switchOn ? "Pause" : "Resume"} ${ad.name}`} disabled={busy || Boolean(ad.statusBlocker)} />
             </span>

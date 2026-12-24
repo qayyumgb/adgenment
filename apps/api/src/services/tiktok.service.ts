@@ -1,18 +1,22 @@
 /**
- * TikTok Marketing API v1.3 wrapper.
+ * TikTok API for Business (Marketing API v1.3) wrapper.
  *
- * TikTok's API wraps every response in `{ code, message, data, ... }` —
- * we treat any `code !== 0` as a failure. Most GET endpoints expect JSON
- * arrays passed as query parameters (URL-encoded JSON strings).
+ * Every response is wrapped in `{ code, message, data, request_id }`; any
+ * `code !== 0` is a failure. GET endpoints take arrays and objects as JSON
+ * strings in the query. The token goes in the `Access-Token` header.
+ *
+ * Field names follow TikTok's official SDK spec (tiktok/tiktok-business-api-sdk,
+ * Feb 2026). Reads are defensive: TikTok adds and renames fields, so anything
+ * missing falls back instead of failing the sync.
  */
 
 import { createOAuthState } from "../lib/oauth-state";
 
-const TIKTOK_BASE = "https://business-api.tiktok.com/open_api/v1.3";
-const TIKTOK_TOKEN_URL =
-  "https://business-api.tiktok.com/open_api/v2/oauth2/access_token";
-const TIKTOK_AUTH_URL = "https://www.tiktok.com/v2/auth/authorize";
-const SCOPES = ["tt.advertiser.read", "tt.advertiser.write"];
+const API = "https://business-api.tiktok.com/open_api/v1.3";
+/** Advertiser authorization (TikTok for Business), not the consumer Login Kit. */
+const AUTH_URL = "https://business-api.tiktok.com/portal/auth";
+const PAGE_SIZE = 1000;
+const MAX_PAGES = 50;
 
 export interface TikTokAdvertiser {
   id: string;
@@ -22,24 +26,61 @@ export interface TikTokAdvertiser {
   timezone?: string;
 }
 
+/** A campaign from /campaign/get/. */
 export interface TikTokCampaign {
   campaign_id: string;
-  campaign_name: string;
-  status: string;
-  objective_type: string;
-  budget: number;
-  budget_mode: string;
+  campaign_name?: string;
+  objective_type?: string;
+  /** ENABLE | DISABLE: the switch. */
+  operation_status?: string;
+  /** Delivery state, e.g. CAMPAIGN_STATUS_ENABLE, CAMPAIGN_STATUS_DISABLE, CAMPAIGN_STATUS_DELETE, CAMPAIGN_STATUS_BUDGET_EXCEED. */
+  secondary_status?: string;
+  budget?: number;
+  /** BUDGET_MODE_DAY | BUDGET_MODE_TOTAL | BUDGET_MODE_INFINITE (budget on the ad groups) | BUDGET_MODE_DYNAMIC_DAILY_BUDGET. */
+  budget_mode?: string;
   create_time?: string;
+  /** Older v1.3 responses. */
+  status?: string;
 }
 
-export interface TikTokCampaignMetric {
+/** An ad group from /adgroup/get/ (or /smart_plus/adgroup/get/). */
+export interface TikTokAdGroup {
+  adgroup_id: string;
   campaign_id: string;
-  stat_time_day: string;
-  impressions: string;
-  clicks: string;
-  spend: string;
-  conversions: string;
-  real_time_conversion_rate?: string;
+  adgroup_name?: string;
+  operation_status?: string;
+  secondary_status?: string;
+  budget?: number;
+  budget_mode?: string;
+  optimization_goal?: string;
+  /** "YYYY-MM-DD HH:MM:SS", UTC. */
+  schedule_start_time?: string;
+  schedule_end_time?: string;
+  /** SCHEDULE_START_END | SCHEDULE_FROM_NOW (no end). */
+  schedule_type?: string;
+}
+
+/** An ad, flattened from /ad/get/ or /smart_plus/ad/get/. */
+export interface TikTokAd {
+  ad_id: string;
+  adgroup_id: string;
+  campaign_id: string;
+  ad_name?: string;
+  operation_status?: string;
+  secondary_status?: string;
+  /** SINGLE_VIDEO | SINGLE_IMAGE | CAROUSEL_ADS | … */
+  ad_format?: string;
+  ad_text?: string;
+  call_to_action?: string;
+  landing_page_url?: string;
+  display_name?: string;
+  video_id?: string;
+  image_ids?: string[];
+}
+
+export interface TikTokReportRow {
+  dimensions: Record<string, string>;
+  metrics: Record<string, string>;
 }
 
 interface TikTokEnvelope<T> {
@@ -48,6 +89,11 @@ interface TikTokEnvelope<T> {
   request_id?: string;
   data: T;
 }
+type Paged<T> = { list?: T[]; page_info?: { page?: number; total_page?: number; total_number?: number } };
+
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" ? String(v) : undefined);
+const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" && !Number.isNaN(Number(v)) ? Number(v) : undefined);
+const first = <T>(v: unknown): T | undefined => (Array.isArray(v) && v.length ? (v[0] as T) : undefined);
 
 class TikTokAdsService {
   private get appId(): string {
@@ -69,186 +115,250 @@ class TikTokAdsService {
   }
 
   /* ───────────────────────────────── */
-  /* OAuth                             */
+  /* OAuth (advertiser authorization)  */
   /* ───────────────────────────────── */
 
+  /** The advertiser picks the ad accounts to share; permissions are set on the app, not in the URL. */
   getOAuthUrl(userId: string): string {
     const params = new URLSearchParams({
       app_id: this.appId,
-      redirect_uri: this.redirectUri,
       state: createOAuthState(userId, "TIKTOK"),
-      scope: SCOPES.join(","),
-      response_type: "code",
+      redirect_uri: this.redirectUri,
     });
-    return `${TIKTOK_AUTH_URL}?${params.toString()}`;
+    return `${AUTH_URL}?${params.toString()}`;
   }
 
-  async exchangeCodeForToken(code: string): Promise<{
+  /**
+   * The callback's `auth_code` → a token for the advertisers they shared.
+   * Advertiser tokens usually don't expire; when TikTok sends an expiry, it's kept.
+   */
+  async exchangeCodeForToken(authCode: string): Promise<{
     access_token: string;
+    refresh_token: string | null;
     advertiser_ids: string[];
     expires_in: number;
-    scope?: string[];
   }> {
-    const body = {
-      app_id: this.appId,
-      secret: this.appSecret,
-      auth_code: code,
-      grant_type: "authorization_code",
-    };
-    const data = await this.tiktokFetch<
-      TikTokEnvelope<{
-        access_token: string;
-        advertiser_ids: string[];
-        expires_in?: number;
-        scope?: string[];
-      }>
-    >(TIKTOK_TOKEN_URL, {
+    const res = await this.tiktokFetch<TikTokEnvelope<Record<string, unknown>>>(`${API}/oauth2/access_token/`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ app_id: this.appId, secret: this.appSecret, auth_code: authCode }),
     });
-
+    const d = res.data ?? {};
+    const ids = Array.isArray(d.advertiser_ids) ? d.advertiser_ids.map(String).filter(Boolean) : [];
     return {
-      access_token: data.data.access_token,
-      advertiser_ids: data.data.advertiser_ids ?? [],
-      expires_in: data.data.expires_in ?? 0,
-      scope: data.data.scope,
+      access_token: str(d.access_token) ?? "",
+      refresh_token: str(d.refresh_token) ?? null,
+      advertiser_ids: ids,
+      expires_in: num(d.access_token_expire_in) ?? num(d.expires_in) ?? 0,
     };
+  }
+
+  /** Every advertiser this token can manage (when the token answer leaves the list out). */
+  async getAuthorizedAdvertisers(accessToken: string): Promise<string[]> {
+    const params = new URLSearchParams({ app_id: this.appId, secret: this.appSecret });
+    const res = await this.tiktokFetch<TikTokEnvelope<{ list?: Array<{ advertiser_id?: unknown }> }>>(`${API}/oauth2/advertiser/get/?${params}`, {
+      method: "GET",
+      headers: { "Access-Token": accessToken },
+    });
+    return (res.data?.list ?? []).map((a) => str(a.advertiser_id)).filter((x): x is string => Boolean(x));
   }
 
   /* ───────────────────────────────── */
   /* Advertisers                       */
   /* ───────────────────────────────── */
 
-  async getAdvertiserInfo(
-    accessToken: string,
-    advertiserIds: string[]
-  ): Promise<TikTokAdvertiser[]> {
-    if (advertiserIds.length === 0) return [];
-
-    const params = new URLSearchParams({
-      advertiser_ids: JSON.stringify(advertiserIds),
-      fields: JSON.stringify([
-        "id",
-        "name",
-        "currency",
-        "status",
-        "timezone",
-      ]),
-    });
-
-    const data = await this.tiktokFetch<
-      TikTokEnvelope<{
-        list?: Array<{
-          advertiser_id?: string;
-          id?: string;
-          name?: string;
-          currency?: string;
-          status?: string;
-          timezone?: string;
-        }>;
-      }>
-    >(`${TIKTOK_BASE}/advertiser/info/?${params.toString()}`, {
-      method: "GET",
-      headers: { "Access-Token": accessToken },
-    });
-
-    return (data.data.list ?? []).map((a) => ({
-      id: String(a.advertiser_id ?? a.id ?? ""),
-      name: a.name ?? "",
-      currency: a.currency ?? "USD",
-      status: a.status ?? "STATUS_UNKNOWN",
-      timezone: a.timezone,
-    }));
+  async getAdvertiserInfo(accessToken: string, advertiserIds: string[]): Promise<TikTokAdvertiser[]> {
+    const out: TikTokAdvertiser[] = [];
+    // TikTok takes up to 100 advertisers a call.
+    for (let i = 0; i < advertiserIds.length; i += 100) {
+      const params = new URLSearchParams({ advertiser_ids: JSON.stringify(advertiserIds.slice(i, i + 100)) });
+      const res = await this.tiktokFetch<TikTokEnvelope<{ list?: Array<Record<string, unknown>> }>>(`${API}/advertiser/info/?${params}`, {
+        method: "GET",
+        headers: { "Access-Token": accessToken },
+      });
+      for (const a of res.data?.list ?? []) {
+        out.push({
+          id: str(a.advertiser_id) ?? str(a.id) ?? "",
+          name: str(a.name) ?? "",
+          currency: str(a.currency) ?? "USD",
+          status: str(a.status) ?? "STATUS_UNKNOWN",
+          timezone: str(a.timezone) ?? str(a.display_timezone),
+        });
+      }
+    }
+    return out.filter((a) => a.id);
   }
 
   /* ───────────────────────────────── */
-  /* Campaigns                         */
+  /* Campaigns, ad groups, ads         */
   /* ───────────────────────────────── */
 
-  async getCampaigns(
-    accessToken: string,
-    advertiserId: string
-  ): Promise<TikTokCampaign[]> {
-    const params = new URLSearchParams({
-      advertiser_id: advertiserId,
-      fields: JSON.stringify([
-        "campaign_id",
-        "campaign_name",
-        "status",
-        "objective_type",
-        "budget",
-        "budget_mode",
-        "create_time",
-      ]),
-      page_size: "1000",
-    });
-
-    const data = await this.tiktokFetch<
-      TikTokEnvelope<{ list?: TikTokCampaign[] }>
-    >(`${TIKTOK_BASE}/campaign/get/?${params.toString()}`, {
-      method: "GET",
-      headers: { "Access-Token": accessToken },
-    });
-    return data.data.list ?? [];
+  async getCampaigns(accessToken: string, advertiserId: string): Promise<TikTokCampaign[]> {
+    const rows = await this.getAll<Record<string, unknown>>("/campaign/get/", { advertiser_id: advertiserId }, accessToken);
+    return rows
+      .map((c) => ({
+        campaign_id: str(c.campaign_id) ?? "",
+        campaign_name: str(c.campaign_name),
+        objective_type: str(c.objective_type),
+        operation_status: str(c.operation_status),
+        secondary_status: str(c.secondary_status),
+        budget: num(c.budget),
+        budget_mode: str(c.budget_mode),
+        create_time: str(c.create_time),
+        status: str(c.status),
+      }))
+      .filter((c) => c.campaign_id);
   }
 
-  async getCampaignMetrics(
+  async getAdGroups(accessToken: string, advertiserId: string): Promise<TikTokAdGroup[]> {
+    const rows = await this.getAll<Record<string, unknown>>("/adgroup/get/", { advertiser_id: advertiserId }, accessToken);
+    return rows.map(adGroupOf).filter((g): g is TikTokAdGroup => g !== null);
+  }
+
+  async getAds(accessToken: string, advertiserId: string): Promise<TikTokAd[]> {
+    const rows = await this.getAll<Record<string, unknown>>("/ad/get/", { advertiser_id: advertiserId }, accessToken);
+    return rows
+      .map((a): TikTokAd | null => {
+        const ad_id = str(a.ad_id);
+        const adgroup_id = str(a.adgroup_id);
+        const campaign_id = str(a.campaign_id);
+        if (!ad_id || !adgroup_id || !campaign_id) return null;
+        return {
+          ad_id,
+          adgroup_id,
+          campaign_id,
+          ad_name: str(a.ad_name),
+          operation_status: str(a.operation_status),
+          secondary_status: str(a.secondary_status),
+          ad_format: str(a.ad_format),
+          ad_text: str(a.ad_text),
+          call_to_action: str(a.call_to_action),
+          landing_page_url: str(a.landing_page_url),
+          display_name: str(a.display_name),
+          video_id: str(a.video_id),
+          image_ids: Array.isArray(a.image_ids) ? a.image_ids.map(String).filter(Boolean) : [],
+        };
+      })
+      .filter((a): a is TikTokAd => a !== null);
+  }
+
+  /** Upgraded Smart+ campaigns keep their ad groups and ads behind /smart_plus/ (same ids, nested ad fields). */
+  async getSmartPlusAdGroups(accessToken: string, advertiserId: string, campaignIds: string[]): Promise<TikTokAdGroup[]> {
+    const out: TikTokAdGroup[] = [];
+    for (let i = 0; i < campaignIds.length; i += 100) {
+      const rows = await this.getAll<Record<string, unknown>>(
+        "/smart_plus/adgroup/get/",
+        { advertiser_id: advertiserId, filtering: JSON.stringify({ campaign_ids: campaignIds.slice(i, i + 100) }) },
+        accessToken,
+        100
+      );
+      out.push(...rows.map(adGroupOf).filter((g): g is TikTokAdGroup => g !== null));
+    }
+    return out;
+  }
+
+  async getSmartPlusAds(accessToken: string, advertiserId: string, campaignIds: string[]): Promise<TikTokAd[]> {
+    const out: TikTokAd[] = [];
+    for (let i = 0; i < campaignIds.length; i += 100) {
+      const rows = await this.getAll<Record<string, unknown>>(
+        "/smart_plus/ad/get/",
+        { advertiser_id: advertiserId, filtering: JSON.stringify({ campaign_ids: campaignIds.slice(i, i + 100) }) },
+        accessToken,
+        100
+      );
+      for (const a of rows) {
+        const ad_id = str(a.smart_plus_ad_id) ?? str(a.ad_id);
+        const adgroup_id = str(a.adgroup_id);
+        const campaign_id = str(a.campaign_id);
+        if (!ad_id || !adgroup_id || !campaign_id) continue;
+        // One ad holds several creatives and texts; the first stands for it in previews.
+        const creative = first<Record<string, unknown>>(a.creative_list);
+        const info = (creative?.creative_info ?? {}) as Record<string, unknown>;
+        const video = (info.video_info ?? {}) as Record<string, unknown>;
+        const image = first<Record<string, unknown>>(info.image_info);
+        out.push({
+          ad_id,
+          adgroup_id,
+          campaign_id,
+          ad_name: str(a.ad_name),
+          operation_status: str(a.operation_status),
+          secondary_status: str(a.secondary_status),
+          ad_format: str(info.ad_format),
+          ad_text: str(first<Record<string, unknown>>(a.ad_text_list)?.ad_text),
+          call_to_action: str(first<Record<string, unknown>>(a.call_to_action_list)?.call_to_action),
+          landing_page_url: str(first<Record<string, unknown>>(a.landing_page_url_list)?.landing_page_url),
+          video_id: str(video.video_id),
+          image_ids: image && str(image.web_uri) ? [str(image.web_uri)!] : [],
+        });
+      }
+    }
+    return out;
+  }
+
+  /** Cover images for videos (ad previews). Up to 60 ids a call. */
+  async getVideoCovers(accessToken: string, advertiserId: string, videoIds: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (let i = 0; i < videoIds.length; i += 60) {
+      const params = new URLSearchParams({ advertiser_id: advertiserId, video_ids: JSON.stringify(videoIds.slice(i, i + 60)) });
+      const res = await this.tiktokFetch<TikTokEnvelope<{ list?: Array<Record<string, unknown>> }>>(`${API}/file/video/ad/info/?${params}`, {
+        method: "GET",
+        headers: { "Access-Token": accessToken },
+      });
+      for (const v of res.data?.list ?? []) {
+        const id = str(v.video_id);
+        const cover = str(v.video_cover_url) ?? str(v.poster_url);
+        if (id && cover) out.set(id, cover);
+      }
+    }
+    return out;
+  }
+
+  /** Image URLs for image ids (ad previews). Up to 100 ids a call. */
+  async getImageUrls(accessToken: string, advertiserId: string, imageIds: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (let i = 0; i < imageIds.length; i += 100) {
+      const params = new URLSearchParams({ advertiser_id: advertiserId, image_ids: JSON.stringify(imageIds.slice(i, i + 100)) });
+      const res = await this.tiktokFetch<TikTokEnvelope<{ list?: Array<Record<string, unknown>> }>>(`${API}/file/image/ad/info/?${params}`, {
+        method: "GET",
+        headers: { "Access-Token": accessToken },
+      });
+      for (const v of res.data?.list ?? []) {
+        const id = str(v.image_id);
+        const url = str(v.image_url);
+        if (id && url) out.set(id, url);
+      }
+    }
+    return out;
+  }
+
+  /* ───────────────────────────────── */
+  /* Reports                           */
+  /* ───────────────────────────────── */
+
+  /**
+   * The synchronous report (/report/integrated/get/), every page. Days are in
+   * the advertiser's time zone. A daily report spans at most 30 days.
+   */
+  async getReport(
     accessToken: string,
     advertiserId: string,
-    startDate: string,
-    endDate: string
-  ): Promise<TikTokCampaignMetric[]> {
-    // TikTok reporting endpoint accepts query params for filtering; we use
-    // GET with the parameters in the URL for simplicity (the platform also
-    // accepts POST with JSON, but GET is documented and friendlier to test).
-    const params = new URLSearchParams({
-      advertiser_id: advertiserId,
-      start_date: startDate,
-      end_date: endDate,
-      page_size: "1000",
-      report_type: "BASIC",
-      data_level: "AUCTION_CAMPAIGN",
-      dimensions: JSON.stringify(["campaign_id", "stat_time_day"]),
-      metrics: JSON.stringify([
-        "impressions",
-        "clicks",
-        "spend",
-        "conversions",
-        "real_time_conversion_rate",
-      ]),
-    });
-
-    const data = await this.tiktokFetch<
-      TikTokEnvelope<{
-        list?: Array<{
-          dimensions?: {
-            campaign_id?: string;
-            stat_time_day?: string;
-          };
-          metrics?: {
-            impressions?: string;
-            clicks?: string;
-            spend?: string;
-            conversions?: string;
-            real_time_conversion_rate?: string;
-          };
-        }>;
-      }>
-    >(`${TIKTOK_BASE}/report/integrated/get/?${params.toString()}`, {
-      method: "GET",
-      headers: { "Access-Token": accessToken },
-    });
-
-    return (data.data.list ?? []).map((row) => ({
-      campaign_id: row.dimensions?.campaign_id ?? "",
-      stat_time_day: row.dimensions?.stat_time_day ?? "",
-      impressions: row.metrics?.impressions ?? "0",
-      clicks: row.metrics?.clicks ?? "0",
-      spend: row.metrics?.spend ?? "0",
-      conversions: row.metrics?.conversions ?? "0",
-      real_time_conversion_rate: row.metrics?.real_time_conversion_rate,
-    }));
+    q: { level: "AUCTION_CAMPAIGN" | "AUCTION_ADGROUP" | "AUCTION_AD"; dimensions: string[]; metrics: string[]; start: string; end: string }
+  ): Promise<TikTokReportRow[]> {
+    const rows = await this.getAll<{ dimensions?: Record<string, unknown>; metrics?: Record<string, unknown> }>(
+      "/report/integrated/get/",
+      {
+        advertiser_id: advertiserId,
+        report_type: "BASIC",
+        data_level: q.level,
+        dimensions: JSON.stringify(q.dimensions),
+        metrics: JSON.stringify(q.metrics),
+        start_date: q.start,
+        end_date: q.end,
+      },
+      accessToken
+    );
+    const flat = (o: Record<string, unknown> | undefined) => Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, v === null || v === undefined ? "" : String(v)]));
+    return rows.map((r) => ({ dimensions: flat(r.dimensions), metrics: flat(r.metrics) }));
   }
 
   /**
@@ -257,95 +367,39 @@ class TikTokAdsService {
    * "YYYY-MM-DD HH:00:00" in the advertiser's time zone.
    */
   async getHourlyMetrics(accessToken: string, advertiserId: string, day: string) {
-    const params = new URLSearchParams({
-      advertiser_id: advertiserId,
-      start_date: day,
-      end_date: day,
-      page_size: "1000",
-      report_type: "BASIC",
-      data_level: "AUCTION_CAMPAIGN",
-      dimensions: JSON.stringify(["campaign_id", "stat_time_hour"]),
-      metrics: JSON.stringify(["impressions", "clicks", "spend", "conversions"]),
+    const rows = await this.getReport(accessToken, advertiserId, {
+      level: "AUCTION_CAMPAIGN",
+      dimensions: ["campaign_id", "stat_time_hour"],
+      metrics: ["impressions", "clicks", "spend", "conversion"],
+      start: day,
+      end: day,
     });
-    const data = await this.tiktokFetch<
-      TikTokEnvelope<{
-        list?: Array<{ dimensions?: { campaign_id?: string; stat_time_hour?: string }; metrics?: { impressions?: string; clicks?: string; spend?: string; conversions?: string } }>;
-      }>
-    >(`${TIKTOK_BASE}/report/integrated/get/?${params.toString()}`, { method: "GET", headers: { "Access-Token": accessToken } });
-    return (data.data.list ?? [])
+    return rows
       .map((row) => {
-        const t = row.dimensions?.stat_time_hour ?? "";
+        const t = row.dimensions.stat_time_hour ?? "";
         return {
-          campaignId: row.dimensions?.campaign_id ?? "",
+          campaignId: row.dimensions.campaign_id ?? "",
           date: t.slice(0, 10),
           hour: Number(t.slice(11, 13)),
-          spend: Number(row.metrics?.spend ?? 0),
-          impressions: Number(row.metrics?.impressions ?? 0),
-          clicks: Number(row.metrics?.clicks ?? 0),
-          conversions: Number(row.metrics?.conversions ?? 0),
+          spend: Number(row.metrics.spend || 0),
+          impressions: Number(row.metrics.impressions || 0),
+          clicks: Number(row.metrics.clicks || 0),
+          conversions: Number(row.metrics.conversion || 0),
         };
       })
       .filter((r) => r.campaignId && /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.hour >= 0 && r.hour < 24);
   }
 
   /* ───────────────────────────────── */
-  /* Mutations                         */
+  /* Mutations (not used yet: phase 2) */
   /* ───────────────────────────────── */
 
-  async createCampaign(
-    accessToken: string,
-    advertiserId: string,
-    data: {
-      name: string;
-      objective_type: string;
-      budget_mode: "BUDGET_MODE_DAY" | "BUDGET_MODE_TOTAL";
-      budget: number;
-      status?: string;
-    }
-  ): Promise<{ campaign_id: string }> {
-    const res = await this.tiktokFetch<
-      TikTokEnvelope<{ campaign_id?: string }>
-    >(`${TIKTOK_BASE}/campaign/create/`, {
+  async updateCampaignStatus(accessToken: string, advertiserId: string, campaignId: string, status: "ENABLE" | "DISABLE" | "DELETE"): Promise<{ campaign_id: string }> {
+    await this.tiktokFetch<TikTokEnvelope<unknown>>(`${API}/campaign/status/update/`, {
       method: "POST",
-      headers: {
-        "Access-Token": accessToken,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        advertiser_id: advertiserId,
-        campaign_name: data.name,
-        objective_type: data.objective_type,
-        budget_mode: data.budget_mode,
-        budget: data.budget,
-        operation_status: data.status ?? "DISABLE",
-      }),
+      headers: { "Access-Token": accessToken, "content-type": "application/json" },
+      body: JSON.stringify({ advertiser_id: advertiserId, campaign_ids: [campaignId], operation_status: status }),
     });
-    const id = res.data.campaign_id;
-    if (!id) throw new Error("TikTok API: campaign create returned no id");
-    return { campaign_id: id };
-  }
-
-  async updateCampaignStatus(
-    accessToken: string,
-    advertiserId: string,
-    campaignId: string,
-    status: "ENABLE" | "DISABLE" | "DELETE"
-  ): Promise<{ campaign_id: string }> {
-    await this.tiktokFetch<TikTokEnvelope<unknown>>(
-      `${TIKTOK_BASE}/campaign/status/update/`,
-      {
-        method: "POST",
-        headers: {
-          "Access-Token": accessToken,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          advertiser_id: advertiserId,
-          campaign_ids: [campaignId],
-          operation_status: status,
-        }),
-      }
-    );
     return { campaign_id: campaignId };
   }
 
@@ -353,13 +407,23 @@ class TikTokAdsService {
   /* Internals                         */
   /* ───────────────────────────────── */
 
-  private async tiktokFetch<T extends TikTokEnvelope<unknown>>(
-    url: string,
-    init: RequestInit
-  ): Promise<T> {
+  /** Every page of a list endpoint (`data.list` + `data.page_info.total_page`). */
+  private async getAll<T>(path: string, params: Record<string, string>, accessToken: string, pageSize = PAGE_SIZE): Promise<T[]> {
+    const out: T[] = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const qs = new URLSearchParams({ ...params, page: String(page), page_size: String(pageSize) });
+      const res = await this.tiktokFetch<TikTokEnvelope<Paged<T>>>(`${API}${path}?${qs}`, { method: "GET", headers: { "Access-Token": accessToken } });
+      out.push(...(res.data?.list ?? []));
+      const total = res.data?.page_info?.total_page ?? 1;
+      if (page >= total) break;
+    }
+    return out;
+  }
+
+  private async tiktokFetch<T extends TikTokEnvelope<unknown>>(url: string, init: RequestInit): Promise<T> {
     let res: Response;
     try {
-      res = await fetch(url, init);
+      res = await fetch(url, { ...init, signal: AbortSignal.timeout(60_000) });
     } catch (err) {
       const reason = err instanceof Error ? err.message : "network error";
       throw new Error(`TikTok API: ${reason} (code: NETWORK)`);
@@ -370,27 +434,38 @@ class TikTokAdsService {
     try {
       parsed = text ? JSON.parse(text) : {};
     } catch {
-      throw new Error(
-        `TikTok API: invalid JSON response (status: ${res.status})`
-      );
+      throw new Error(`TikTok API: invalid JSON response (status: ${res.status})`);
     }
 
     const env = parsed as TikTokEnvelope<unknown>;
     if (env.code !== 0) {
-      const err = new Error(
-        `TikTok API: ${env.message ?? "Unknown error"} (code: ${env.code ?? res.status})`
-      );
-      (err as Error & { httpStatus?: number; tiktokCode?: number }).httpStatus =
-        res.status;
-      (err as Error & { httpStatus?: number; tiktokCode?: number }).tiktokCode =
-        env.code;
+      const err = new Error(`TikTok API: ${env.message ?? "Unknown error"} (code: ${env.code ?? res.status})`) as Error & { httpStatus?: number; tiktokCode?: number };
+      err.httpStatus = res.status;
+      err.tiktokCode = env.code;
       throw err;
     }
-    if (!res.ok) {
-      throw new Error(`TikTok API: HTTP ${res.status}`);
-    }
+    if (!res.ok) throw new Error(`TikTok API: HTTP ${res.status}`);
     return parsed as T;
   }
+}
+
+function adGroupOf(g: Record<string, unknown>): TikTokAdGroup | null {
+  const adgroup_id = str(g.adgroup_id);
+  const campaign_id = str(g.campaign_id);
+  if (!adgroup_id || !campaign_id) return null;
+  return {
+    adgroup_id,
+    campaign_id,
+    adgroup_name: str(g.adgroup_name),
+    operation_status: str(g.operation_status),
+    secondary_status: str(g.secondary_status),
+    budget: num(g.budget),
+    budget_mode: str(g.budget_mode),
+    optimization_goal: str(g.optimization_goal),
+    schedule_start_time: str(g.schedule_start_time),
+    schedule_end_time: str(g.schedule_end_time),
+    schedule_type: str(g.schedule_type),
+  };
 }
 
 export const tiktokService = new TikTokAdsService();

@@ -2,33 +2,25 @@
 
 Open problems found during development that are waiting on something before they can be fixed. Remove an entry when it ships.
 
-## TikTok: OAuth uses the consumer login, not the advertiser login
+## TikTok: phase 1 built, waiting for a live check
 
-**Status:** waiting for the TikTok developer app (app ID, secret, approval). Fix it before the first live TikTok connection.
+**Status:** built Dec 25 2026 against a fake TikTok API (tests pass); not yet run against a real advertiser. Check it in production with a test advertiser, then remove this entry.
 
-**Problem.** `apps/api/src/services/tiktok.service.ts` sends users to TikTok's consumer Login Kit instead of the Marketing API's advertiser authorization. Connecting a TikTok ad account will most likely fail even with the redirect URL set correctly.
+**What changed.** Connecting uses TikTok for Business advertiser authorization (`https://business-api.tiktok.com/portal/auth`, callback `auth_code`, token from `/open_api/v1.3/oauth2/access_token/`), not the consumer Login Kit. The sync reads campaigns, ad groups (stored as ad sets) and ads with every page, including Upgraded Smart+ ones (`/smart_plus/adgroup/get/`, `/smart_plus/ad/get/`), and 30 days of daily results per campaign and per ad, plus 30-day reach and frequency. Revenue is TikTok's purchase value (`total_complete_payment_rate`), or 0 when the account doesn't report one (the old sync stored 2x spend). Field names come from TikTok's official SDK spec (tiktok/tiktok-business-api-sdk, Feb 2026).
 
-| | Now in code | Marketing API (advertiser auth) |
-|---|---|---|
-| Authorize URL | `https://www.tiktok.com/v2/auth/authorize` | `https://business-api.tiktok.com/portal/auth?app_id=…&state=…&redirect_uri=…` |
-| Callback query | reads `code` (`routes/tiktok.ts`) | TikTok sends `auth_code` (and `state`) |
-| Token exchange | `…/open_api/v2/oauth2/access_token` | `https://business-api.tiktok.com/open_api/v1.3/oauth2/access_token/` |
-| Scopes | `scope=tt.advertiser.read,tt.advertiser.write` in the URL | Set on the app in the TikTok developer portal, not in the URL |
-
-The Marketing API column is from memory. Check it against TikTok's current docs before changing code.
-
-**Fix plan.**
-1. Confirm the endpoints and parameters in the TikTok Marketing API docs (Authentication → Advertiser authorization).
-2. `getOAuthUrl`: switch to the `portal/auth` URL with `app_id`, `state`, `redirect_uri`.
-3. `/tiktok/callback`: accept `auth_code` (fall back to `code`), keep the signed-state check.
-4. `exchangeCodeForToken`: v1.3 token URL; check the response shape (`access_token`, `advertiser_ids`, expiry, if any).
-5. Test end to end with a TikTok sandbox or test advertiser before live use.
+**Check live:**
+1. Connect a TikTok advertiser; it should appear in the Connect dialog to pick.
+2. Sync it; compare a campaign's spend, impressions, clicks and conversions for one day with TikTok Ads Manager (same day, advertiser time zone).
+3. Ad groups and ads show on the campaign page with covers; schedule times look right (TikTok sends them in UTC).
+4. If purchase value is 0 on a sales campaign that has sales, check Railway logs for "[sync/tiktok] ... report without purchase metrics".
 
 **Live redirect URL** (register in the TikTok app and set as `TIKTOK_REDIRECT_URI` on Railway, character for character):
-`https://<live API host>/api/tiktok/callback`. Use the same host as the live `META_REDIRECT_URI` on Railway (per `IMPLEMENTATION.md`: `https://adgeniusapi-production.up.railway.app`). If the API moves to a custom domain, update TikTok, Meta and Railway together.
+`https://adgeniusapi-production.up.railway.app/api/tiktok/callback`. If the API moves to a custom domain, update TikTok, Meta and Railway together.
+
+**Phase 3 note (creating campaigns).** From 1 Jan 2027 TikTok's legacy create endpoints (`/campaign/create/`, `/adgroup/create/`, `/ad/create/`) no longer accept non-Search Sales, App Promotion and Lead Generation campaigns; those go through the Upgraded Smart+ APIs. Other goals (Traffic, Reach, Video views, Engagement) can still use the legacy flow.
 
 ## Advertix Command: next items
 
 Left from the Command spec after V1–V3 (Meta). Done since: background run with live status (command-run job), owner approval of a whole command (one approval request, path /commands/:id/approved-run), launch to every Meta destination (WhatsApp, Messenger, Instagram messages and profile, calls, Page likes, reactions), a wider Undo (pauses a new ad or a launch; deletes drafts, copies, creatives and audiences the command made while nothing else uses them), Edit that brings back the follow-up answers with picked items as chips, bottom sheets for the chip lists on phones, and carousels added as a new ad to a live campaign (built Dec 25 without a live Meta run: the local Meta app is in development mode, which can't create ads; check it on the test ad account in production). Do these after the current round of fixes from live testing.
 
-1. **Other platforms.** TikTok (after the OAuth fix above; Sales, App and Lead campaigns may need the Smart+ APIs, claim unverified), Google (after Ads API access), LinkedIn (after API approval). The preview should show "Connect TikTok" for a platform that isn't connected.
+1. **Other platforms.** TikTok (phase 1, connect and sync, is built; Sales, App and Lead campaigns must be created through the Upgraded Smart+ APIs from 1 Jan 2027), Google (after Ads API access), LinkedIn (after API approval). The preview should show "Connect TikTok" for a platform that isn't connected.

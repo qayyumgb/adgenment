@@ -13,6 +13,9 @@ import type { PillTone } from "@/components/app/ui";
  * pause / resume / budget actions shared by the Overview, Ad sets and Ads tabs.
  */
 
+/** Where a campaign runs, in words: "Meta", "TikTok". */
+export const platformWord = (p: string | null | undefined) => ({ META: "Meta", TIKTOK: "TikTok", GOOGLE: "Google", LINKEDIN: "LinkedIn" } as Record<string, string>)[p ?? "META"] ?? "the platform";
+
 export const FORMAT_LABEL: Record<CampaignAd["format"], string> = { IMAGE: "Image", VIDEO: "Video", CAROUSEL: "Carousel", UNKNOWN: "Ad" };
 
 /** Frequency at which most audiences tune out; the fatigue bar is drawn against it. */

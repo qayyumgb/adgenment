@@ -31,13 +31,16 @@ router.get(
 router.get("/callback", async (req: Request, res: Response) => {
   const failureUrl = `${FRONTEND_URL}/connect/done?error=tiktok_failed`;
   try {
-    const { code, state, error: oauthError } = req.query;
+    // TikTok's advertiser authorization sends `auth_code` (older flows: `code`).
+    const { state, error: oauthError } = req.query;
+    const code = typeof req.query.auth_code === "string" && req.query.auth_code ? req.query.auth_code : req.query.code;
 
     if (typeof oauthError === "string" && oauthError) {
       return res.redirect(`${FRONTEND_URL}/connect/done?error=tiktok_cancelled`);
     }
     if (typeof code !== "string" || !code) {
-      return res.redirect(failureUrl);
+      // Declined on TikTok's page: no code comes back.
+      return res.redirect(`${FRONTEND_URL}/connect/done?error=tiktok_cancelled`);
     }
     // Signed, unexpired, unused and for this platform (lib/oauth-state);
     // a forged or replayed state never reaches a workspace.
@@ -56,7 +59,9 @@ router.get("/callback", async (req: Request, res: Response) => {
     }
 
     const tokens = await tiktokService.exchangeCodeForToken(code);
-    if (!tokens.access_token || tokens.advertiser_ids.length === 0) {
+    if (!tokens.access_token) return res.redirect(failureUrl);
+    const advertiserIds = tokens.advertiser_ids.length ? tokens.advertiser_ids : await tiktokService.getAuthorizedAdvertisers(tokens.access_token).catch(() => []);
+    if (advertiserIds.length === 0) {
       return res.redirect(
         `${FRONTEND_URL}/connect/done?error=tiktok_no_advertisers`
       );
@@ -65,10 +70,7 @@ router.get("/callback", async (req: Request, res: Response) => {
     // TikTok business tokens usually don't expire (expires_in 0); store it when they do.
     const tokenExpiresAt = tokens.expires_in > 0 ? new Date(Date.now() + tokens.expires_in * 1000) : null;
 
-    const advertisers = await tiktokService.getAdvertiserInfo(
-      tokens.access_token,
-      tokens.advertiser_ids
-    );
+    const advertisers = await tiktokService.getAdvertiserInfo(tokens.access_token, advertiserIds);
 
     // Accounts already in Advertix get the new token; new ones wait for the
     // Connect dialog to pick them (A13).
@@ -76,7 +78,7 @@ router.get("/callback", async (req: Request, res: Response) => {
       workspace.id,
       user.id,
       "TIKTOK",
-      { accessToken: encryptedAccess, refreshToken: null, tokenExpiresAt },
+      { accessToken: encryptedAccess, refreshToken: tokens.refresh_token ? encryptToken(tokens.refresh_token) : null, tokenExpiresAt },
       advertisers.map((adv) => ({
         accountId: adv.id,
         accountName: adv.name || `Advertiser ${adv.id}`,
@@ -87,7 +89,8 @@ router.get("/callback", async (req: Request, res: Response) => {
     );
     return res.redirect(`${FRONTEND_URL}/connect/done?${query}`);
   } catch (err) {
-    console.error("[tiktok/callback] error:", err);
+    // The message only (TikTok's code and text): never the request, which holds the secret.
+    console.error("[tiktok/callback] error:", err instanceof Error ? err.message : err);
     return res.redirect(failureUrl);
   }
 });
