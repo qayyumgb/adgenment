@@ -2,6 +2,7 @@ import { Router, type Request, type Response, type NextFunction } from "express"
 import { requireAuth } from "../middleware/auth";
 import { adminCancelDeletion, adminScheduleDeletion, adminWorkspaces, deletionHistory, isSuperadmin } from "../services/retention.service";
 import { adminUserActivity, adminUsers } from "../services/admin-users.service";
+import { setTopicStatus, unmetRequests } from "../services/command-gaps.service";
 
 /**
  * Superadmin (plan C15b): locked workspaces and their deletion. Only users
@@ -58,6 +59,24 @@ router.get("/users/:id/activity", async (req: Request, res: Response, next: Next
     const r = await adminUserActivity(req.params.id);
     if (!r) return res.status(404).json({ error: "User not found" });
     res.json(r);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /admin/requests?days=90 — what Command couldn't do, grouped by topic (Unmet requests). */
+router.get("/requests", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(await unmetRequests(Number(req.query.days) || 90));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /admin/requests/topic { topic, status } — Open, Planned, Done or Won't do. */
+router.post("/requests/topic", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(await setTopicStatus(req.body?.topic, req.body?.status, by(req)));
   } catch (err) {
     next(err);
   }

@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowRight, CalendarRange, Check, Clock, Copy, FilePlus,
 import type { CommandItem, CommandView } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, Pill, PlatformBadge, Toggle, type PillTone, type PlatformKey } from "@/components/app/ui";
+import { AskForThis } from "./AskForThis";
 
 /**
  * One command's preview, then its outcome: one row per action with what
@@ -189,6 +190,7 @@ export function CommandResult({
   onNext,
   onLaunch,
   onKeepPaused,
+  onRequested,
   canAct,
   flat = false,
   decides = false,
@@ -203,6 +205,8 @@ export function CommandResult({
   onLaunch?: (draft: { id: string; name: string }) => void;
   /** A launch preview's "Keep it paused" switch (the command in progress only). */
   onKeepPaused?: (itemId: string, on: boolean) => void;
+  /** "Ask for this" sent: the command as saved (the command in progress only). */
+  onRequested?: (c: CommandView) => void;
   /** The person can change campaigns (and this is their command, or they're an owner). */
   canAct: boolean;
   /** In the history list: no card around it. */
@@ -268,6 +272,7 @@ export function CommandResult({
           )}
         </div>
       )}
+      {onRequested && cmd.mine && cmd.gap === "blocked" && <AskForThis cmd={cmd} onDone={onRequested} className="border-t border-line px-4 py-3 sm:px-5" />}
       {canAct && onLaunch && cmd.launchDraft && (
         <div className="flex flex-wrap items-center gap-3 border-t border-line bg-brand-soft/40 px-4 py-3 sm:px-5">
           <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-brand-soft text-brand-ink" aria-hidden="true">

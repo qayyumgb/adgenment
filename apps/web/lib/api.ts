@@ -185,6 +185,10 @@ export interface CommandView {
   edit: { text: string; mentions: { id: string; name: string; kind: MentionKind; platform?: string | null; creativeType?: CreativeType | null }[] } | null;
   /** A draft this command changed (or found already done): offer to launch it. */
   launchDraft: { id: string; name: string } | null;
+  /** Command couldn't do it ("unsupported") or a change in it ("blocked"): offers "Ask for this". */
+  gap: "unsupported" | "blocked" | null;
+  /** The person asked for it ("Ask for this"). */
+  requested: boolean;
   undoOfId: string | null;
   undone: boolean;
   canUndo: boolean;
@@ -749,6 +753,26 @@ export interface DesignExport {
   /** Also uploaded to the workspace's Meta ad account (ready to publish). */
   metaUploaded: boolean;
   metaError: string | null;
+}
+
+/* Superadmin: Unmet requests (what Command couldn't do) */
+export type UnmetGap = "unsupported" | "blocked" | "question";
+export type TopicStatus = "OPEN" | "PLANNED" | "DONE" | "WONT";
+export interface UnmetTopic {
+  key: string;
+  topic: string;
+  status: TopicStatus;
+  statusBy: string | null;
+  statusAt: string | null;
+  count: number;
+  /** "Ask for this" taps. */
+  requests: number;
+  workspaces: number;
+  kinds: Record<UnmetGap, number>;
+  lastAt: string;
+  /** Asked again after it was marked Planned, Done or Won't do. */
+  newSince: number;
+  examples: { id: string; text: string; gap: UnmetGap; why: string | null; workspace: string; by: string; at: string; requested: boolean; note: string | null }[];
 }
 
 /* Superadmin: Users (leads) */
@@ -2237,6 +2261,7 @@ export function useApiClient() {
       apiFetch<{ command: CommandView }>("/commands/parse", { method: "POST", body: JSON.stringify(data) }),
     decideCommand: (id: string, decision: "approve" | "reject", note?: string) => apiFetch<{ command: CommandView }>(`/commands/${id}/${decision}`, { method: "POST", body: JSON.stringify({ note: note || undefined }) }),
     getCommand: (id: string) => apiFetch<{ command: CommandView }>(`/commands/${id}`),
+    requestCommand: (id: string, note: string) => apiFetch<{ command: CommandView }>(`/commands/${id}/request`, { method: "POST", body: JSON.stringify({ note: note || undefined }) }),
     setKeepPaused: (id: string, itemId: string, on: boolean) => apiFetch<{ command: CommandView }>(`/commands/${id}/keep-paused`, { method: "POST", body: JSON.stringify({ itemId, on }) }),
     commandAction: (id: string, action: "confirm" | "retry" | "cancel" | "undo") => apiFetch<{ command: CommandView }>(`/commands/${id}/${action}`, { method: "POST" }),
     getAutopilot: () => apiFetch<AutopilotSettings>("/automation/autopilot"),
@@ -2412,6 +2437,8 @@ export function useApiClient() {
     copyDesign: (id: string, data: { name: string; width: number; height: number; data: Record<string, unknown> }) => apiFetch<DesignSummary>(`/designs/${id}/copy`, { method: "POST", body: JSON.stringify(data) }),
     exportDesign: (id: string, png: Blob) => uploadDesignFile<DesignExport>(`/designs/${id}/export`, png),
     getAdminWorkspaces: (filter: "locked" | "all") => apiFetch<{ workspaces: AdminWorkspace[] }>(`/admin/workspaces?filter=${filter}`),
+    getAdminRequests: (days: number) => apiFetch<{ days: number; total: number; capped: boolean; topics: UnmetTopic[] }>(`/admin/requests?days=${days}`),
+    setAdminTopicStatus: (topic: string, status: TopicStatus) => apiFetch<{ key: string; status: TopicStatus; statusBy: string | null; statusAt: string }>("/admin/requests/topic", { method: "POST", body: JSON.stringify({ topic, status }) }),
     getAdminDeletions: () => apiFetch<{ deletions: WorkspaceDeletionRecord[] }>("/admin/deletions"),
     getAdminUsers: () => apiFetch<{ users: AdminUser[] }>("/admin/users"),
     getAdminUserActivity: (id: string) => apiFetch<AdminUserActivity>(`/admin/users/${encodeURIComponent(id)}/activity`),

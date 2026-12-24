@@ -8,10 +8,11 @@ import { useApiClient, type AdminWorkspace, type WorkspaceDeletionRecord } from 
 import { PageBody, PageHeader } from "@/components/app/shell/PageHeader";
 import { Button, Card, Dialog, EmptyState, Pill, Segmented, Skeleton, useConfirm, type PillTone } from "@/components/app/ui";
 import { UsersPanel } from "@/components/app/admin/UsersPanel";
+import { RequestsPanel } from "@/components/app/admin/RequestsPanel";
 
 /**
  * Superadmin: Users (everyone who signed up: leads, how far they got, what
- * they did) and Workspaces (plan C15b: locked workspaces and their deletion).
+ * they did), Requests (what Command couldn't do) and Workspaces (plan C15b: locked workspaces and their deletion).
  * Only users listed in SUPERADMIN_EMAILS / SUPERADMIN_CLERK_IDS on the server
  * see it (the API answers 404 to everyone else). The retention rules are the
  * API's (services/retention.service.ts): access removed at 30 days locked,
@@ -159,7 +160,7 @@ export default function AdminPage() {
   const api = useApiClient();
   const me = useApi((c) => c.getMe(), [], { key: "me" });
   const allowed = me.data?.superadmin === true;
-  const [view, setView] = useState<"users" | "workspaces">("users");
+  const [view, setView] = useState<"users" | "workspaces" | "requests">("users");
   const [filter, setFilter] = useState<"locked" | "all">("locked");
   const wsOn = allowed && view === "workspaces";
   const q = useApi((c) => (wsOn ? c.getAdminWorkspaces(filter) : new Promise<never>(() => {})), [wsOn, filter], { key: "admin-workspaces", keepPrevious: true });
@@ -194,7 +195,29 @@ export default function AdminPage() {
     }
   };
 
-  const tabs = <Segmented<"users" | "workspaces"> label="View" value={view} onChange={setView} options={[{ value: "users", label: "Users" }, { value: "workspaces", label: "Workspaces" }]} />;
+  const tabs = (
+    <Segmented<"users" | "workspaces" | "requests">
+      label="View"
+      value={view}
+      onChange={setView}
+      options={[
+        { value: "users", label: "Users" },
+        { value: "workspaces", label: "Workspaces" },
+        { value: "requests", label: "Requests" },
+      ]}
+    />
+  );
+
+  if (view === "requests") {
+    return (
+      <>
+        <PageHeader kicker="Superadmin" title="Requests" summary="What Command couldn't do, by topic, most asked first." actions={tabs} />
+        <PageBody className="max-w-[1080px] gap-4">
+          <RequestsPanel />
+        </PageBody>
+      </>
+    );
+  }
 
   if (view === "users") {
     return (

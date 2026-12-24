@@ -14,6 +14,7 @@ import { Button, Card, EmptyState, Pill, Skeleton } from "@/components/app/ui";
 import { ClientChip } from "@/components/app/command/ClientChip";
 import { CommandBox, MARK, PickedIcon, type CommandBoxHandle, type Picked } from "@/components/app/command/CommandBox";
 import { COMMAND_STATUS, CommandResult, type CommandAction } from "@/components/app/command/CommandResult";
+import { AskForThis } from "@/components/app/command/AskForThis";
 import { CreateSheet, type Created } from "@/components/app/command/CreateSheet";
 
 /**
@@ -440,11 +441,12 @@ export default function CommandPage() {
               <span className="text-sm text-ink-2">You asked: “{current.text}”</span>
               <span className="text-[15px] [text-wrap:pretty]">{current.question}</span>
               <span className="text-sm text-ink-2">For now, Command can pause, resume, launch and duplicate Meta campaigns, change their budgets, dates and audiences, add creatives, and make new creatives, audiences and draft campaigns.</span>
+              {current.mine && current.gap === "unsupported" && <AskForThis cmd={current} onDone={(c) => setCurrent((x) => (x?.id === c.id ? c : x))} className="mt-1 border-t border-line pt-3" />}
             </div>
           )}
 
           {current && !["QUESTION", "UNSUPPORTED", "CANCELLED"].includes(current.status) && (
-            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a, note) => act(current, a, note)} onNext={next} onLaunch={(d) => launch(current, d)} onKeepPaused={(id, on) => void keepPaused(current, id, on)} canAct={ownerOrMine(current)} decides={decides(current)} />
+            <CommandResult cmd={current} busy={busy === "parse" ? null : busy} onAction={(a, note) => act(current, a, note)} onNext={next} onLaunch={(d) => launch(current, d)} onKeepPaused={(id, on) => void keepPaused(current, id, on)} onRequested={(c) => setCurrent((x) => (x?.id === c.id ? c : x))} canAct={ownerOrMine(current)} decides={decides(current)} />
           )}
         </div>
 

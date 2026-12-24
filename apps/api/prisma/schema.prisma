@@ -1132,12 +1132,30 @@ model CommandLog {
   confirmedAt DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
+  /// What Command couldn't do (Unmet requests in superadmin): "unsupported" (it can't yet),
+  /// "blocked" (a change it couldn't make) or "question" (it asked; counted once left unanswered). Null when it could.
+  gap         String?
+  /// What they wanted, in a few words, for grouping ("Other platforms", "Picking an audience").
+  topic       String?
+  /// "Ask for this": the person asked for what Command couldn't do, with an optional note.
+  requestedAt DateTime?
+  requestNote String?
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
   @@index([userId, createdAt])
+  @@index([gap, createdAt])
+}
+
+/// Superadmin's decision on an Unmet requests topic. key: the topic in lower case.
+model CommandTopic {
+  key       String   @id
+  /// OPEN | PLANNED | DONE | WONT
+  status    String   @default("OPEN")
+  updatedBy String?
+  updatedAt DateTime @updatedAt
 }
 
 enum AlertSeverity {

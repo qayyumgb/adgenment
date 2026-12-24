@@ -3,7 +3,7 @@ import { getAccess } from "../lib/access";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
 import { apiBase } from "../services/assets.service";
-import { cancelCommand, confirmCommand, decideCommand, getCommand, runApprovedCommand, listCommands, mentionCampaigns, mentionLibrary, parseCommand, retryCommand, setKeepPaused, undoCommand } from "../services/command.service";
+import { cancelCommand, confirmCommand, decideCommand, getCommand, runApprovedCommand, listCommands, mentionCampaigns, mentionLibrary, parseCommand, requestCommand, retryCommand, setKeepPaused, undoCommand } from "../services/command.service";
 
 /**
  * Advertix Command (V1). Permissions are in lib/access (capabilityFor): the
@@ -92,6 +92,16 @@ router.post("/:id/keep-paused", async (req: Request, res: Response, next: NextFu
   try {
     const { access, user } = await ctx(req);
     res.json({ command: await setKeepPaused(access, user, req.params.id, req.body?.itemId, req.body?.on) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /commands/:id/request { note } — "Ask for this" on something Command couldn't do. */
+router.post("/:id/request", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { access, user } = await ctx(req);
+    res.json({ command: await requestCommand(access, user, req.params.id, req.body?.note) });
   } catch (err) {
     next(err);
   }
