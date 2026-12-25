@@ -1079,9 +1079,19 @@ class SyncService {
 
     const idMap: Record<string, string> = {}; // TikTok campaign id → ours
     const objectiveOf: Record<string, string> = {}; // TikTok campaign id → objective
+    // Published from Advertix (phase 3): the budget is on the ad group we made.
+    const published = new Map(
+      (
+        await prisma.campaign.findMany({
+          where: { adAccountId: adAccount.id, externalId: { in: campaigns.map((c) => c.campaign_id) }, externalAdSetId: { not: null } },
+          select: { externalId: true, externalAdSetId: true },
+        })
+      ).map((r) => [r.externalId!, r.externalAdSetId!])
+    );
     for (const tc of campaigns) {
       const groups = adGroups.filter((g) => g.campaign_id === tc.campaign_id);
-      const budget = tiktokBudget(tc.budget, tc.budget_mode);
+      const own = tc.budget_mode === "BUDGET_MODE_INFINITE" ? groups.find((g) => g.adgroup_id === published.get(tc.campaign_id)) : undefined;
+      const budget = own ? tiktokBudget(own.budget, own.budget_mode) : tiktokBudget(tc.budget, tc.budget_mode);
       // A TikTok campaign's dates are its ad groups': the first start, and the last end if every one ends.
       const starts = groups.map((g) => tiktokTime(g.schedule_start_time)).filter((d): d is Date => d !== null);
       const ends = groups.map((g) => tiktokTime(g.schedule_end_time));

@@ -17,7 +17,7 @@ import { Button, ButtonLink, Card, EmptyState, IconButton, Menu, PlatformBadge, 
 import { useCampaignStructure } from "@/components/app/campaign/structure";
 import { AdSetsTab, AdsTab } from "@/components/app/campaign/StructureViews";
 import { objectiveLabel } from "@/components/app/campaigns/CampaignsGrid";
-import { canToggle, isLive, isReadOnlySync, needsPublish, setsWord, useCampaignMutations } from "@/components/app/campaigns/useCampaignMutations";
+import { canToggle, isLive, isReadOnlySync, needsPublish, publishLabel, setsWord, useCampaignMutations } from "@/components/app/campaigns/useCampaignMutations";
 import { dailySeries, dayLabel } from "@/components/app/campaign/metrics";
 import { OverviewTab } from "@/components/app/campaign/OverviewTab";
 import { SettingsTab } from "@/components/app/campaign/SettingsTab";
@@ -133,7 +133,7 @@ export default function CampaignDetailPage() {
     : isReadOnlySync(c)
     ? `Change the status in ${platformName}`
     : needsPublish(c)
-      ? "Publish to Meta first"
+      ? `${publishLabel(c)} first`
       : c.status === "DRAFT" || c.status === "ENDED"
         ? `${STATUS_LABEL[c.status]} campaigns can't be paused or resumed`
         : undefined;
@@ -228,7 +228,7 @@ export default function CampaignDetailPage() {
             )}
             {!canEdit ? null : needsPublish(c) ? (
               <Button variant="primary" icon={<Rocket size={16} />} onClick={() => router.push(`/campaigns/new?from=${c.id}`)}>
-                Publish to Meta
+                {publishLabel(c)}
               </Button>
             ) : (
               <ButtonLink href={tabHref("settings")} variant="primary">
@@ -274,13 +274,13 @@ export default function CampaignDetailPage() {
         }
       />
       <PageBody className="gap-5">
-        {c.publishError && c.platform === "META" && (
+        {c.publishError && (c.platform === "META" || c.platform === "TIKTOK") && !c.externalId && (
           <Card className="flex items-start gap-3 border-neg/40 bg-neg-soft">
             <AlertTriangle size={18} className="mt-0.5 flex-none text-neg" aria-hidden="true" />
             <div className="min-w-0 flex-1 text-sm">
               <div className="font-semibold text-neg">The last publish attempt failed</div>
               <div className="mt-0.5 text-ink-2">{c.publishError}</div>
-              <div className="mt-1 text-xs text-ink-2">Anything created on Meta during that attempt was rolled back. Use Publish to Meta to try again.</div>
+              <div className="mt-1 text-xs text-ink-2">Anything created on {platformName} during that attempt was rolled back. Use {publishLabel(c)} to try again.</div>
             </div>
           </Card>
         )}

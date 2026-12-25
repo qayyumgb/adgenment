@@ -23,7 +23,8 @@ const DESTINATION_ICON: Record<MetaDestination, LucideIcon> = {
   PAGE_LIKES: ThumbsUp,
   ON_POST: Heart,
 };
-import { GOALS, WIZARD_PLATFORMS, hasMeta, scheduleCheck, todayStr, type Draft } from "./model";
+import { GOALS, TIKTOK_GOALS, WIZARD_PLATFORMS, hasMeta, scheduleCheck, tiktokPublishes, todayStr, type Draft, type TikTokDraft } from "./model";
+import { TikTokAdCard, TikTokAudienceCard } from "./tiktokSteps";
 
 export const fieldInput =
   "h-10 w-full rounded-ctl border border-line-2 bg-surface px-3 text-sm text-ink outline-none transition-colors focus:border-brand focus:ring-[3px] focus:ring-brand-soft disabled:opacity-60";
@@ -31,6 +32,7 @@ export const fieldInput =
 type Patch = (p: Partial<Draft>) => void;
 /** Functional update of the Meta fields: async steps (uploads) must not overwrite edits made meanwhile. */
 type PatchMeta = (u: Partial<Draft["meta"]>) => void;
+type PatchTikTok = (u: Partial<TikTokDraft>) => void;
 
 export function StepCard({ title, sub, children }: { title: string; sub?: string; children: ReactNode }) {
   return (
@@ -253,16 +255,20 @@ export function PlatformsStep({
     const switching = p === "META" && draft.accountIds.META && draft.accountIds.META !== id;
     const m = draft.meta;
     const dropped = m.customAudiences.length + m.excludedCustomAudiences.length + m.savedAudiences.length;
+    // A TikTok post is added to one advertiser; picked under another it can't run.
+    const tiktokSwitch = p === "TIKTOK" && draft.accountIds.TIKTOK !== id && !!draft.tiktok.post;
     patch({
       accountIds: { ...draft.accountIds, [p]: id },
       ...(switching && dropped > 0 ? { meta: { ...m, customAudiences: [], excludedCustomAudiences: [], savedAudiences: [] } } : {}),
+      ...(tiktokSwitch ? { tiktok: { ...draft.tiktok, post: null } } : {}),
     });
+    if (tiktokSwitch) toast("Cleared the TikTok post: it was added to the other account. Pick one from this account in the Ads step.");
     if (switching && dropped > 0) toast(`Cleared the custom/saved audiences — they belong to the other ad account. Pick this account's in the Audience step.`);
   };
 
   return (
     <div className="flex flex-col gap-4">
-      <StepCard title="Where should it run?" sub="Meta campaigns publish from Advertix. Other platforms are saved as drafts until publishing comes to them.">
+      <StepCard title="Where should it run?" sub="Meta and TikTok campaigns publish from Advertix. Other platforms are saved as drafts until publishing comes to them.">
         <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-3">
           {WIZARD_PLATFORMS.map((p) => {
             const list = byPlatform(p.id);
@@ -329,9 +335,20 @@ export function PlatformsStep({
                         {clientName(list[0].clientId) ? ` · ${clientName(list[0].clientId)}` : ""}
                       </span>
                     )}
-                    <span className={cn("self-start rounded-full px-2 py-px text-[11px] font-semibold", p.id === "META" ? "bg-pos-soft text-pos" : "bg-surface-3 text-ink-2")}>
-                      {p.id === "META" ? "Publishes from Advertix" : "Saved as draft · publishing coming soon"}
-                    </span>
+                    {(() => {
+                      const publishes = p.id === "META" || (p.id === "TIKTOK" && (!draft.goal || TIKTOK_GOALS.includes(draft.goal)));
+                      return (
+                        <span className={cn("self-start rounded-full px-2 py-px text-[11px] font-semibold", publishes ? "bg-pos-soft text-pos" : "bg-surface-3 text-ink-2")}>
+                          {p.id === "META"
+                            ? "Publishes from Advertix"
+                            : p.id === "TIKTOK"
+                              ? publishes
+                                ? "Publishes from Advertix · Spark Ads"
+                                : `Saved as draft · ${goal?.name ?? "This goal"} on TikTok comes later`
+                              : "Saved as draft · publishing coming soon"}
+                        </span>
+                      );
+                    })()}
                   </>
                 )}
               </div>
@@ -485,35 +502,49 @@ export function PlatformsStep({
 
 function NotMetaNote({ what }: { what: string }) {
   return (
-    <StepCard title={what} sub="Only Meta publishes from Advertix today.">
+    <StepCard title={what} sub="The platforms you picked are saved as drafts.">
       <p className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">
-        The other platforms you picked are saved as drafts. Set their {what.toLowerCase()} in each platform&apos;s own ads manager for now — Advertix will cover it when publishing arrives there.
+        Set their {what.toLowerCase()} in each platform&apos;s own ads manager for now. Advertix will cover it when publishing arrives there. Meta and TikTok (Website visits, Awareness and Engagement) publish from Advertix today.
       </p>
     </StepCard>
   );
 }
 
-export function AudienceStep({ draft, patchMeta }: { draft: Draft; patchMeta: PatchMeta }) {
-  if (!hasMeta(draft)) return <NotMetaNote what="Audience" />;
+export function AudienceStep({ draft, patchMeta, patchTikTok }: { draft: Draft; patchMeta: PatchMeta; patchTikTok: PatchTikTok }) {
+  const meta = hasMeta(draft);
+  const tiktok = tiktokPublishes(draft);
+  if (!meta && !tiktok) return <NotMetaNote what="Audience" />;
   return (
-    <Card className="p-6">
-      <Step3Audience state={draft.meta} patch={patchMeta} adAccountId={draft.accountIds.META} />
-    </Card>
+    <div className="flex flex-col gap-4">
+      {meta && (
+        <Card className="p-6">
+          <Step3Audience state={draft.meta} patch={patchMeta} adAccountId={draft.accountIds.META} />
+        </Card>
+      )}
+      {tiktok && <TikTokAudienceCard draft={draft} patch={patchTikTok} />}
+    </div>
   );
 }
 
 /* ── 4 · Ads ────────────────────────────────────────────────────────────── */
 
-export function AdsStep({ draft, patchMeta: metaPatch }: { draft: Draft; patchMeta: PatchMeta }) {
-  if (!hasMeta(draft)) return <NotMetaNote what="Ads" />;
+export function AdsStep({ draft, patchMeta: metaPatch, patchTikTok }: { draft: Draft; patchMeta: PatchMeta; patchTikTok: PatchTikTok }) {
+  const meta = hasMeta(draft);
+  const tiktok = tiktokPublishes(draft);
+  if (!meta && !tiktok) return <NotMetaNote what="Ads" />;
   return (
     <div className="flex flex-col gap-4">
-      <Card className="p-6">
-        <Step1Page state={draft.meta} patch={metaPatch} adAccountId={draft.accountIds.META} />
-      </Card>
-      <Card className="p-6">
-        <Step5Creative state={draft.meta} patch={metaPatch} pageName={draft.meta.pageName} adAccountId={draft.accountIds.META} />
-      </Card>
+      {meta && (
+        <>
+          <Card className="p-6">
+            <Step1Page state={draft.meta} patch={metaPatch} adAccountId={draft.accountIds.META} />
+          </Card>
+          <Card className="p-6">
+            <Step5Creative state={draft.meta} patch={metaPatch} pageName={draft.meta.pageName} adAccountId={draft.accountIds.META} />
+          </Card>
+        </>
+      )}
+      {tiktok && <TikTokAdCard draft={draft} patch={patchTikTok} />}
     </div>
   );
 }

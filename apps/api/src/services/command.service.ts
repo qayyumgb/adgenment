@@ -1428,6 +1428,7 @@ async function launchItems(
     return [it];
   };
 
+  if (c.platform === "TIKTOK" && !c.externalId) return blocked("Publish TikTok drafts from the campaign page (Publish to TikTok), where you pick the TikTok post the ad runs.");
   if (c.platform !== "META") return blocked("Advertix can launch campaigns on Meta only for now.");
   if (c.externalId) return blocked(c.status === "PAUSED" ? "It's already on Meta. Resume it instead." : "It's already on Meta.");
   if (!c.adAccount.isActive) return blocked("The ad account is disconnected. Reconnect it in Connections.");

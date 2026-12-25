@@ -161,7 +161,7 @@ async function evaluate(workspaceId: string, method: string, path: string, body:
   const status = typeof body.status === "string" ? body.status : null;
 
   if (path.endsWith("/publish")) {
-    return client?.askFirst ? held("Publish to Meta", askFirstReason(client.name)) : null;
+    return client?.askFirst ? held(`Publish to ${platformName(c.platform)}`, askFirstReason(client.name)) : null;
   }
   // A/B test (C9b): new ads and a test budget, like publishing.
   if (path.endsWith("/experiments")) {

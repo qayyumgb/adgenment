@@ -9,7 +9,13 @@ import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { AiMark, ButtonLink, Card, PlatformBadge, type PlatformKey } from "@/components/app/ui";
 import { CTA_OPTIONS, DESTINATIONS, buildPublishPayload } from "@/components/app/new-campaign/metaSteps";
-import { GOALS, WIZARD_PLATFORMS, forecast, hasMeta, scheduleCheck, strength, todayStr, type Draft, type LaunchMode } from "./model";
+import { GOALS, TIKTOK_AGES, TIKTOK_CTAS, WIZARD_PLATFORMS, forecast, hasMeta, scheduleCheck, strength, tiktokPublishes, todayStr, type Draft, type LaunchMode } from "./model";
+
+const platformWord = (p: string) => WIZARD_PLATFORMS.find((x) => x.id === p)?.name ?? p;
+/** "Meta", "Meta and TikTok". */
+const joinWords = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+/** The platforms this draft publishes to from Advertix. */
+export const publishTargets = (d: Draft) => d.platforms.filter((p) => (p === "META" ? true : p === "TIKTOK" ? tiktokPublishes(d) : false));
 import { StepCard, fieldInput } from "./steps";
 import { autoPauseSummary } from "@/components/app/campaign/AutoPauseFields";
 
@@ -137,7 +143,12 @@ export function ReviewStep({
   const goal = GOALS.find((g) => g.id === draft.goal);
   const m = draft.meta;
   const meta = hasMeta(draft);
-  const others = draft.platforms.filter((p) => p !== "META");
+  const tiktok = tiktokPublishes(draft);
+  const t = draft.tiktok;
+  const targets = publishTargets(draft);
+  const publishing = targets.length > 0;
+  const on = joinWords(targets.map(platformWord));
+  const others = draft.platforms.filter((p) => !targets.includes(p));
   const asset = m.creativeType === "CAROUSEL" && m.carouselCards.length >= 2 ? `Carousel · ${m.carouselCards.length} cards` : m.videoId || m.videoUrl ? "Video" : m.imageHash || m.imageUrl ? "Image" : "—";
   const geo = [...m.countries, ...m.cities.map((c) => c.name)];
   const future = draft.startDate > todayStr();
@@ -145,12 +156,12 @@ export function ReviewStep({
     {
       id: "paused",
       label: "Publish paused",
-      sub: future ? `Created on Meta, but it won't start on ${fmtDate(draft.startDate)} until you turn it on.` : "Created on Meta, nothing spends until you start it. Recommended.",
+      sub: future ? `Created on ${on}, but it won't start on ${fmtDate(draft.startDate)} until you turn it on.` : `Created on ${on}, nothing spends until you start it. Recommended.`,
     },
     {
       id: "start",
       label: future ? `Publish and start on ${fmtDate(draft.startDate)}` : "Publish and start now",
-      sub: "Delivery begins after Meta's review, usually within an hour.",
+      sub: targets.length > 1 ? "Delivery begins after each platform's review, usually within an hour." : `Delivery begins after ${on}'s review, usually within an hour.`,
     },
     { id: "draft", label: "Save as draft", sub: "Saved in Advertix only. Publish it later from the campaign." },
   ];
@@ -223,11 +234,38 @@ export function ReviewStep({
               />
             </>
           )}
+          {tiktok && (
+            <>
+              <Row
+                label="TikTok audience"
+                step={3}
+                onEdit={onEdit}
+                value={`${t.countries.length ? t.countries.slice(0, 5).join(", ") + (t.countries.length > 5 ? ` +${t.countries.length - 5}` : "") : "—"} · ${
+                  t.ages.length ? `ages ${TIKTOK_AGES.filter((a) => t.ages.includes(a.id)).map((a) => a.label).join(", ")}` : "18+"
+                }${t.gender === "FEMALE" ? " · women" : t.gender === "MALE" ? " · men" : ""}`}
+              />
+              <Row
+                label="TikTok ad"
+                step={4}
+                onEdit={onEdit}
+                value={
+                  <span className="flex flex-col gap-0.5">
+                    <span>
+                      Spark Ad{t.post?.accountName ? ` · @${t.post.accountName}` : ""}
+                      {t.landingUrl.trim() ? ` · ${TIKTOK_CTAS.find((c) => c.id === t.callToAction)?.label ?? "Learn more"}` : ""}
+                    </span>
+                    <span className="line-clamp-2 text-ink-2">{t.post?.text || "No caption"}</span>
+                    {t.landingUrl.trim() && <span className="truncate text-xs text-ink-3">{t.landingUrl}</span>}
+                  </span>
+                }
+              />
+            </>
+          )}
         </div>
       </StepCard>
 
       <StepCard title="How should it launch?">
-        {meta ? (
+        {publishing ? (
           <div role="radiogroup" aria-label="Launch" className="grid gap-3 min-[700px]:grid-cols-3">
             {launchOpts.map((o) => {
               const on = draft.launch === o.id;
@@ -252,9 +290,9 @@ export function ReviewStep({
         ) : (
           <p className="text-[13px] text-ink-2">These platforms are saved as drafts in Advertix. Nothing is created on the platforms yet.</p>
         )}
-        {meta && others.length > 0 && (
+        {publishing && others.length > 0 && (
           <p className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">
-            {others.map((p) => WIZARD_PLATFORMS.find((x) => x.id === p)?.name).join(", ")} will be saved as draft{others.length === 1 ? "" : "s"} — publishing comes to {others.length === 1 ? "it" : "them"} later.
+            {joinWords(others.map(platformWord))} will be saved as draft{others.length === 1 ? "" : "s"}. Publishing{others.includes("TIKTOK") ? ` ${goal?.name ?? "this goal"} campaigns` : ""} comes to {others.length === 1 ? "it" : "them"} later.
           </p>
         )}
       </StepCard>
@@ -361,6 +399,7 @@ export function DoneScreen({ result }: { result: LaunchResult }) {
   const published = result.some((r) => r.state !== "draft");
   const live = result.some((r) => r.state === "published-live");
   const first = result.find((r) => r.state !== "draft") ?? result[0];
+  const on = joinWords([...new Set(result.filter((r) => r.state !== "draft").map((r) => platformWord(r.platform)))]);
   return (
     <div className="flex justify-center px-[clamp(16px,4vw,32px)] py-12">
       <Card className="flex w-full max-w-[560px] flex-col items-start gap-[18px] p-9">
@@ -368,10 +407,10 @@ export function DoneScreen({ result }: { result: LaunchResult }) {
           <Check size={26} strokeWidth={2.5} aria-hidden="true" />
         </span>
         <div>
-          <div className="text-2xl font-semibold tracking-[-0.02em]">{live ? "Your campaign is starting" : published ? "Your campaign is on Meta" : "Saved as a draft"}</div>
+          <div className="text-2xl font-semibold tracking-[-0.02em]">{live ? "Your campaign is starting" : published ? `Your campaign is on ${on}` : "Saved as a draft"}</div>
           <div className="mt-1 text-ink-2">
             {live
-              ? "Meta reviews new ads before delivery, usually within an hour."
+              ? `${on} review${on.includes(" and ") ? "" : "s"} new ads before delivery, usually within an hour.`
               : published
                 ? "It's paused and not spending anything. Start it from the campaign when you're happy with it."
                 : "Nothing was created on the platforms. Open it to publish when you're ready."}
@@ -383,7 +422,7 @@ export function DoneScreen({ result }: { result: LaunchResult }) {
               <PlatformBadge platform={r.platform as PlatformKey} size={24} />
               <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
               <span className={cn("rounded-full px-2 py-px text-xs font-semibold", r.state === "published-live" ? "bg-pos-soft text-pos" : r.state === "published-paused" ? "bg-warn-soft text-warn" : "bg-surface-3 text-ink-2")}>
-                {r.state === "published-live" ? "In review" : r.state === "published-paused" ? "Paused on Meta" : "Draft"}
+                {r.state === "published-live" ? "In review" : r.state === "published-paused" ? `Paused on ${platformWord(r.platform)}` : "Draft"}
               </span>
             </div>
           ))}

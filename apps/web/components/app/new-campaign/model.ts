@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import { Eye, Heart, MousePointerClick, ShoppingBag, UserPlus } from "lucide-react";
-import type { AnalyticsOverview, Platform } from "@/lib/api";
+import type { AnalyticsOverview, Platform, TikTokPost, TikTokPublishPayload } from "@/lib/api";
 import { initialState, isCreativeReady, validateAudience, type WizardState } from "@/components/app/new-campaign/metaSteps";
 import { autoPauseCheck, emptyAutoPause, type AutoPauseForm } from "@/components/app/campaign/AutoPauseFields";
 
@@ -52,7 +52,7 @@ export const GOALS: { id: GoalId; value: string; name: string; desc: string; ico
   },
 ];
 
-/** Platforms the wizard can create campaigns for. Only Meta publishes from Advertix today. */
+/** Platforms the wizard can create campaigns for. Meta and TikTok publish from Advertix; the rest are saved as drafts. */
 export const WIZARD_PLATFORMS: { id: Platform; name: string; sub: string }[] = [
   { id: "META", name: "Meta", sub: "Facebook + Instagram" },
   { id: "GOOGLE", name: "Google Ads", sub: "Search · YouTube · Display" },
@@ -61,6 +61,58 @@ export const WIZARD_PLATFORMS: { id: Platform; name: string; sub: string }[] = [
 ];
 
 export type LaunchMode = "paused" | "start" | "draft";
+
+/** TikTok's part of the draft (phase 3): who sees it and which post runs as the Spark Ad. */
+export type TikTokDraft = {
+  /** ISO country codes. */
+  countries: string[];
+  /** AGE_18_24 … AGE_55_100; empty = everyone 18+. */
+  ages: string[];
+  gender: "ALL" | "FEMALE" | "MALE";
+  post: TikTokPost | null;
+  callToAction: string;
+  landingUrl: string;
+};
+
+export const emptyTikTok = (): TikTokDraft => ({ countries: [], ages: [], gender: "ALL", post: null, callToAction: "LEARN_MORE", landingUrl: "" });
+
+export const TIKTOK_AGES: { id: string; label: string }[] = [
+  { id: "AGE_18_24", label: "18–24" },
+  { id: "AGE_25_34", label: "25–34" },
+  { id: "AGE_35_44", label: "35–44" },
+  { id: "AGE_45_54", label: "45–54" },
+  { id: "AGE_55_100", label: "55+" },
+];
+
+export const TIKTOK_CTAS: { id: string; label: string }[] = [
+  { id: "LEARN_MORE", label: "Learn more" },
+  { id: "SHOP_NOW", label: "Shop now" },
+  { id: "ORDER_NOW", label: "Order now" },
+  { id: "SIGN_UP", label: "Sign up" },
+  { id: "BOOK_NOW", label: "Book now" },
+  { id: "CONTACT_US", label: "Contact us" },
+  { id: "APPLY_NOW", label: "Apply now" },
+  { id: "GET_QUOTE", label: "Get quote" },
+  { id: "SUBSCRIBE", label: "Subscribe" },
+  { id: "DOWNLOAD", label: "Download" },
+  { id: "WATCH_NOW", label: "Watch now" },
+  { id: "VISIT_STORE", label: "Visit store" },
+];
+
+/** Goals TikTok campaigns publish with from Advertix. Sales and Leads need Smart+ on TikTok and come later. */
+export const TIKTOK_GOALS: GoalId[] = ["traffic", "awareness", "video"];
+/** TikTok's smallest daily budget (an ad group's), for US dollar accounts. */
+export const TIKTOK_MIN_DAILY_USD = 20;
+
+/** A full web address TikTok will take. */
+export function isWebUrl(v: string): boolean {
+  try {
+    const u = new URL(v.trim());
+    return (u.protocol === "https:" || u.protocol === "http:") && u.hostname.includes(".") && !u.hostname.endsWith(".");
+  } catch {
+    return false;
+  }
+}
 
 export type Draft = {
   goal: GoalId | null;
@@ -84,8 +136,11 @@ export type Draft = {
   smartHours: boolean;
   launch: LaunchMode;
   meta: WizardState;
+  tiktok: TikTokDraft;
   /** Campaign rows already created by a launch attempt that failed at publish — reused on retry (no duplicates). */
   createdIds: Partial<Record<Platform, string>>;
+  /** Platforms a failed multi-platform launch already published to: a retry doesn't publish them again. */
+  publishedOn?: Partial<Record<Platform, boolean>>;
 };
 
 /** Today in the viewer's own calendar (toISOString would give the UTC date, a day off near midnight). */
@@ -110,6 +165,7 @@ export function emptyDraft(): Draft {
     smartHours: false,
     launch: "paused",
     meta: initialState(),
+    tiktok: emptyTikTok(),
     createdIds: {},
   };
 }
@@ -184,6 +240,40 @@ export function scheduleCheck(d: Draft, minDailyBudget: number | null, sym = "")
 }
 
 export const hasMeta = (d: Draft) => d.platforms.includes("META");
+export const hasTikTok = (d: Pick<Draft, "platforms">) => d.platforms.includes("TIKTOK");
+/** TikTok is picked and the goal is one it publishes with (else it's saved as a draft). */
+export const tiktokPublishes = (d: Pick<Draft, "platforms" | "goal">) => hasTikTok(d) && !!d.goal && TIKTOK_GOALS.includes(d.goal);
+
+/** POST /campaigns/:id/publish body for TikTok. */
+export function buildTikTokPayload(d: Draft): TikTokPublishPayload {
+  const t = d.tiktok;
+  const p = t.post!;
+  const url = t.landingUrl.trim();
+  return {
+    countries: t.countries,
+    ages: t.ages,
+    gender: t.gender,
+    post: { itemId: p.itemId, identityId: p.identityId ?? "", identityType: p.identityType, text: p.text, posterUrl: p.posterUrl, accountName: p.accountName },
+    ...(url ? { landingUrl: url, callToAction: t.callToAction } : {}),
+  };
+}
+
+/** What TikTok still needs, per step (null = done). */
+export function tiktokCheck(d: Draft): { audience: string | null; ads: string | null } {
+  if (!tiktokPublishes(d)) return { audience: null, ads: null };
+  const t = d.tiktok;
+  const audience = t.countries.length ? null : "Pick at least one country for TikTok";
+  const ads = !t.post
+    ? "Pick the TikTok post this ad runs"
+    : !t.post.usable
+      ? "That TikTok post can't run as an ad. Pick another"
+      : d.goal === "traffic" && !t.landingUrl.trim()
+        ? "Add the website people go to from the TikTok ad"
+        : t.landingUrl.trim() && !isWebUrl(t.landingUrl)
+          ? "The TikTok ad's website needs a full address starting with https://"
+          : null;
+  return { audience, ads };
+}
 
 /** Which steps are complete (1-based). */
 export function stepValid(d: Draft, step: number, minDailyBudget: number | null): boolean {
@@ -193,9 +283,9 @@ export function stepValid(d: Draft, step: number, minDailyBudget: number | null)
     case 2:
       return d.platforms.length > 0 && d.platforms.every((p) => !!d.accountIds[p]) && scheduleCheck(d, minDailyBudget).ok && (!hasMeta(d) || autoPauseCheck(d.autoPause).ok);
     case 3:
-      return !hasMeta(d) || validateAudience(d.meta).ok;
+      return (!hasMeta(d) || validateAudience(d.meta).ok) && !tiktokCheck(d).audience;
     case 4:
-      return !hasMeta(d) || (d.meta.pageId !== "" && isCreativeReady(d.meta));
+      return (!hasMeta(d) || (d.meta.pageId !== "" && isCreativeReady(d.meta))) && !tiktokCheck(d).ads;
     default:
       // Review & launch: the name is filled in automatically once a platform is picked.
       return d.name.trim().length > 0;
@@ -209,17 +299,18 @@ export function strength(d: Draft, minDailyBudget: number | null): { score: numb
   // Until a platform is picked, the Meta-only checks aren't "done" either.
   const none = d.platforms.length === 0;
   const ok = (v: boolean) => !none && (!meta || v);
+  const tk = tiktokCheck(d);
   const checks: [boolean, number, string][] = [
     [d.goal !== null, 15, "Pick a goal"],
     [d.platforms.length > 0, 10, "Choose where it runs"],
     [scheduleCheck(d, minDailyBudget).ok, 15, "Set a valid budget and dates"],
-    [ok(validateAudience(m).ok), 15, "Add a location or audience"],
+    [ok(validateAudience(m).ok) && !tk.audience, 15, !meta && tk.audience ? tk.audience : "Add a location or audience"],
     [ok(m.interests.length > 0 || m.customAudiences.length > 0 || m.savedAudiences.length > 0), 5, "Add interests or an audience (optional)"],
     [ok(m.pageId !== ""), 10, "Pick the Facebook Page"],
     [
-      ok(isCreativeReady(m)),
+      ok(isCreativeReady(m)) && !tk.ads,
       20,
-      (m.destination ?? "WEBSITE") === "WEBSITE" ? "Add the ad: media, text and link" : m.destination === "CALL" ? "Add the ad: media, text and phone number" : "Add the ad: media and text",
+      !meta && tk.ads ? tk.ads : (m.destination ?? "WEBSITE") === "WEBSITE" ? "Add the ad: media, text and link" : m.destination === "CALL" ? "Add the ad: media, text and phone number" : "Add the ad: media and text",
     ],
     [ok(m.headline.trim().length > 0 && m.headline.length <= 40), 5, "Write a headline under 40 characters"],
     [ok(m.description.trim().length > 0), 5, "Add a description (optional)"],

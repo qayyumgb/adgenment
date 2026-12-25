@@ -81,6 +81,27 @@ export interface TikTokAd {
   image_ids?: string[];
 }
 
+/** A TikTok post the advertiser may run as a Spark Ad. */
+export interface TikTokPost {
+  /** The post's id: the ad's tiktok_item_id. */
+  itemId: string;
+  /** The TikTok account the ad runs as. */
+  identityId: string | null;
+  /** AUTH_CODE (added with a code), TT_USER or BC_AUTH_TT. */
+  identityType: string | null;
+  /** The account's @name. */
+  accountName: string | null;
+  text: string | null;
+  /** VIDEO | CAROUSEL. */
+  itemType: string;
+  authCode: string | null;
+  /** Cover image; TikTok's link lasts about an hour. */
+  posterUrl: string | null;
+  authStatus: string | null;
+  /** "YYYY-MM-DD HH:MM:SS" UTC: when the ad permission ends. */
+  authEnd: string | null;
+}
+
 export interface TikTokReportRow {
   dimensions: Record<string, string>;
   metrics: Record<string, string>;
@@ -456,12 +477,72 @@ class TikTokAdsService {
     });
   }
 
+  /* ───────────────────────────────── */
+  /* Spark Ads posts (phase 3)         */
+  /* ───────────────────────────────── */
+
+  /**
+   * Add a post to the advertiser with the ad authorization code its owner made
+   * in the TikTok app. TikTok may take a moment before the post is usable.
+   */
+  async authorizePost(accessToken: string, advertiserId: string, authCode: string): Promise<void> {
+    await this.post("/tt_video/authorize/", accessToken, { advertiser_id: advertiserId, auth_code: authCode });
+  }
+
+  /** The post an authorization code is for (also works once it's been added). */
+  async getPostByCode(accessToken: string, advertiserId: string, authCode: string): Promise<TikTokPost | null> {
+    const params = new URLSearchParams({ advertiser_id: advertiserId, auth_code: authCode });
+    const res = await this.tiktokFetch<TikTokEnvelope<Record<string, unknown>>>(`${API}/tt_video/info/?${params}`, {
+      method: "GET",
+      headers: { "Access-Token": accessToken },
+    });
+    const d = res.data ?? {};
+    // Usually the post itself; some answers wrap it in a list.
+    return postOf(first<Record<string, unknown>>(d.list) ?? d);
+  }
+
+  /** Posts already authorized for this advertiser, newest first as TikTok lists them. */
+  async listPosts(accessToken: string, advertiserId: string): Promise<TikTokPost[]> {
+    const rows = await this.getAll<Record<string, unknown>>("/tt_video/list/", { advertiser_id: advertiserId }, accessToken, 50, 4);
+    return rows.map(postOf).filter((p): p is TikTokPost => p !== null);
+  }
+
+  /* ───────────────────────────────── */
+  /* Create (phase 3: publish)         */
+  /* ───────────────────────────────── */
+
+  async createCampaign(accessToken: string, body: Record<string, unknown>): Promise<string> {
+    const d = await this.postData("/campaign/create/", accessToken, body);
+    const id = str(d.campaign_id) ?? str(first(d.campaign_ids));
+    if (!id) throw new Error("TikTok API: no campaign id came back (code: NO_ID)");
+    return id;
+  }
+
+  async createAdGroup(accessToken: string, body: Record<string, unknown>): Promise<string> {
+    const d = await this.postData("/adgroup/create/", accessToken, body);
+    const id = str(d.adgroup_id) ?? str(first(d.adgroup_ids));
+    if (!id) throw new Error("TikTok API: no ad group id came back (code: NO_ID)");
+    return id;
+  }
+
+  async createAd(accessToken: string, body: Record<string, unknown>): Promise<string> {
+    const d = await this.postData("/ad/create/", accessToken, body);
+    const id = str(first(d.ad_ids)) ?? str(d.ad_id) ?? str(first<Record<string, unknown>>(d.creatives)?.ad_id);
+    if (!id) throw new Error("TikTok API: no ad id came back (code: NO_ID)");
+    return id;
+  }
+
   private async post(path: string, accessToken: string, body: Record<string, unknown>): Promise<void> {
-    await this.tiktokFetch<TikTokEnvelope<unknown>>(`${API}${path}`, {
+    await this.postData(path, accessToken, body);
+  }
+
+  private async postData(path: string, accessToken: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const res = await this.tiktokFetch<TikTokEnvelope<Record<string, unknown> | null>>(`${API}${path}`, {
       method: "POST",
       headers: { "Access-Token": accessToken, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+    return res.data && typeof res.data === "object" ? res.data : {};
   }
 
   /* ───────────────────────────────── */
@@ -469,9 +550,9 @@ class TikTokAdsService {
   /* ───────────────────────────────── */
 
   /** Every page of a list endpoint (`data.list` + `data.page_info.total_page`). */
-  private async getAll<T>(path: string, params: Record<string, string>, accessToken: string, pageSize = PAGE_SIZE): Promise<T[]> {
+  private async getAll<T>(path: string, params: Record<string, string>, accessToken: string, pageSize = PAGE_SIZE, maxPages = MAX_PAGES): Promise<T[]> {
     const out: T[] = [];
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    for (let page = 1; page <= maxPages; page++) {
       const qs = new URLSearchParams({ ...params, page: String(page), page_size: String(pageSize) });
       const res = await this.tiktokFetch<TikTokEnvelope<Paged<T>>>(`${API}${path}?${qs}`, { method: "GET", headers: { "Access-Token": accessToken } });
       out.push(...(res.data?.list ?? []));
@@ -508,6 +589,30 @@ class TikTokAdsService {
     if (!res.ok) throw new Error(`TikTok API: HTTP ${res.status}`);
     return parsed as T;
   }
+}
+
+/** A post from /tt_video/info/ or /tt_video/list/ (item_info, user_info, video_info, auth_info). */
+function postOf(p: Record<string, unknown> | undefined): TikTokPost | null {
+  if (!p) return null;
+  const obj = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+  const item = obj(p.item_info);
+  const user = obj(p.user_info);
+  const video = obj(p.video_info);
+  const auth = obj(p.auth_info);
+  const itemId = str(item.item_id) ?? str(p.item_id);
+  if (!itemId) return null;
+  return {
+    itemId,
+    identityId: str(user.identity_id) ?? str(p.identity_id) ?? null,
+    identityType: str(user.identity_type) ?? str(p.identity_type) ?? null,
+    accountName: str(user.tiktok_name) ?? str(user.display_name) ?? null,
+    text: str(item.text) ?? null,
+    itemType: str(item.item_type) ?? "VIDEO",
+    authCode: str(item.auth_code) ?? null,
+    posterUrl: str(video.poster_url) ?? str(video.video_cover_url) ?? null,
+    authStatus: str(auth.ad_auth_status) ?? null,
+    authEnd: str(auth.auth_end_time) ?? null,
+  };
 }
 
 function adGroupOf(g: Record<string, unknown>): TikTokAdGroup | null {

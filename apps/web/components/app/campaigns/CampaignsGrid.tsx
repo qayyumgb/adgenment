@@ -10,7 +10,7 @@ import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { BulkButton, CellText, DataGrid, type GridColumn, type GridDisplay } from "@/components/app/grid";
 import { Button, IconButton, Menu, MenuItem, MenuSeparator, PlatformBadge, StatusPill, Toggle, type PlatformKey } from "@/components/app/ui";
-import { canToggle, isReadOnlySync, needsPublish, type useCampaignMutations } from "./useCampaignMutations";
+import { canToggle, isReadOnlySync, needsPublish, publishLabel, type useCampaignMutations } from "./useCampaignMutations";
 import type { useSuggestions } from "@/components/app/suggestions/useSuggestions";
 import { HoursOffPill } from "./HoursOffPill";
 
@@ -298,7 +298,7 @@ export function CampaignsGrid({
               </MenuItem>
               {needsPublish(r.c) && (
                 <MenuItem icon={<Rocket size={15} />} onSelect={() => (close(), router.push(`/campaigns/new?from=${r.c.id}`))}>
-                  Publish to Meta
+                  {publishLabel(r.c)}
                 </MenuItem>
               )}
               {canToggle(r.c) && canEdit && (

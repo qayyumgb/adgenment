@@ -15,16 +15,31 @@ import { useClientScope } from "@/components/app/shell/ClientContext";
 import { useAccess } from "@/components/app/team/access";
 import { Button, ButtonLink, Skeleton } from "@/components/app/ui";
 import { audienceToState, buildPublishPayload, initialState, targetingToState } from "@/components/app/new-campaign/metaSteps";
-import { AUTOSAVE_KEY, GOALS, WIZARD_PLATFORMS, budgetOf, emptyDraft, hasMeta, stepValid, todayStr, type Draft } from "@/components/app/new-campaign/model";
+import {
+  AUTOSAVE_KEY,
+  GOALS,
+  TIKTOK_MIN_DAILY_USD,
+  WIZARD_PLATFORMS,
+  budgetOf,
+  buildTikTokPayload,
+  emptyDraft,
+  emptyTikTok,
+  hasMeta,
+  stepValid,
+  tiktokCheck,
+  tiktokPublishes,
+  todayStr,
+  type Draft,
+} from "@/components/app/new-campaign/model";
 import { autoPauseFromCampaign, isAutoPauseOn, toAutoPause } from "@/components/app/campaign/AutoPauseFields";
 import { AdsStep, AudienceStep, GoalStep, PlatformsStep } from "@/components/app/new-campaign/steps";
-import { DoneScreen, FIX_STEP, ReviewStep, SidePanel, fixLabel, useMetaPreflight, type LaunchResult } from "@/components/app/new-campaign/review";
+import { DoneScreen, FIX_STEP, ReviewStep, SidePanel, fixLabel, publishTargets, useMetaPreflight, type LaunchResult } from "@/components/app/new-campaign/review";
 
 /**
  * New campaign (guide §5.4, plan A7): Goal → Platforms & budget → Audience →
  * Ads → Review & launch, with a live forecast and setup strength. The one
- * create + publish flow: Meta campaigns are created and published (paused, or
- * started), other platforms saved as drafts. The draft autosaves in this
+ * create + publish flow: Meta and TikTok campaigns are created and published
+ * (paused, or started), other platforms saved as drafts. The draft autosaves in this
  * browser; `?from=<id>` resumes an existing unpublished campaign (AI Planner
  * drafts open this way, with their budget, dates and targeting).
  */
@@ -37,7 +52,7 @@ function readSaved(key: string): Draft | null {
     if (!raw) return null;
     const d = JSON.parse(raw) as Draft;
     // Files and in-flight uploads don't survive a reload.
-    return { ...emptyDraft(), ...d, meta: { ...initialState(), ...d.meta, uploading: false, uploadFile: null } };
+    return { ...emptyDraft(), ...d, meta: { ...initialState(), ...d.meta, uploading: false, uploadFile: null }, tiktok: { ...emptyTikTok(), ...d.tiktok } };
   } catch {
     return null;
   }
@@ -71,6 +86,7 @@ export default function NewCampaignPage() {
 
   const patch = useCallback((p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p })), []);
   const patchMeta = useCallback((u: Partial<Draft["meta"]>) => setDraft((d) => ({ ...d, meta: { ...d.meta, ...u } })), []);
+  const patchTikTok = useCallback((u: Partial<Draft["tiktok"]>) => setDraft((d) => ({ ...d, tiktok: { ...d.tiktok, ...u } })), []);
 
   // Hydrate once: resume a campaign, or restore the autosaved draft.
   useEffect(() => {
@@ -150,8 +166,11 @@ export default function NewCampaignPage() {
   // The budget's account: Meta's if picked, else the first platform's.
   const budgetPlatform = draft.platforms.includes("META") ? "META" : draft.platforms[0];
   const budgetAccount = accounts.find((a) => a.id === (budgetPlatform ? draft.accountIds[budgetPlatform] : undefined)) ?? accounts[0] ?? null;
-  const minDailyBudget = budgetAccount?.minDailyBudget ?? null;
   const currency = budgetAccount?.currency ?? null;
+  // TikTok's ad group minimum ($20 a day) applies to the shared budget when TikTok publishes in dollars.
+  const tiktokAccount = accounts.find((a) => a.id === draft.accountIds.TIKTOK);
+  const tiktokFloor = tiktokPublishes(draft) && (tiktokAccount?.currency ?? "USD").toUpperCase() === "USD" && (currency ?? "USD").toUpperCase() === "USD" ? TIKTOK_MIN_DAILY_USD : 0;
+  const minDailyBudget = Math.max(budgetAccount?.minDailyBudget ?? 0, tiktokFloor) || null;
   // The budget check counts a total budget by the hour in this zone (see scheduleCheck).
   const budgetTz = budgetAccount?.timezone ?? null;
   useEffect(() => {
@@ -208,6 +227,8 @@ export default function NewCampaignPage() {
     const nameFor = (p: Platform) => (draft.platforms.length > 1 ? `${draft.name.trim()} (${WIZARD_PLATFORMS.find((x) => x.id === p)?.name})` : draft.name.trim());
     try {
       for (const p of draft.platforms) {
+        // Already published by an earlier attempt: leave it as it is.
+        if (draft.publishedOn?.[p]) continue;
         if (created[p]) {
           // Reusing a row from a failed attempt or `?from=`: bring it up to date first (local only — not published yet).
           await api.updateCampaign(created[p]!, { name: nameFor(p), budget: base.budget, budgetType: base.budgetType, startDate: base.startDate, endDate: base.endDate, ...(p === "META" ? { audienceId: draft.meta.libraryAudienceId ?? null } : {}) });
@@ -226,8 +247,24 @@ export default function NewCampaignPage() {
       const result: LaunchResult = [];
       for (const p of draft.platforms) {
         const id = created[p]!;
-        if (p === "META" && draft.launch !== "draft") {
-          const res = await api.publishCampaignToMeta(id, buildPublishPayload(draft.meta));
+        const markPublished = () => setDraft((d) => ({ ...d, publishedOn: { ...d.publishedOn, [p]: true } }));
+        if (p === "TIKTOK" && tiktokPublishes(draft) && draft.launch !== "draft") {
+          if (!draft.publishedOn?.TIKTOK) {
+            await api.publishCampaignToTikTok(id, buildTikTokPayload(draft));
+            markPublished();
+          }
+          if (draft.launch === "start") await api.launchCampaign(id, "ACTIVE");
+          const acct = accounts.find((a) => a.id === draft.accountIds.TIKTOK);
+          result.push({
+            campaignId: id,
+            platform: p,
+            name: nameFor(p),
+            state: draft.launch === "start" ? "published-live" : "published-paused",
+            adsManagerUrl: acct ? `https://ads.tiktok.com/i18n/perf/campaign?aadvid=${encodeURIComponent(acct.accountId)}` : undefined,
+          });
+        } else if (p === "META" && draft.launch !== "draft") {
+          const res = draft.publishedOn?.META ? null : await api.publishCampaignToMeta(id, buildPublishPayload(draft.meta));
+          if (res) markPublished();
           if (draft.launch === "start") {
             await api.launchCampaign(id, "ACTIVE");
             // Check it now it's live (a blackout today pauses it straight away); the hourly pass would catch it anyway.
@@ -239,7 +276,7 @@ export default function NewCampaignPage() {
             platform: p,
             name: nameFor(p),
             state: draft.launch === "start" ? "published-live" : "published-paused",
-            adsManagerUrl: acct ? `https://business.facebook.com/adsmanager/manage/campaigns?act=${acct.accountId}&selected_campaign_ids=${res.meta.campaignId}` : undefined,
+            adsManagerUrl: acct ? `https://business.facebook.com/adsmanager/manage/campaigns?act=${acct.accountId}${res ? `&selected_campaign_ids=${res.meta.campaignId}` : ""}` : undefined,
           });
         } else {
           result.push({ campaignId: id, platform: p, name: nameFor(p), state: "draft" });
@@ -254,7 +291,7 @@ export default function NewCampaignPage() {
       window.scrollTo({ top: 0 });
     } catch (err) {
       setError({
-        message: err instanceof Error ? err.message : "Publishing failed. Nothing was created on Meta — try again.",
+        message: err instanceof Error ? err.message : "Publishing failed. Try again.",
         title: err instanceof ApiError ? err.title : undefined,
         action: err instanceof ApiError ? err.action : undefined,
         detail: err instanceof ApiError ? err.detail : undefined,
@@ -284,13 +321,18 @@ export default function NewCampaignPage() {
   }
 
   const meta = hasMeta(draft);
-  const launchLabel = !meta || draft.launch === "draft" ? (draft.platforms.length > 1 ? "Save drafts" : "Save draft") : draft.launch === "start" ? "Publish and start" : "Publish to Meta";
+  const targets = publishTargets(draft);
+  const publishing = targets.length > 0 && draft.launch !== "draft";
+  const targetNames = targets.map((p) => WIZARD_PLATFORMS.find((x) => x.id === p)?.name ?? p).join(" and ");
+  const launchLabel = !publishing ? (draft.platforms.length > 1 ? "Save drafts" : "Save draft") : draft.launch === "start" ? "Publish and start" : `Publish to ${targetNames}`;
+  const tk = tiktokCheck(draft);
+  const metaAdsHint = (draft.meta.destination ?? "WEBSITE") === "WEBSITE" ? "Pick a Page and add media, text and a valid link" : "Pick a Page and add an image or video and text";
   const hints: Record<number, string> = {
     1: "Pick a goal to continue",
     5: "Give the campaign a name to continue",
     2: "Choose a platform and a valid budget and dates",
-    3: "Add a location or a saved / custom audience",
-    4: (draft.meta.destination ?? "WEBSITE") === "WEBSITE" ? "Pick a Page and add media, text and a valid link" : "Pick a Page and add an image or video and text",
+    3: meta && !stepValid({ ...draft, platforms: draft.platforms.filter((p) => p !== "TIKTOK") }, 3, minDailyBudget) ? "Add a location or a saved / custom audience" : tk.audience ?? "",
+    4: meta && !stepValid({ ...draft, platforms: draft.platforms.filter((p) => p !== "TIKTOK") }, 4, minDailyBudget) ? metaAdsHint : tk.ads ?? "",
   };
   const metaAccountId = draft.accountIds.META;
   const loadingFrom = !hydrated;
@@ -381,9 +423,9 @@ export default function NewCampaignPage() {
                 lockedPlatform={fromId && fromQ.data ? fromQ.data.platform : undefined}
               />
             ) : step === 3 ? (
-              <AudienceStep draft={draft} patchMeta={patchMeta} />
+              <AudienceStep draft={draft} patchMeta={patchMeta} patchTikTok={patchTikTok} />
             ) : step === 4 ? (
-              <AdsStep draft={draft} patchMeta={patchMeta} />
+              <AdsStep draft={draft} patchMeta={patchMeta} patchTikTok={patchTikTok} />
             ) : (
               <ReviewStep draft={draft} patch={patch} onEdit={go} accounts={accounts} minDailyBudget={minDailyBudget} currency={currency} preflight={preflight} />
             )}
@@ -410,10 +452,14 @@ export default function NewCampaignPage() {
                   ? hints[step]
                   : step < 5
                     ? ""
-                    : meta && draft.launch !== "draft"
-                      ? preflightBlocked
+                    : publishing
+                      ? meta && preflightBlocked
                         ? "Fix the items above to publish"
-                        : "Creates the campaign, ad set and ad on Meta."
+                        : targets.length > 1
+                          ? `Creates the campaign, ad set and ad on ${targetNames}.`
+                          : meta
+                            ? "Creates the campaign, ad set and ad on Meta."
+                            : "Creates the campaign, ad group and Spark Ad on TikTok."
                       : "Saved in Advertix only."}
               </span>
               {step < 5 ? (
@@ -422,7 +468,7 @@ export default function NewCampaignPage() {
                 </Button>
               ) : (
                 <Button variant="primary" loading={submitting} disabled={firstInvalid < 5 || !valid || (preflightBlocked && meta && draft.launch !== "draft")} onClick={() => void launch()}>
-                  {submitting ? (meta && draft.launch !== "draft" ? "Publishing to Meta…" : "Saving…") : launchLabel}
+                  {submitting ? (publishing ? `Publishing to ${targetNames}…` : "Saving…") : launchLabel}
                 </Button>
               )}
             </div>

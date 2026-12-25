@@ -17,11 +17,19 @@ export const isLive = (c: Campaign) => WRITABLE.has(c.platform) && Boolean(c.ext
 /** What the platform calls its ad sets, plural: "ad sets", "ad groups". */
 export const setsWord = (c: Campaign) => (c.platform === "TIKTOK" ? "ad groups" : "ad sets");
 
+/** Goals TikTok campaigns publish with from Advertix (Sales and Leads need Smart+ and come later). */
+const TIKTOK_PUBLISH_GOALS = new Set(["traffic", "awareness", "video views"]);
+
 /**
- * A Meta campaign that was never published has nothing on Meta to start, so
- * it gets "Publish" instead of a resume toggle that would do nothing.
+ * A Meta or TikTok campaign that was never published has nothing on the
+ * platform to start, so it gets "Publish" instead of a resume toggle that
+ * would do nothing.
  */
-export const needsPublish = (c: Campaign) => c.platform === "META" && !c.externalId;
+export const needsPublish = (c: Campaign) =>
+  !c.externalId && (c.platform === "META" || (c.platform === "TIKTOK" && TIKTOK_PUBLISH_GOALS.has((c.objective ?? "").toLowerCase())));
+
+/** "Publish to Meta", "Publish to TikTok". */
+export const publishLabel = (c: Campaign) => `Publish to ${c.platform === "TIKTOK" ? "TikTok" : "Meta"}`;
 
 /**
  * Google and LinkedIn are read-only syncs: changing a synced campaign there

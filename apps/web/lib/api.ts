@@ -2699,6 +2699,17 @@ export function useApiClient() {
         method: "POST",
         body: JSON.stringify(data),
       }),
+    /** TikTok posts already allowed for ads on this account (Spark Ads). */
+    getTikTokPosts: (adAccountId: string) => apiFetch<{ posts: TikTokPost[] }>(`/tiktok/posts?adAccountId=${encodeURIComponent(adAccountId)}`),
+    /** Add a post with its ad authorization code. No `post` back: TikTok is still adding it (`error` says so). */
+    checkTikTokPost: (adAccountId: string, code: string) =>
+      apiFetch<{ post?: TikTokPost; error?: string }>("/tiktok/posts/check", { method: "POST", body: JSON.stringify({ adAccountId, code }) }),
+    /** Publish a TikTok draft: campaign, ad group and Spark Ad, switched off until Launch. */
+    publishCampaignToTikTok: (id: string, payload: TikTokPublishPayload) =>
+      apiFetch<{ success: boolean; campaign: Campaign; tiktok: { campaignId: string; adGroupId: string; adId: string } }>(`/campaigns/${id}/publish`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
     publishCampaignToMeta: (id: string, payload: PublishCampaignPayload) =>
       apiFetch<PublishCampaignResult>(`/campaigns/${id}/publish`, {
         method: "POST",
@@ -3019,6 +3030,34 @@ export interface PublishCampaignPayload {
      *  path. */
     libraryCreativeId?: string;
   };
+}
+
+/** A TikTok post the advertiser may run as a Spark Ad. */
+export interface TikTokPost {
+  itemId: string;
+  identityId: string | null;
+  identityType: string;
+  /** The account's @name. */
+  accountName: string | null;
+  text: string | null;
+  /** VIDEO | CAROUSEL. */
+  itemType: string;
+  /** Cover image; TikTok's link lasts about an hour. */
+  posterUrl: string | null;
+  authStatus: string | null;
+  /** "YYYY-MM-DD HH:MM:SS" UTC. */
+  authEnd: string | null;
+  /** Video posts that are still allowed for ads. */
+  usable: boolean;
+}
+
+export interface TikTokPublishPayload {
+  countries: string[];
+  ages: string[];
+  gender: "ALL" | "FEMALE" | "MALE";
+  post: { itemId: string; identityId: string; identityType: string; text?: string | null; posterUrl?: string | null; accountName?: string | null };
+  callToAction?: string;
+  landingUrl?: string;
 }
 
 export interface PublishCampaignResult {

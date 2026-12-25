@@ -16,7 +16,8 @@ import { changeLog } from "../services/change-log.service";
 import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
 import { metaEndTime, metaStartTime, tiktokSchedule } from "../lib/schedule-time";
-import { ActionError, canChange, datesAdSet, deleteOnTikTok, editOnTikTok, platformName, setTikTokCampaignStatus, statusBlocker } from "../services/campaign-actions.service";
+import { publishToTikTok, saveTikTokPublish, TikTokPublishError, type TikTokPublishPayload } from "../services/tiktok-publish.service";
+import { ActionError, type CampaignWithAccount, canChange, datesAdSet, deleteOnTikTok, editOnTikTok, platformName, setTikTokCampaignStatus, statusBlocker } from "../services/campaign-actions.service";
 
 /** Pull a just-published / launched campaign's ad sets and ads (B4). Never blocks the response. */
 function refreshStructure(campaignId: string) {
@@ -79,6 +80,38 @@ function isValidDestinationUrl(value: string): boolean {
   // Reject "https://" with nothing after it, and bare hostnames with no dot
   // ("https://localhost" can't be crawled by Meta's link checker).
   return url.hostname.includes(".") && !url.hostname.endsWith(".");
+}
+
+/**
+ * POST /campaigns/:id/publish for TikTok (phase 3): a campaign, ad group and
+ * Spark Ad, all switched off until Launch. Same answer shape as Meta's, so
+ * the wizard and campaign page handle both.
+ */
+async function publishTikTok(req: Request, res: Response, workspaceId: string, campaign: CampaignWithAccount) {
+  try {
+    const r = await publishToTikTok(campaign, (req.body ?? {}) as TikTokPublishPayload);
+    const updated = await saveTikTokPublish(campaign, r);
+    await changeLog.record({
+      workspaceId,
+      campaignId: campaign.id,
+      campaignName: updated.name,
+      clientId: campaign.adAccount.clientId,
+      actorType: "USER",
+      userId: req.dbUserId,
+      action: "campaign.publish",
+      after: { externalId: r.campaignId, status: "PAUSED" },
+      platformPushed: true,
+    });
+    return res.status(201).json({ success: true, campaign: updated, tiktok: { campaignId: r.campaignId, adGroupId: r.adGroupId, adId: r.adId } });
+  } catch (err) {
+    if (!(err instanceof TikTokPublishError)) throw err;
+    // Checks before anything was sent (no `step`) aren't a failed publish.
+    if (err.step) {
+      await prisma.campaign.update({ where: { id: campaign.id }, data: { publishError: err.message } }).catch(() => undefined);
+      console.error(`[campaigns/publish] TikTok FAILED at "${err.step}": ${err.detail ?? err.message}`);
+    }
+    return res.status(err.status).json({ error: err.message, detail: err.detail, step: err.step ?? null, fixStep: err.fixStep });
+  }
 }
 
 /**
@@ -922,10 +955,11 @@ router.post(
     if (!campaign) {
       return res.status(404).json({ error: "Campaign not found" });
     }
+    if (campaign.platform === "TIKTOK") return publishTikTok(req, res, workspace.id, campaign);
     if (campaign.platform !== "META") {
       return res
         .status(400)
-        .json({ error: "Only Meta publish is supported in Phase 1A" });
+        .json({ error: `Advertix can't publish to ${platformName(campaign.platform)} yet. It's saved here as a draft.` });
     }
     if (campaign.externalId) {
       return res

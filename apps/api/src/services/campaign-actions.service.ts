@@ -92,11 +92,26 @@ export async function editOnTikTok(
   e: { name?: string; budget?: number; status?: "ACTIVE" | "PAUSED"; schedule?: { adGroupId: string; start: string; end: string | null } }
 ): Promise<void> {
   await onTikTok(c, `edit ${c.id}`, async (t, adv, sp) => {
-    if (e.name !== undefined || e.budget !== undefined) await tiktokService.updateCampaign(t, adv, c.externalId!, { name: e.name, budget: e.budget }, sp);
+    // Published from Advertix → the budget is on the ad group we made (the campaign has none).
+    const groupBudget = e.budget !== undefined && Boolean(c.externalAdSetId);
+    if (e.name !== undefined || (e.budget !== undefined && !groupBudget)) {
+      await tiktokService.updateCampaign(t, adv, c.externalId!, { name: e.name, budget: groupBudget ? undefined : e.budget }, sp);
+    }
+    if (groupBudget) await tiktokService.updateAdGroup(t, adv, c.externalAdSetId!, { budget: e.budget }, sp);
     if (e.schedule) await tiktokService.updateAdGroup(t, adv, e.schedule.adGroupId, { schedule: { start: e.schedule.start, end: e.schedule.end } }, sp);
     if (e.status) await tiktokService.setStatus(t, adv, "campaign", c.externalId!, tiktokSwitch(e.status), sp);
   });
+  if (e.budget !== undefined && c.externalAdSetId) await keepAdGroupBudget(c, e.budget);
   if (e.status) await cascadeSwitch(c, e.status);
+}
+
+/** Keep the published ad group's row in step with a budget change. */
+async function keepAdGroupBudget(c: CampaignWithAccount, amount: number): Promise<void> {
+  const d = new Prisma.Decimal(amount.toFixed(2));
+  await prisma.adSet.updateMany({
+    where: { campaignId: c.id, externalId: c.externalAdSetId! },
+    data: c.budgetType === "LIFETIME" ? { lifetimeBudget: d } : { dailyBudget: d },
+  });
 }
 
 /** Turn the campaign on or off on TikTok (its ad groups and ads keep their own switches). */
@@ -184,8 +199,11 @@ export async function setDailyBudget(c: CampaignWithAccount, amount: number): Pr
   }
 
   if (c.platform === "TIKTOK") {
-    await onTikTok(c, `budget ${c.id} → ${amount}`, (t, adv, sp) => tiktokService.updateCampaign(t, adv, c.externalId!, { budget: amount }, sp));
+    await onTikTok(c, `budget ${c.id} → ${amount}`, (t, adv, sp) =>
+      c.externalAdSetId ? tiktokService.updateAdGroup(t, adv, c.externalAdSetId, { budget: amount }, sp) : tiktokService.updateCampaign(t, adv, c.externalId!, { budget: amount }, sp)
+    );
     await prisma.campaign.update({ where: { id: c.id }, data: { budget: new Prisma.Decimal(amount.toFixed(2)) } });
+    if (c.externalAdSetId) await keepAdGroupBudget(c, amount);
     return;
   }
   const token = metaService.decryptToken(c.adAccount.accessToken);
