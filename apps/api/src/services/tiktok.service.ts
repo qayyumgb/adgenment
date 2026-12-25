@@ -94,6 +94,15 @@ interface TikTokEnvelope<T> {
 }
 type Paged<T> = { list?: T[]; page_info?: { page?: number; total_page?: number; total_number?: number } };
 
+/**
+ * Whether Advertix should sync an advertiser. Only a disabled or closed one is
+ * off: a new advertiser still in setup or review (business info, payment,
+ * STATUS_PENDING_*) reads fine and simply has no campaigns yet.
+ */
+export function tiktokAdvertiserActive(status: string | undefined): boolean {
+  return !/^STATUS_(DISABLE|CONFIRM_FAIL_END)$/.test(status ?? "");
+}
+
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" ? String(v) : undefined);
 const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" && !Number.isNaN(Number(v)) ? Number(v) : undefined);
 const first = <T>(v: unknown): T | undefined => (Array.isArray(v) && v.length ? (v[0] as T) : undefined);

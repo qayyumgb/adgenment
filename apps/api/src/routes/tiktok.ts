@@ -3,7 +3,7 @@ import { requireAuth } from "../middleware/auth";
 import { prisma } from "../lib/prisma";
 import { encryptToken } from "../lib/crypto";
 import { getUserWorkspace, requireWorkspace } from "../lib/workspace";
-import { tiktokService } from "../services/tiktok.service";
+import { tiktokAdvertiserActive, tiktokService } from "../services/tiktok.service";
 import { syncService } from "../services/sync.service";
 import { stageConnection } from "../services/connections.service";
 import { verifyOAuthState } from "../lib/oauth-state";
@@ -84,7 +84,7 @@ router.get("/callback", async (req: Request, res: Response) => {
         accountName: adv.name || `Advertiser ${adv.id}`,
         currency: adv.currency || null,
         timezone: adv.timezone || null,
-        isActive: adv.status === "STATUS_ENABLE" || adv.status === "ACTIVE",
+        isActive: tiktokAdvertiserActive(adv.status),
       }))
     );
     return res.redirect(`${FRONTEND_URL}/connect/done?${query}`);
