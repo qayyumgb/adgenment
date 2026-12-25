@@ -69,7 +69,11 @@ export class TikTokPublishError extends Error {
     public fixStep: "audience" | "ads" | "budget" | "goal" | null = null,
     public detail?: string,
     /** Which call failed. */
-    public step?: string
+    public step?: string,
+    /** A short heading (the wizard says "TikTok error" without one). */
+    public title?: string,
+    /** Where it gets fixed outside Advertix, e.g. TikTok's payment page. */
+    public action?: { label: string; url: string }
   ) {
     super(message);
     this.name = "TikTokPublishError";
@@ -309,7 +313,7 @@ export async function publishToTikTok(c: CampaignWithAccount, payload: TikTokPub
         console.error(`[tiktok-publish] rollback of campaign ${campaignId} failed: ${e instanceof Error ? e.message : e}`);
       });
     }
-    throw publishError(err, step, Boolean(campaignId));
+    throw publishError(err, step, Boolean(campaignId), adv);
   }
 }
 
@@ -346,7 +350,7 @@ async function createAdGroupWithFallbacks(token: string, base: Record<string, un
   throw lastErr;
 }
 
-function publishError(err: unknown, step: string, createdSomething: boolean): TikTokPublishError {
+function publishError(err: unknown, step: string, createdSomething: boolean, advertiserId: string): TikTokPublishError {
   if (err instanceof TikTokPublishError) return err;
   const raw = err instanceof Error ? err.message : String(err);
   const doing = STEP_WORDS[step] ?? "publishing";
@@ -354,6 +358,18 @@ function publishError(err: unknown, step: string, createdSomething: boolean): Ti
   if (/\(code: NO_COVER\)/.test(raw)) return new TikTokPublishError(502, `TikTok is still processing the video. ${left}. Try again in a minute.`, null, raw, step);
   if (/\(code: NETWORK\)/.test(raw)) return new TikTokPublishError(502, `TikTok didn't respond while Advertix was ${doing}. ${left}, so it's safe to try again.`, null, raw, step);
   const said = reasonOf(raw);
+  // No payment method, or an unpaid balance: fixed in TikTok Ads Manager, not in Advertix.
+  if (/payment|billing|balance|insufficient|top.?up|prepaid/i.test(said)) {
+    return new TikTokPublishError(
+      409,
+      `TikTok won't create campaigns on this ad account until its billing is set up: "${said}". Add a payment method (or pay the outstanding balance) in TikTok Ads Manager, under Payment, then publish again. ${left}.`,
+      null,
+      raw,
+      step,
+      "Set up billing on TikTok",
+      { label: "Open TikTok billing", url: `https://ads.tiktok.com/i18n/account/payment?aadvid=${encodeURIComponent(advertiserId)}` }
+    );
+  }
   if (/access.?token|no permission|not authori[sz]ed/i.test(said)) {
     return new TikTokPublishError(409, `Advertix lost access to this TikTok account. Reconnect it in Connections and publish again. ${left}.`, null, raw, step);
   }

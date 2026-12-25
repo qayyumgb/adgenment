@@ -110,7 +110,7 @@ async function publishTikTok(req: Request, res: Response, workspaceId: string, c
       await prisma.campaign.update({ where: { id: campaign.id }, data: { publishError: err.message } }).catch(() => undefined);
       console.error(`[campaigns/publish] TikTok FAILED at "${err.step}": ${err.detail ?? err.message}`);
     }
-    return res.status(err.status).json({ error: err.message, detail: err.detail, step: err.step ?? null, fixStep: err.fixStep });
+    return res.status(err.status).json({ error: err.message, title: err.title ?? "TikTok error", ...(err.action ? { action: err.action } : {}), detail: err.detail, step: err.step ?? null, fixStep: err.fixStep });
   }
 }
 
