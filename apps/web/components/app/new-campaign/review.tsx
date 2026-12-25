@@ -251,10 +251,12 @@ export function ReviewStep({
                 value={
                   <span className="flex flex-col gap-0.5">
                     <span>
-                      Spark Ad{t.post?.accountName ? ` · @${t.post.accountName}` : ""}
+                      {t.adKind === "video"
+                        ? `Video${t.video?.name ? ` · ${t.video.name}` : ""}${t.identity ? ` · as ${t.identity.displayName}` : ""}`
+                        : `Spark Ad${t.post?.accountName ? ` · @${t.post.accountName}` : ""}`}
                       {t.landingUrl.trim() ? ` · ${TIKTOK_CTAS.find((c) => c.id === t.callToAction)?.label ?? "Learn more"}` : ""}
                     </span>
-                    <span className="line-clamp-2 text-ink-2">{t.post?.text || "No caption"}</span>
+                    <span className="line-clamp-2 text-ink-2">{(t.adKind === "video" ? t.adText.trim() : t.post?.text) || "No caption"}</span>
                     {t.landingUrl.trim() && <span className="truncate text-xs text-ink-3">{t.landingUrl}</span>}
                   </span>
                 }

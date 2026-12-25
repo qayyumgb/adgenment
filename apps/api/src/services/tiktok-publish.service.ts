@@ -1,8 +1,11 @@
 /**
- * Publish a TikTok draft (phase 3): one campaign, one ad group and one Spark
- * Ad, the way the wizard builds it. The ad runs an existing TikTok post that
- * its owner allowed for ads (an ad authorization code), so Advertix never
- * uploads a video.
+ * Publish a TikTok draft (phase 3): one campaign, one ad group and one ad,
+ * the way the wizard builds it. The ad is either
+ *   - a Spark Ad: an existing TikTok post its owner allowed for ads (an ad
+ *     authorization code), or
+ *   - an uploaded video: a video in the advertiser's asset library, shown
+ *     with a name and logo (a custom identity), for advertisers without a
+ *     TikTok profile. The wizard uploads the video and its cover first.
  *
  * Everything is created with the campaign switched off; Launch (or "Publish
  * and start") switches the campaign on. Any failure deletes what was created,
@@ -38,9 +41,24 @@ export interface TikTokPublishPayload {
     posterUrl?: unknown;
     accountName?: unknown;
   };
+  /** "video": an uploaded video with a name and logo; otherwise a post. */
+  kind?: unknown;
+  video?: {
+    videoId?: unknown;
+    /** The cover image TikTok asks for with a video. */
+    coverImageId?: unknown;
+    coverUrl?: unknown;
+    name?: unknown;
+  };
+  identity?: { identityId?: unknown; displayName?: unknown; avatarUrl?: unknown };
+  /** The ad's text for an uploaded video (a post shows its own caption). */
+  adText?: unknown;
   callToAction?: unknown;
   landingUrl?: unknown;
 }
+
+/** TikTok's longest ad text. */
+export const TIKTOK_AD_TEXT_MAX = 100;
 
 /** A refusal before or during publishing, in plain words. */
 export class TikTokPublishError extends Error {
@@ -135,16 +153,45 @@ export function checkTikTokPublish(c: CampaignWithAccount, p: TikTokPublishPaylo
   const ages = Array.isArray(p.ages) ? [...new Set(p.ages.filter((a): a is string => typeof a === "string" && (TIKTOK_AGES as readonly string[]).includes(a)))] : [];
   const gender = p.gender === "FEMALE" ? "GENDER_FEMALE" : p.gender === "MALE" ? "GENDER_MALE" : "GENDER_UNLIMITED";
 
-  const post = p.post ?? {};
-  const itemId = text(post.itemId, 64);
-  const identityId = text(post.identityId, 128);
-  if (!itemId || !identityId || !/^\d+$/.test(itemId)) {
-    throw new TikTokPublishError(400, "Pick the TikTok post this ad runs in the Ads step.", "ads");
+  const isVideo = p.kind === "video";
+  let post: { itemId: string; identityId: string; identityType: string; text?: string; posterUrl?: string; accountName?: string } | null = null;
+  let video: { videoId: string; coverImageId?: string; coverUrl?: string; name?: string; identityId: string; displayName?: string; avatarUrl?: string; adText: string } | null = null;
+  if (isVideo) {
+    const vid = p.video ?? {};
+    const videoId = text(vid.videoId, 128);
+    if (!videoId || !/^[A-Za-z0-9_-]+$/.test(videoId)) throw new TikTokPublishError(400, "Upload the video this ad runs in the Ads step.", "ads");
+    const ident = p.identity ?? {};
+    const identityId = text(ident.identityId, 128);
+    if (!identityId) throw new TikTokPublishError(400, "Add the name and logo the ad shows in the Ads step.", "ads");
+    const adText = typeof p.adText === "string" ? p.adText.trim().replace(/\s+/g, " ") : "";
+    if (!adText) throw new TikTokPublishError(400, "Write the ad's text in the Ads step.", "ads");
+    if (adText.length > TIKTOK_AD_TEXT_MAX) throw new TikTokPublishError(400, `The ad's text is over ${TIKTOK_AD_TEXT_MAX} characters. Shorten it in the Ads step.`, "ads");
+    const coverImageId = text(vid.coverImageId, 256);
+    video = {
+      videoId,
+      ...(coverImageId ? { coverImageId } : {}),
+      coverUrl: text(vid.coverUrl, 2000),
+      name: text(vid.name, 200),
+      identityId,
+      displayName: text(ident.displayName, 100),
+      avatarUrl: text(ident.avatarUrl, 2000),
+      adText,
+    };
+  } else {
+    const pp = p.post ?? {};
+    const itemId = text(pp.itemId, 64);
+    const identityId = text(pp.identityId, 128);
+    if (!itemId || !identityId || !/^\d+$/.test(itemId)) {
+      throw new TikTokPublishError(400, "Pick the TikTok post this ad runs in the Ads step.", "ads");
+    }
+    const identityType = (["AUTH_CODE", "TT_USER", "BC_AUTH_TT"] as const).find((t) => t === pp.identityType) ?? "AUTH_CODE";
+    post = { itemId, identityId, identityType, text: text(pp.text, 2200), posterUrl: text(pp.posterUrl, 2000), accountName: text(pp.accountName, 100) };
   }
-  const identityType = (["AUTH_CODE", "TT_USER", "BC_AUTH_TT"] as const).find((t) => t === post.identityType) ?? "AUTH_CODE";
 
   const landingUrl = text(p.landingUrl, 1000);
   if (objective === "TRAFFIC" && !landingUrl) throw new TikTokPublishError(400, "Add the website people go to when they tap the ad.", "ads");
+  // An uploaded video has no TikTok profile to send people to, so its button needs a website.
+  if (isVideo && !landingUrl) throw new TikTokPublishError(400, "Add the website people go to when they tap the ad's button.", "ads");
   if (landingUrl && !validUrl(landingUrl)) {
     throw new TikTokPublishError(400, "The website address isn't valid. Use a full address starting with https://, for example https://yoursite.com/offer", "ads");
   }
@@ -157,13 +204,15 @@ export function checkTikTokPublish(c: CampaignWithAccount, p: TikTokPublishPaylo
     countries: countries.map((x) => x.toUpperCase()),
     ages,
     gender,
-    post: { itemId, identityId, identityType, text: text(post.text, 2200), posterUrl: text(post.posterUrl, 2000), accountName: text(post.accountName, 100) },
+    post,
+    video,
     landingUrl,
     callToAction: landingUrl ? callToAction : undefined,
   };
 }
 
 const STEP_WORDS: Record<string, string> = {
+  "prepare video": "getting the video's cover ready",
   "create campaign": "creating the campaign",
   "create ad group": "creating the ad group",
   "create ad": "creating the ad",
@@ -174,10 +223,18 @@ export async function publishToTikTok(c: CampaignWithAccount, payload: TikTokPub
   const v = checkTikTokPublish(c, payload);
   const token = decryptToken(c.adAccount.accessToken);
   const adv = c.adAccount.accountId;
-  let step = "create campaign";
+  let step = "prepare video";
   let campaignId: string | null = null;
 
   try {
+    // TikTok asks for a cover image with a video; the wizard normally made it when uploading.
+    if (v.video && !v.video.coverImageId) {
+      const cover = await tiktokService.videoCoverImage(token, adv, { videoId: v.video.videoId, coverUrl: null });
+      v.video.coverImageId = cover.imageId;
+      v.video.coverUrl = v.video.coverUrl ?? cover.url ?? undefined;
+    }
+
+    step = "create campaign";
     campaignId = await tiktokService.createCampaign(token, {
       advertiser_id: adv,
       campaign_name: c.name.slice(0, 512),
@@ -212,23 +269,35 @@ export async function publishToTikTok(c: CampaignWithAccount, payload: TikTokPub
     const adGroup = await createAdGroupWithFallbacks(token, base, v.objective);
 
     step = "create ad";
-    const creative: Record<string, unknown> = {
-      ad_name: `${c.name} — Ad`.slice(0, 512),
-      identity_type: v.post.identityType,
-      identity_id: v.post.identityId,
-      tiktok_item_id: v.post.itemId,
-      ad_format: "SINGLE_VIDEO",
-      ...(v.landingUrl ? { landing_page_url: v.landingUrl, call_to_action: v.callToAction } : {}),
-      operation_status: "ENABLE",
-    };
+    const creative: Record<string, unknown> = v.video
+      ? {
+          ad_name: `${c.name} — Ad`.slice(0, 512),
+          identity_type: "CUSTOMIZED_USER",
+          identity_id: v.video.identityId,
+          ad_format: "SINGLE_VIDEO",
+          video_id: v.video.videoId,
+          image_ids: [v.video.coverImageId],
+          ad_text: v.video.adText,
+          ...(v.landingUrl ? { landing_page_url: v.landingUrl, call_to_action: v.callToAction } : {}),
+          operation_status: "ENABLE",
+        }
+      : {
+          ad_name: `${c.name} — Ad`.slice(0, 512),
+          identity_type: v.post!.identityType,
+          identity_id: v.post!.identityId,
+          tiktok_item_id: v.post!.itemId,
+          ad_format: "SINGLE_VIDEO",
+          ...(v.landingUrl ? { landing_page_url: v.landingUrl, call_to_action: v.callToAction } : {}),
+          operation_status: "ENABLE",
+        };
     let adId: string;
     try {
       adId = await tiktokService.createAd(token, { advertiser_id: adv, adgroup_id: adGroup.id, creatives: [creative] });
     } catch (err) {
       // A Spark Ad shows the post's own caption; some accounts still want ad_text.
       const said = err instanceof Error ? err.message : "";
-      if (!/ad_?text/i.test(said)) throw err;
-      const caption = (v.post.text ?? c.name).slice(0, 100);
+      if (v.video || !/ad_?text/i.test(said)) throw err;
+      const caption = (v.post!.text ?? c.name).slice(0, 100);
       adId = await tiktokService.createAd(token, { advertiser_id: adv, adgroup_id: adGroup.id, creatives: [{ ...creative, ad_text: caption }] });
     }
 
@@ -282,6 +351,7 @@ function publishError(err: unknown, step: string, createdSomething: boolean): Ti
   const raw = err instanceof Error ? err.message : String(err);
   const doing = STEP_WORDS[step] ?? "publishing";
   const left = createdSomething ? "What was made on TikTok was removed" : "Nothing was made on TikTok";
+  if (/\(code: NO_COVER\)/.test(raw)) return new TikTokPublishError(502, `TikTok is still processing the video. ${left}. Try again in a minute.`, null, raw, step);
   if (/\(code: NETWORK\)/.test(raw)) return new TikTokPublishError(502, `TikTok didn't respond while Advertix was ${doing}. ${left}, so it's safe to try again.`, null, raw, step);
   const said = reasonOf(raw);
   if (/access.?token|no permission|not authori[sz]ed/i.test(said)) {
@@ -293,7 +363,7 @@ function publishError(err: unknown, step: string, createdSomething: boolean): Ti
     ? "audience"
     : /\b(budget|schedule|start time|end time|bid)\b/.test(lower)
       ? "budget"
-      : step === "create ad" || /\b(post|video|item|identity|landing|url|call.?to.?action|auth)/.test(lower)
+      : step === "create ad" || step === "prepare video" || /\b(post|video|item|identity|landing|url|call.?to.?action|auth|ad.?text|image)/.test(lower)
         ? "ads"
         : null;
   return new TikTokPublishError(400, `TikTok didn't accept this campaign while Advertix was ${doing}: ${said || "it gave no reason"}. ${left}.`, fixStep, raw, step);
@@ -344,11 +414,11 @@ export async function saveTikTokPublish(c: CampaignWithAccount, r: Awaited<Retur
         status: "PAUSED",
         effectiveStatus: "CAMPAIGN_PAUSED",
         format: "VIDEO",
-        imageUrl: r.v.post.posterUrl ?? null,
-        body: r.v.post.text ?? null,
+        imageUrl: (r.v.video ? r.v.video.coverUrl : r.v.post?.posterUrl) ?? null,
+        body: (r.v.video ? r.v.video.adText : r.v.post?.text) ?? null,
         callToAction: r.v.callToAction ?? null,
         linkUrl: r.v.landingUrl ?? null,
-        pageName: r.v.post.accountName ?? null,
+        pageName: (r.v.video ? r.v.video.displayName : r.v.post?.accountName) ?? null,
       },
       update: {},
     });

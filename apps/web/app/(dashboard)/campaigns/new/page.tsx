@@ -52,7 +52,7 @@ function readSaved(key: string): Draft | null {
     if (!raw) return null;
     const d = JSON.parse(raw) as Draft;
     // Files and in-flight uploads don't survive a reload.
-    return { ...emptyDraft(), ...d, meta: { ...initialState(), ...d.meta, uploading: false, uploadFile: null }, tiktok: { ...emptyTikTok(), ...d.tiktok } };
+    return { ...emptyDraft(), ...d, meta: { ...initialState(), ...d.meta, uploading: false, uploadFile: null }, tiktok: { ...emptyTikTok(), ...(d.tiktok?.post && !d.tiktok.adKind ? { adKind: "post" as const } : {}), ...d.tiktok } };
   } catch {
     return null;
   }
@@ -459,7 +459,7 @@ export default function NewCampaignPage() {
                           ? `Creates the campaign, ad set and ad on ${targetNames}.`
                           : meta
                             ? "Creates the campaign, ad set and ad on Meta."
-                            : "Creates the campaign, ad group and Spark Ad on TikTok."
+                            : "Creates the campaign, ad group and ad on TikTok."
                       : "Saved in Advertix only."}
               </span>
               {step < 5 ? (

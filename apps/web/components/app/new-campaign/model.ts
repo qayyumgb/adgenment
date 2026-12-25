@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import { Eye, Heart, MousePointerClick, ShoppingBag, UserPlus } from "lucide-react";
-import type { AnalyticsOverview, Platform, TikTokPost, TikTokPublishPayload } from "@/lib/api";
+import type { AnalyticsOverview, Platform, TikTokIdentity, TikTokPost, TikTokPublishPayload, TikTokVideo } from "@/lib/api";
 import { initialState, isCreativeReady, validateAudience, type WizardState } from "@/components/app/new-campaign/metaSteps";
 import { autoPauseCheck, emptyAutoPause, type AutoPauseForm } from "@/components/app/campaign/AutoPauseFields";
 
@@ -56,25 +56,45 @@ export const GOALS: { id: GoalId; value: string; name: string; desc: string; ico
 export const WIZARD_PLATFORMS: { id: Platform; name: string; sub: string }[] = [
   { id: "META", name: "Meta", sub: "Facebook + Instagram" },
   { id: "GOOGLE", name: "Google Ads", sub: "Search · YouTube · Display" },
-  { id: "TIKTOK", name: "TikTok", sub: "For You feed · Spark Ads" },
+  { id: "TIKTOK", name: "TikTok", sub: "For You feed · video ads" },
   { id: "LINKEDIN", name: "LinkedIn", sub: "Sponsored content" },
 ];
 
 export type LaunchMode = "paused" | "start" | "draft";
 
-/** TikTok's part of the draft (phase 3): who sees it and which post runs as the Spark Ad. */
+/** TikTok's part of the draft (phase 3): who sees it, and the ad: an uploaded video or a TikTok post (Spark Ad). */
 export type TikTokDraft = {
   /** ISO country codes. */
   countries: string[];
   /** AGE_18_24 … AGE_55_100; empty = everyone 18+. */
   ages: string[];
   gender: "ALL" | "FEMALE" | "MALE";
+  /** "video": a video uploaded here, shown with a name and logo (no TikTok profile needed). "post": a Spark Ad. */
+  adKind: "video" | "post";
   post: TikTokPost | null;
+  video: TikTokVideo | null;
+  identity: TikTokIdentity | null;
+  /** The uploaded video's text (a post shows its own caption). */
+  adText: string;
   callToAction: string;
   landingUrl: string;
 };
 
-export const emptyTikTok = (): TikTokDraft => ({ countries: [], ages: [], gender: "ALL", post: null, callToAction: "LEARN_MORE", landingUrl: "" });
+export const emptyTikTok = (): TikTokDraft => ({
+  countries: [],
+  ages: [],
+  gender: "ALL",
+  adKind: "video",
+  post: null,
+  video: null,
+  identity: null,
+  adText: "",
+  callToAction: "LEARN_MORE",
+  landingUrl: "",
+});
+
+/** TikTok's longest ad text. */
+export const TIKTOK_AD_TEXT_MAX = 100;
 
 export const TIKTOK_AGES: { id: string; label: string }[] = [
   { id: "AGE_18_24", label: "18–24" },
@@ -247,13 +267,24 @@ export const tiktokPublishes = (d: Pick<Draft, "platforms" | "goal">) => hasTikT
 /** POST /campaigns/:id/publish body for TikTok. */
 export function buildTikTokPayload(d: Draft): TikTokPublishPayload {
   const t = d.tiktok;
-  const p = t.post!;
   const url = t.landingUrl.trim();
+  const ad: Pick<TikTokPublishPayload, "kind" | "post" | "video" | "identity" | "adText"> =
+    t.adKind === "video"
+      ? {
+          kind: "video",
+          video: { videoId: t.video!.videoId, coverImageId: t.video!.coverImageId, coverUrl: t.video!.coverUrl, name: t.video!.name },
+          identity: { identityId: t.identity!.identityId, displayName: t.identity!.displayName, avatarUrl: t.identity!.avatarUrl },
+          adText: t.adText.trim(),
+        }
+      : {
+          kind: "post",
+          post: { itemId: t.post!.itemId, identityId: t.post!.identityId ?? "", identityType: t.post!.identityType, text: t.post!.text, posterUrl: t.post!.posterUrl, accountName: t.post!.accountName },
+        };
   return {
     countries: t.countries,
     ages: t.ages,
     gender: t.gender,
-    post: { itemId: p.itemId, identityId: p.identityId ?? "", identityType: p.identityType, text: p.text, posterUrl: p.posterUrl, accountName: p.accountName },
+    ...ad,
     ...(url ? { landingUrl: url, callToAction: t.callToAction } : {}),
   };
 }
@@ -263,15 +294,31 @@ export function tiktokCheck(d: Draft): { audience: string | null; ads: string | 
   if (!tiktokPublishes(d)) return { audience: null, ads: null };
   const t = d.tiktok;
   const audience = t.countries.length ? null : "Pick at least one country for TikTok";
-  const ads = !t.post
-    ? "Pick the TikTok post this ad runs"
-    : !t.post.usable
-      ? "That TikTok post can't run as an ad. Pick another"
-      : d.goal === "traffic" && !t.landingUrl.trim()
-        ? "Add the website people go to from the TikTok ad"
-        : t.landingUrl.trim() && !isWebUrl(t.landingUrl)
-          ? "The TikTok ad's website needs a full address starting with https://"
-          : null;
+  const text = t.adText.trim();
+  const ads =
+    t.adKind === "video"
+      ? !t.video
+        ? "Upload the video for the TikTok ad"
+        : !t.identity
+          ? "Add the name and logo the TikTok ad shows"
+          : !text
+            ? "Write the TikTok ad's text"
+            : text.length > TIKTOK_AD_TEXT_MAX
+              ? `Keep the TikTok ad's text to ${TIKTOK_AD_TEXT_MAX} characters`
+              : !t.landingUrl.trim()
+                ? "Add the website people go to from the TikTok ad"
+                : !isWebUrl(t.landingUrl)
+                  ? "The TikTok ad's website needs a full address starting with https://"
+                  : null
+      : !t.post
+        ? "Pick the TikTok post this ad runs"
+        : !t.post.usable
+          ? "That TikTok post can't run as an ad. Pick another"
+          : d.goal === "traffic" && !t.landingUrl.trim()
+            ? "Add the website people go to from the TikTok ad"
+            : t.landingUrl.trim() && !isWebUrl(t.landingUrl)
+              ? "The TikTok ad's website needs a full address starting with https://"
+              : null;
   return { audience, ads };
 }
 

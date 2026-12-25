@@ -10,6 +10,7 @@
  * missing falls back instead of failing the sync.
  */
 
+import { createHash } from "crypto";
 import { createOAuthState } from "../lib/oauth-state";
 
 const API = "https://business-api.tiktok.com/open_api/v1.3";
@@ -100,6 +101,25 @@ export interface TikTokPost {
   authStatus: string | null;
   /** "YYYY-MM-DD HH:MM:SS" UTC: when the ad permission ends. */
   authEnd: string | null;
+}
+
+/** A video in the advertiser's TikTok asset library (for ads that don't need a TikTok profile). */
+export interface TikTokVideo {
+  videoId: string;
+  /** TikTok's cover frame; the link lasts a few hours. */
+  coverUrl: string | null;
+  width: number | null;
+  height: number | null;
+  /** Seconds. */
+  duration: number | null;
+  name: string | null;
+}
+
+/** A name and logo an ad shows instead of a TikTok profile (CUSTOMIZED_USER). */
+export interface TikTokIdentity {
+  identityId: string;
+  displayName: string;
+  avatarUrl: string | null;
 }
 
 export interface TikTokReportRow {
@@ -508,6 +528,122 @@ class TikTokAdsService {
   }
 
   /* ───────────────────────────────── */
+  /* Uploaded videos (no TikTok profile) */
+  /* ───────────────────────────────── */
+
+  /** Upload a video file to the advertiser's asset library. */
+  async uploadVideoFile(accessToken: string, advertiserId: string, bytes: Buffer, fileName: string, mime: string): Promise<TikTokVideo> {
+    const form = new FormData();
+    form.append("advertiser_id", advertiserId);
+    form.append("upload_type", "UPLOAD_BY_FILE");
+    form.append("file_name", uniqueName(fileName, "video"));
+    form.append("video_signature", createHash("md5").update(bytes).digest("hex"));
+    form.append("video_file", new Blob([new Uint8Array(bytes)], { type: mime || "video/mp4" }), fileName || "video.mp4");
+    return this.videoFrom(await this.postForm("/file/video/ad/upload/", accessToken, form), accessToken, advertiserId);
+  }
+
+  /** Have TikTok download a video from a public link into the asset library. */
+  async uploadVideoByUrl(accessToken: string, advertiserId: string, url: string, fileName: string): Promise<TikTokVideo> {
+    const d = await this.postData("/file/video/ad/upload/", accessToken, {
+      advertiser_id: advertiserId,
+      upload_type: "UPLOAD_BY_URL",
+      video_url: url,
+      file_name: uniqueName(fileName, "video"),
+    }, 300_000);
+    return this.videoFrom(d, accessToken, advertiserId);
+  }
+
+  /** Videos in the asset library, by id. */
+  async getVideos(accessToken: string, advertiserId: string, videoIds: string[]): Promise<TikTokVideo[]> {
+    if (!videoIds.length) return [];
+    const params = new URLSearchParams({ advertiser_id: advertiserId, video_ids: JSON.stringify(videoIds.slice(0, 60)) });
+    const res = await this.tiktokFetch<TikTokEnvelope<{ list?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>>>(`${API}/file/video/ad/info/?${params}`, {
+      method: "GET",
+      headers: { "Access-Token": accessToken },
+    });
+    const rows = Array.isArray(res.data) ? res.data : res.data?.list ?? [];
+    return rows.map(videoOf).filter((v): v is TikTokVideo => v !== null);
+  }
+
+  /** Upload an image file (a logo or a cover). */
+  async uploadImageFile(accessToken: string, advertiserId: string, bytes: Buffer, fileName: string, mime: string): Promise<{ imageId: string; url: string | null }> {
+    const form = new FormData();
+    form.append("advertiser_id", advertiserId);
+    form.append("upload_type", "UPLOAD_BY_FILE");
+    form.append("file_name", uniqueName(fileName, "image"));
+    form.append("image_signature", createHash("md5").update(bytes).digest("hex"));
+    form.append("image_file", new Blob([new Uint8Array(bytes)], { type: mime || "image/png" }), fileName || "image.png");
+    return imageOf(await this.postForm("/file/image/ad/upload/", accessToken, form));
+  }
+
+  /** Have TikTok download an image from a link (a video's cover frame). */
+  async uploadImageByUrl(accessToken: string, advertiserId: string, url: string, fileName: string): Promise<{ imageId: string; url: string | null }> {
+    return imageOf(
+      await this.postData("/file/image/ad/upload/", accessToken, {
+        advertiser_id: advertiserId,
+        upload_type: "UPLOAD_BY_URL",
+        image_url: url,
+        file_name: uniqueName(fileName, "image"),
+      })
+    );
+  }
+
+  /**
+   * A cover image id for a video ad (TikTok asks for one): the video's own
+   * cover frame, saved as an image.
+   */
+  async videoCoverImage(accessToken: string, advertiserId: string, video: Pick<TikTokVideo, "videoId" | "coverUrl">): Promise<{ imageId: string; url: string | null }> {
+    let cover = video.coverUrl;
+    // A video still processing has no cover yet: ask again for up to ~20 seconds.
+    for (let i = 0; !cover && i < 5; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, coverWaitMs));
+      cover = (await this.getVideos(accessToken, advertiserId, [video.videoId]))[0]?.coverUrl ?? null;
+    }
+    if (!cover) throw new Error("TikTok API: the video is still processing, so it has no cover yet (code: NO_COVER)");
+    return this.uploadImageByUrl(accessToken, advertiserId, cover, `cover-${video.videoId}`);
+  }
+
+  /** The names and logos made for this advertiser (custom identities). */
+  async listIdentities(accessToken: string, advertiserId: string): Promise<TikTokIdentity[]> {
+    const out: TikTokIdentity[] = [];
+    for (let page = 1; page <= 5; page++) {
+      const qs = new URLSearchParams({ advertiser_id: advertiserId, identity_type: "CUSTOMIZED_USER", page: String(page), page_size: "100" });
+      const res = await this.tiktokFetch<TikTokEnvelope<{ identity_list?: Array<Record<string, unknown>>; list?: Array<Record<string, unknown>>; page_info?: { total_page?: number } }>>(
+        `${API}/identity/get/?${qs}`,
+        { method: "GET", headers: { "Access-Token": accessToken } }
+      );
+      for (const r of res.data?.identity_list ?? res.data?.list ?? []) {
+        const id = str(r.identity_id);
+        const type = str(r.identity_type);
+        if (!id || (type && type !== "CUSTOMIZED_USER")) continue;
+        out.push({ identityId: id, displayName: str(r.display_name) ?? "Unnamed", avatarUrl: str(r.profile_image) ?? str(r.avatar_icon_url) ?? null });
+      }
+      if (page >= (res.data?.page_info?.total_page ?? 1)) break;
+    }
+    return out;
+  }
+
+  /** Make a name and logo for ads (the logo is an uploaded square image's id). */
+  async createIdentity(accessToken: string, advertiserId: string, displayName: string, imageId: string): Promise<string> {
+    const d = await this.postData("/identity/create/", accessToken, { advertiser_id: advertiserId, display_name: displayName, image_uri: imageId });
+    const id = str(d.identity_id);
+    if (!id) throw new Error("TikTok API: no identity id came back (code: NO_ID)");
+    return id;
+  }
+
+  /** An upload answer: the video itself, or a list with it. Fills in the cover when the answer had none. */
+  private async videoFrom(d: Record<string, unknown> | Array<Record<string, unknown>>, accessToken: string, advertiserId: string): Promise<TikTokVideo> {
+    const row = Array.isArray(d) ? d[0] : first<Record<string, unknown>>(d.list) ?? d;
+    const v = videoOf(row);
+    if (!v) throw new Error("TikTok API: no video id came back (code: NO_ID)");
+    if (!v.coverUrl) {
+      const again = (await this.getVideos(accessToken, advertiserId, [v.videoId]).catch(() => []))[0];
+      if (again) return { ...again, name: again.name ?? v.name };
+    }
+    return v;
+  }
+
+  /* ───────────────────────────────── */
   /* Create (phase 3: publish)         */
   /* ───────────────────────────────── */
 
@@ -536,12 +672,22 @@ class TikTokAdsService {
     await this.postData(path, accessToken, body);
   }
 
-  private async postData(path: string, accessToken: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const res = await this.tiktokFetch<TikTokEnvelope<Record<string, unknown> | null>>(`${API}${path}`, {
-      method: "POST",
-      headers: { "Access-Token": accessToken, "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
+  private async postData(path: string, accessToken: string, body: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
+    const res = await this.tiktokFetch<TikTokEnvelope<Record<string, unknown> | null>>(
+      `${API}${path}`,
+      {
+        method: "POST",
+        headers: { "Access-Token": accessToken, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      timeoutMs
+    );
+    return res.data && typeof res.data === "object" ? res.data : {};
+  }
+
+  /** A multipart upload (the browser-picked file goes on to TikTok). Big files get 10 minutes. */
+  private async postForm(path: string, accessToken: string, form: FormData): Promise<Record<string, unknown>> {
+    const res = await this.tiktokFetch<TikTokEnvelope<Record<string, unknown> | null>>(`${API}${path}`, { method: "POST", headers: { "Access-Token": accessToken }, body: form }, 600_000);
     return res.data && typeof res.data === "object" ? res.data : {};
   }
 
@@ -562,10 +708,10 @@ class TikTokAdsService {
     return out;
   }
 
-  private async tiktokFetch<T extends TikTokEnvelope<unknown>>(url: string, init: RequestInit): Promise<T> {
+  private async tiktokFetch<T extends TikTokEnvelope<unknown>>(url: string, init: RequestInit, timeoutMs = 60_000): Promise<T> {
     let res: Response;
     try {
-      res = await fetch(url, { ...init, signal: AbortSignal.timeout(60_000) });
+      res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
       const reason = err instanceof Error ? err.message : "network error";
       throw new Error(`TikTok API: ${reason} (code: NETWORK)`);
@@ -613,6 +759,42 @@ function postOf(p: Record<string, unknown> | undefined): TikTokPost | null {
     authStatus: str(auth.ad_auth_status) ?? null,
     authEnd: str(auth.auth_end_time) ?? null,
   };
+}
+
+/** Pause between cover checks while a video processes (tests set it to 0). */
+let coverWaitMs = 4000;
+export function setCoverWaitMs(ms: number) {
+  coverWaitMs = ms;
+}
+
+/**
+ * TikTok wants a file name that isn't already in the asset library, at most
+ * 100 characters: the name picked, plus a time stamp.
+ */
+function uniqueName(name: string, fallback: string): string {
+  const base = (name || fallback).replace(/\.[a-z0-9]{2,5}$/i, "").replace(/[^\p{L}\p{N} ._-]+/gu, " ").trim().slice(0, 70) || fallback;
+  return `${base} ${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+}
+
+/** A video row from an upload or /file/video/ad/info/. */
+function videoOf(v: Record<string, unknown> | undefined): TikTokVideo | null {
+  const id = v ? str(v.video_id) : undefined;
+  if (!v || !id) return null;
+  return {
+    videoId: id,
+    coverUrl: str(v.video_cover_url) ?? str(v.poster_url) ?? null,
+    width: num(v.width) ?? null,
+    height: num(v.height) ?? null,
+    duration: num(v.duration) ?? null,
+    name: str(v.file_name) ?? null,
+  };
+}
+
+function imageOf(d: Record<string, unknown> | Array<Record<string, unknown>>): { imageId: string; url: string | null } {
+  const row = Array.isArray(d) ? d[0] : first<Record<string, unknown>>(d.list) ?? d;
+  const imageId = row ? str(row.image_id) ?? str(row.id) : undefined;
+  if (!imageId) throw new Error("TikTok API: no image id came back (code: NO_ID)");
+  return { imageId, url: str(row!.image_url) ?? null };
 }
 
 function adGroupOf(g: Record<string, unknown>): TikTokAdGroup | null {

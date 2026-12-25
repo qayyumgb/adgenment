@@ -1,18 +1,20 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-import { Check, Film, KeyRound, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, Film, ImagePlus, KeyRound, Library, Loader2, Plus, RefreshCw, Upload, X } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
-import { useApiClient, type TikTokPost } from "@/lib/api";
+import { useApiClient, type Creative, type TikTokIdentity, type TikTokPost } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, PlatformBadge, Segmented } from "@/components/app/ui";
 import { CountryPicker } from "@/components/app/targeting/pickers";
-import { TIKTOK_AGES, TIKTOK_CTAS, isWebUrl, type Draft, type TikTokDraft } from "./model";
+import { TIKTOK_AD_TEXT_MAX, TIKTOK_AGES, TIKTOK_CTAS, isWebUrl, type Draft, type TikTokDraft } from "./model";
 
 /**
- * TikTok's Audience and Ads cards in the wizard (phase 3). The ad is a Spark
- * Ad: an existing TikTok post its owner allowed for ads, picked from the
- * account's list or added with the code made in the TikTok app.
+ * TikTok's Audience and Ads cards in the wizard (phase 3). The ad is either
+ * a video uploaded here (or sent from the creative library), shown with a
+ * name and logo, so no TikTok profile is needed; or a Spark Ad: an existing
+ * TikTok post its owner allowed for ads, added with the code made in the
+ * TikTok app.
  */
 
 const input =
@@ -91,14 +93,14 @@ export function TikTokAudienceCard({ draft, patch }: { draft: Draft; patch: Patc
   );
 }
 
-/* ── Ad (Spark Ads post) ────────────────────────────────────────────────── */
+/* ── Ad: an uploaded video, or a TikTok post (Spark Ad) ─────────────────── */
 
 function Poster({ url, className }: { url: string | null; className?: string }) {
   const [broken, setBroken] = useState(false);
   return (
     <span className={cn("flex items-center justify-center overflow-hidden bg-surface-3 text-ink-3", className)}>
       {url && !broken ? (
-        // TikTok's cover links expire after about an hour, so they aren't proxied through next/image.
+        // TikTok's cover links expire after a few hours, so they aren't proxied through next/image.
         // eslint-disable-next-line @next/next/no-img-element
         <img src={url} alt="" className="h-full w-full object-cover" onError={() => setBroken(true)} />
       ) : (
@@ -111,6 +113,433 @@ function Poster({ url, className }: { url: string | null; className?: string }) 
 const why = (p: TikTokPost) => (p.itemType === "CAROUSEL" ? "Photo posts can't run from Advertix yet" : !p.identityId ? "TikTok didn't say which account it's from" : "Its ad permission has ended");
 
 export function TikTokAdCard({ draft, patch }: { draft: Draft; patch: PatchTikTok }) {
+  const t = draft.tiktok;
+  const isVideo = t.adKind === "video";
+  // An uploaded video has no TikTok profile to send people to, so its button needs a website.
+  const urlRequired = isVideo || draft.goal === "traffic";
+  const urlError = t.landingUrl.trim() && !isWebUrl(t.landingUrl) ? "Use a full address starting with https://, for example https://yoursite.com/offer" : null;
+
+  return (
+    <Card className="flex flex-col gap-5 p-6">
+      <Heading
+        title="The TikTok ad"
+        sub={
+          isVideo
+            ? "A video ad in the For You feed, shown with your name and logo. No TikTok profile needed."
+            : "A Spark Ad: it runs an existing TikTok post, with its likes and comments, and people can follow the account from it."
+        }
+      />
+      <Segmented
+        label="Ad type"
+        value={t.adKind}
+        onChange={(adKind) => patch({ adKind })}
+        options={[
+          { value: "video", label: "Upload a video" },
+          { value: "post", label: "Use a TikTok post" },
+        ]}
+        className="self-start"
+      />
+
+      {isVideo ? <VideoAd draft={draft} patch={patch} /> : <PostAd draft={draft} patch={patch} />}
+
+      <div className="grid gap-4 min-[600px]:grid-cols-[1fr_200px]">
+        <label className="flex flex-col gap-1.5 text-sm font-medium">
+          {urlRequired ? "Website" : "Website (optional)"}
+          <input
+            value={t.landingUrl}
+            onChange={(e) => patch({ landingUrl: e.target.value })}
+            placeholder="https://yoursite.com/offer"
+            inputMode="url"
+            aria-invalid={!!urlError}
+            className={cn(input, urlError && "border-neg")}
+          />
+          {urlError ? (
+            <span className="text-xs font-medium text-neg">{urlError}</span>
+          ) : (
+            <span className="text-xs font-normal text-ink-2">
+              {urlRequired ? "Where people go when they tap the button." : "Adds a button to the post. Leave empty to send people to the TikTok account."}
+            </span>
+          )}
+        </label>
+        {t.landingUrl.trim() && (
+          <label className="flex flex-col gap-1.5 text-sm font-medium">
+            Button
+            <select value={t.callToAction} onChange={(e) => patch({ callToAction: e.target.value })} className={input}>
+              {TIKTOK_CTAS.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+      <p className="m-0 text-xs text-ink-2">
+        {isVideo ? "TikTok reviews the ad before it runs." : "The ad shows the post's own caption and sound. TikTok reviews it before it runs."}
+      </p>
+    </Card>
+  );
+}
+
+/* ── Uploaded video ─────────────────────────────────────────────────────── */
+
+const MAX_VIDEO_MB = 200;
+const VIDEO_TYPES = "video/mp4,video/quicktime,video/mpeg,video/x-msvideo,video/3gpp";
+
+const duration = (s: number | null) => (s && s > 0 ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}` : null);
+
+/** A library video's preview image: its poster (uploads) or its thumbnail. */
+function libraryThumb(c: Creative): string | null {
+  const o = c.content && typeof c.content === "object" ? (c.content as Record<string, unknown>) : {};
+  if (typeof o.thumbnailUrl === "string") return o.thumbnailUrl;
+  return typeof o.videoId === "string" && typeof o.url === "string" ? o.url : null;
+}
+
+function VideoAd({ draft, patch }: { draft: Draft; patch: PatchTikTok }) {
+  const api = useApiClient();
+  const t = draft.tiktok;
+  const adAccountId = draft.accountIds.TIKTOK ?? "";
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [fromLibrary, setFromLibrary] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const libraryQ = useApi((c) => (libraryOpen ? c.getCreatives({ type: "VIDEO", limit: "24" }) : Promise.resolve(null)), [libraryOpen]);
+  const library = libraryQ.data?.creatives ?? [];
+  const busy = progress !== null || fromLibrary !== null;
+  const v = t.video;
+  const horizontal = v?.width && v.height ? v.width > v.height : false;
+  const textLen = t.adText.trim().length;
+
+  const upload = async (file: File) => {
+    setVideoError(null);
+    if (!file.type.startsWith("video/")) return setVideoError("That file isn't a video. Use an MP4 or MOV file.");
+    if (file.size > MAX_VIDEO_MB * 1024 * 1024) return setVideoError(`That video is over ${MAX_VIDEO_MB} MB. Make it smaller (shorter, or 1080p) and try again.`);
+    setProgress(0);
+    try {
+      const { video } = await api.uploadTikTokVideo(adAccountId, file, setProgress);
+      patch({ video });
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : "The upload didn't work. Try again.");
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  const pickLibrary = async (c: Creative) => {
+    setVideoError(null);
+    setFromLibrary(c.id);
+    try {
+      const { video } = await api.tiktokVideoFromLibrary(adAccountId, c.id);
+      patch({ video });
+      setLibraryOpen(false);
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : "Couldn't send this video to TikTok. Try again.");
+    } finally {
+      setFromLibrary(null);
+    }
+  };
+
+  return (
+    <>
+      <div className="flex flex-col gap-2.5">
+        <span className="text-sm font-semibold">Video</span>
+        <input
+          ref={fileRef}
+          type="file"
+          accept={VIDEO_TYPES}
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void upload(f);
+          }}
+        />
+        {v && !busy ? (
+          <div className="flex items-center gap-3.5 rounded-menu border border-line p-3">
+            <Poster url={v.coverUrl} className="aspect-[9/16] w-[64px] shrink-0 rounded-ctl" />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="truncate text-sm font-semibold">{v.name || "Video"}</span>
+              <span className="text-xs text-ink-2">
+                {[duration(v.duration), v.width && v.height ? `${v.width}×${v.height}` : null, "on TikTok"].filter(Boolean).join(" · ")}
+              </span>
+              {horizontal && <span className="text-xs font-medium text-warn">A horizontal video: TikTok shows vertical (9:16) videos best.</span>}
+            </div>
+            <div className="flex shrink-0 gap-1.5">
+              <Button variant="secondary" size="sm" onClick={() => fileRef.current?.click()} disabled={!adAccountId}>
+                Replace
+              </Button>
+              <Button variant="ghost" size="sm" icon={<X size={13} />} onClick={() => patch({ video: null })} aria-label="Remove the video">
+                Remove
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-2 rounded-menu border border-dashed border-line-2 bg-surface-2 px-4 py-6 text-center">
+            {progress !== null ? (
+              <>
+                <span className="text-sm font-semibold">{progress < 100 ? `Uploading… ${progress}%` : "TikTok is processing the video…"}</span>
+                <span className="h-1.5 w-full max-w-[320px] overflow-hidden rounded-full bg-surface-3" aria-hidden="true">
+                  <span className="block h-full rounded-full bg-brand transition-[width]" style={{ width: `${progress}%` }} />
+                </span>
+                <span className="text-xs text-ink-2">Keep this page open until it&apos;s done.</span>
+              </>
+            ) : fromLibrary ? (
+              <span className="flex items-center gap-2 text-sm font-semibold">
+                <Loader2 size={15} className="animate-spin" aria-hidden="true" /> Sending the library video to TikTok…
+              </span>
+            ) : (
+              <>
+                <Upload size={20} className="text-ink-3" aria-hidden="true" />
+                <Button variant="secondary" onClick={() => fileRef.current?.click()} disabled={!adAccountId}>
+                  Choose a video file
+                </Button>
+                <span className="text-xs text-ink-2">MP4 or MOV, up to {MAX_VIDEO_MB} MB. Vertical (9:16), 9 to 60 seconds, works best.</span>
+              </>
+            )}
+          </div>
+        )}
+        {videoError && <span className="text-xs font-medium text-neg">{videoError}</span>}
+
+        {!busy && (
+          <Button variant="ghost" size="sm" className="self-start" icon={<Library size={13} />} onClick={() => setLibraryOpen((o) => !o)} aria-expanded={libraryOpen}>
+            {libraryOpen ? "Hide the library" : "Or pick a video from your library"}
+          </Button>
+        )}
+        {libraryOpen && (
+          <div className="rounded-menu border border-line p-3">
+            {libraryQ.loading ? (
+              <span className="text-[13px] text-ink-3">Loading your library videos…</span>
+            ) : libraryQ.error ? (
+              <span className="text-[13px] text-neg">{libraryQ.error}</span>
+            ) : !library.length ? (
+              <span className="text-[13px] text-ink-2">No videos in your creative library yet. Upload a file above.</span>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-2.5">
+                {library.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void pickLibrary(c)}
+                    className={cn(
+                      "flex flex-col overflow-hidden rounded-menu border text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand-soft disabled:cursor-wait disabled:opacity-60",
+                      v?.libraryCreativeId === c.id ? "border-brand ring-2 ring-brand" : "border-line hover:border-line-2"
+                    )}
+                  >
+                    <Poster url={libraryThumb(c)} className="aspect-[9/12] w-full" />
+                    <span className="truncate p-2 text-xs font-semibold">{c.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <IdentityPicker draft={draft} patch={patch} />
+
+      <label className="flex flex-col gap-1.5 text-sm font-medium">
+        Ad text
+        <textarea
+          value={t.adText}
+          onChange={(e) => patch({ adText: e.target.value.replace(/\n/g, " ") })}
+          rows={2}
+          placeholder="Fresh coffee delivered in 30 minutes. Order today."
+          aria-invalid={textLen > TIKTOK_AD_TEXT_MAX}
+          className={cn(input, "h-auto py-2 leading-snug", textLen > TIKTOK_AD_TEXT_MAX && "border-neg")}
+        />
+        <span className={cn("text-xs font-normal", textLen > TIKTOK_AD_TEXT_MAX ? "font-medium text-neg" : "text-ink-2")}>
+          {textLen}/{TIKTOK_AD_TEXT_MAX} · Shows under your name on the video.
+        </span>
+      </label>
+    </>
+  );
+}
+
+/* ── Name and logo (custom identity) ────────────────────────────────────── */
+
+/** The logo as a 512×512 JPEG, cropped to the middle square (TikTok wants 1:1). */
+async function squareLogo(file: File): Promise<Blob> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("That image couldn't be read. Use a PNG or JPG."));
+      i.src = url;
+    });
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 512;
+    const ctx = canvas.getContext("2d");
+    if (!ctx || !side) throw new Error("That image couldn't be read. Use a PNG or JPG.");
+    ctx.fillStyle = "#ffffff"; // transparent logos get a white background
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 512, 512);
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Couldn't prepare the logo."))), "image/jpeg", 0.92));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function Avatar({ url, name }: { url: string | null; name: string }) {
+  const [broken, setBroken] = useState(false);
+  return (
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-surface-3 text-[11px] font-bold text-ink-2">
+      {url && !broken ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={url} alt="" className="h-full w-full object-cover" onError={() => setBroken(true)} />
+      ) : (
+        name.slice(0, 1).toUpperCase()
+      )}
+    </span>
+  );
+}
+
+function IdentityPicker({ draft, patch }: { draft: Draft; patch: PatchTikTok }) {
+  const api = useApiClient();
+  const t = draft.tiktok;
+  const adAccountId = draft.accountIds.TIKTOK ?? "";
+  const q = useApi((c) => (adAccountId ? c.getTikTokIdentities(adAccountId) : Promise.resolve({ identities: [] as TikTokIdentity[] })), [adAccountId], { key: "tiktok-identities" });
+  const saved = q.data?.identities ?? [];
+  // The picked one stays visible even before the list has it.
+  const shown = t.identity && !saved.some((i) => i.identityId === t.identity!.identityId) ? [t.identity, ...saved] : saved;
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [logo, setLogo] = useState<{ blob: Blob; preview: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const logoRef = useRef<HTMLInputElement>(null);
+  const formOpen = adding || (!q.loading && !shown.length);
+
+  useEffect(() => () => {
+    if (logo) URL.revokeObjectURL(logo.preview);
+  }, [logo]);
+
+  const pickLogo = async (file: File) => {
+    setError(null);
+    if (!/^image\/(png|jpe?g|webp)$/.test(file.type)) return setError("Use a PNG or JPG logo.");
+    try {
+      const blob = await squareLogo(file);
+      setLogo({ blob, preview: URL.createObjectURL(blob) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That image couldn't be read.");
+    }
+  };
+
+  const save = async () => {
+    const n = name.trim();
+    if (!n || !logo || !adAccountId) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const { identity } = await api.createTikTokIdentity(adAccountId, n, logo.blob);
+      patch({ identity });
+      setAdding(false);
+      setName("");
+      setLogo(null);
+      void q.refetch();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't save the name and logo. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold">Name and logo</span>
+        {shown.length > 0 && !formOpen && (
+          <Button variant="ghost" size="sm" icon={<Plus size={13} />} onClick={() => setAdding(true)}>
+            New
+          </Button>
+        )}
+      </div>
+      <span className="-mt-1.5 text-xs text-ink-2">Shown on the ad where a TikTok account name would be, like your brand name.</span>
+      {q.loading && !shown.length ? (
+        <span className="text-[13px] text-ink-3">Loading…</span>
+      ) : q.error && !shown.length && !formOpen ? (
+        <span className="text-[13px] text-neg">{q.error}</span>
+      ) : (
+        shown.length > 0 && (
+          <div role="radiogroup" aria-label="Name and logo" className="flex flex-wrap gap-2">
+            {shown.map((i) => {
+              const on = t.identity?.identityId === i.identityId;
+              return (
+                <button
+                  key={i.identityId}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => patch({ identity: i })}
+                  className={cn(
+                    "flex items-center gap-2 rounded-full border py-1 pl-1 pr-3 text-[13px] font-semibold transition-colors",
+                    on ? "border-brand bg-brand-soft text-brand" : "border-line-2 bg-surface text-ink hover:border-brand"
+                  )}
+                >
+                  <Avatar url={i.avatarUrl} name={i.displayName} />
+                  {i.displayName}
+                </button>
+              );
+            })}
+          </div>
+        )
+      )}
+      {formOpen && (
+        <div className="flex flex-col gap-3 rounded-menu border border-line bg-surface-2 p-4">
+          <div className="flex flex-wrap items-end gap-3">
+            <input
+              ref={logoRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) void pickLogo(f);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => logoRef.current?.click()}
+              aria-label={logo ? "Change the logo" : "Add a logo"}
+              className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full border border-dashed border-line-2 bg-surface text-ink-3 hover:border-brand hover:text-brand"
+            >
+              {logo ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={logo.preview} alt="" className="h-full w-full object-cover" />
+              ) : (
+                <ImagePlus size={18} aria-hidden="true" />
+              )}
+            </button>
+            <label className="flex min-w-[200px] flex-1 flex-col gap-1.5 text-sm font-medium">
+              Name
+              <input value={name} onChange={(e) => setName(e.target.value.slice(0, 40))} placeholder="Your brand" className={input} />
+            </label>
+            <div className="flex gap-1.5">
+              <Button loading={saving} disabled={!name.trim() || !logo || !adAccountId} onClick={() => void save()}>
+                Save
+              </Button>
+              {shown.length > 0 && (
+                <Button variant="ghost" onClick={() => setAdding(false)} disabled={saving}>
+                  Cancel
+                </Button>
+              )}
+            </div>
+          </div>
+          <span className="text-xs text-ink-2">The logo is cropped to a square. Saved on the TikTok account, so you can reuse it in later ads.</span>
+          {error && <span className="text-xs font-medium text-neg">{error}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── TikTok post (Spark Ad) ─────────────────────────────────────────────── */
+
+function PostAd({ draft, patch }: { draft: Draft; patch: PatchTikTok }) {
   const api = useApiClient();
   const t = draft.tiktok;
   const adAccountId = draft.accountIds.TIKTOK ?? "";
@@ -121,8 +550,6 @@ export function TikTokAdCard({ draft, patch }: { draft: Draft; patch: PatchTikTo
   const posts = postsQ.data?.posts ?? [];
   // The picked post stays visible even when the list hasn't loaded it (added by code just now, or a restored draft).
   const shown = t.post && !posts.some((p) => p.itemId === t.post!.itemId) ? [t.post, ...posts] : posts;
-  const traffic = draft.goal === "traffic";
-  const urlError = t.landingUrl.trim() && !isWebUrl(t.landingUrl) ? "Use a full address starting with https://, for example https://yoursite.com/offer" : null;
 
   const addByCode = async () => {
     const c = code.trim();
@@ -150,12 +577,7 @@ export function TikTokAdCard({ draft, patch }: { draft: Draft; patch: PatchTikTo
   };
 
   return (
-    <Card className="flex flex-col gap-5 p-6">
-      <Heading
-        title="The TikTok ad"
-        sub="A Spark Ad: it runs an existing TikTok post, with its likes and comments, and people can follow the account from it."
-      />
-
+    <>
       <div className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm font-semibold">Pick a post</span>
@@ -168,7 +590,9 @@ export function TikTokAdCard({ draft, patch }: { draft: Draft; patch: PatchTikTo
         ) : postsQ.error && !shown.length ? (
           <span className="text-[13px] text-neg">{postsQ.error}</span>
         ) : !shown.length ? (
-          <span className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">No posts are allowed for ads on this account yet. Add one with its code below.</span>
+          <span className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">
+            No posts are allowed for ads on this account yet. Add one with its code below. No TikTok profile? Use <strong>Upload a video</strong> instead.
+          </span>
         ) : (
           <div role="radiogroup" aria-label="TikTok post" className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2.5">
             {shown.map((p) => {
@@ -234,38 +658,6 @@ export function TikTokAdCard({ draft, patch }: { draft: Draft; patch: PatchTikTo
         </div>
         {codeError && <span className="text-xs font-medium text-neg">{codeError}</span>}
       </div>
-
-      <div className="grid gap-4 min-[600px]:grid-cols-[1fr_200px]">
-        <label className="flex flex-col gap-1.5 text-sm font-medium">
-          {traffic ? "Website" : "Website (optional)"}
-          <input
-            value={t.landingUrl}
-            onChange={(e) => patch({ landingUrl: e.target.value })}
-            placeholder="https://yoursite.com/offer"
-            inputMode="url"
-            aria-invalid={!!urlError}
-            className={cn(input, urlError && "border-neg")}
-          />
-          {urlError ? (
-            <span className="text-xs font-medium text-neg">{urlError}</span>
-          ) : (
-            <span className="text-xs font-normal text-ink-2">{traffic ? "Where people go when they tap the button." : "Adds a button to the post. Leave empty to send people to the TikTok account."}</span>
-          )}
-        </label>
-        {t.landingUrl.trim() && (
-          <label className="flex flex-col gap-1.5 text-sm font-medium">
-            Button
-            <select value={t.callToAction} onChange={(e) => patch({ callToAction: e.target.value })} className={input}>
-              {TIKTOK_CTAS.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </div>
-      <p className="m-0 text-xs text-ink-2">The ad shows the post&apos;s own caption and sound. TikTok reviews it before it runs.</p>
-    </Card>
+    </>
   );
 }

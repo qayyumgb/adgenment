@@ -255,14 +255,15 @@ export function PlatformsStep({
     const switching = p === "META" && draft.accountIds.META && draft.accountIds.META !== id;
     const m = draft.meta;
     const dropped = m.customAudiences.length + m.excludedCustomAudiences.length + m.savedAudiences.length;
-    // A TikTok post is added to one advertiser; picked under another it can't run.
-    const tiktokSwitch = p === "TIKTOK" && draft.accountIds.TIKTOK !== id && !!draft.tiktok.post;
+    // TikTok posts, videos and names/logos belong to one advertiser; under another they can't run.
+    const tk = draft.tiktok;
+    const tiktokSwitch = p === "TIKTOK" && draft.accountIds.TIKTOK !== id && !!(tk.post || tk.video || tk.identity);
     patch({
       accountIds: { ...draft.accountIds, [p]: id },
       ...(switching && dropped > 0 ? { meta: { ...m, customAudiences: [], excludedCustomAudiences: [], savedAudiences: [] } } : {}),
-      ...(tiktokSwitch ? { tiktok: { ...draft.tiktok, post: null } } : {}),
+      ...(tiktokSwitch ? { tiktok: { ...tk, post: null, video: null, identity: null } } : {}),
     });
-    if (tiktokSwitch) toast("Cleared the TikTok post: it was added to the other account. Pick one from this account in the Ads step.");
+    if (tiktokSwitch) toast("Cleared the TikTok ad's video, post and logo: they were on the other account. Add them again in the Ads step.");
     if (switching && dropped > 0) toast(`Cleared the custom/saved audiences — they belong to the other ad account. Pick this account's in the Audience step.`);
   };
 
@@ -343,7 +344,7 @@ export function PlatformsStep({
                             ? "Publishes from Advertix"
                             : p.id === "TIKTOK"
                               ? publishes
-                                ? "Publishes from Advertix · Spark Ads"
+                                ? "Publishes from Advertix"
                                 : `Saved as draft · ${goal?.name ?? "This goal"} on TikTok comes later`
                               : "Saved as draft · publishing coming soon"}
                         </span>

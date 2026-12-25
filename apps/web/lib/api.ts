@@ -2704,7 +2704,53 @@ export function useApiClient() {
     /** Add a post with its ad authorization code. No `post` back: TikTok is still adding it (`error` says so). */
     checkTikTokPost: (adAccountId: string, code: string) =>
       apiFetch<{ post?: TikTokPost; error?: string }>("/tiktok/posts/check", { method: "POST", body: JSON.stringify({ adAccountId, code }) }),
-    /** Publish a TikTok draft: campaign, ad group and Spark Ad, switched off until Launch. */
+    /** Videos in the creative library sent to TikTok for an ad (Meta-stored ones are fetched from Meta). */
+    tiktokVideoFromLibrary: (adAccountId: string, creativeId: string) =>
+      apiFetch<{ video: TikTokVideo }>("/tiktok/videos/from-library", { method: "POST", body: JSON.stringify({ adAccountId, creativeId }) }),
+    /** Names and logos made for this TikTok account's ads. */
+    getTikTokIdentities: (adAccountId: string) => apiFetch<{ identities: TikTokIdentity[] }>(`/tiktok/identities?adAccountId=${encodeURIComponent(adAccountId)}`),
+    /** A new name and logo for TikTok ads (the logo is a square PNG or JPG). */
+    createTikTokIdentity: async (adAccountId: string, displayName: string, logo: Blob): Promise<{ identity: TikTokIdentity }> => {
+      const token = await getToken();
+      const form = new FormData();
+      form.append("displayName", displayName);
+      form.append("logo", logo, logo.type === "image/jpeg" ? "logo.jpg" : "logo.png");
+      const res = await fetch(`${API_BASE}/api/tiktok/identities?adAccountId=${encodeURIComponent(adAccountId)}`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      const body = (await res.json().catch(() => ({}))) as { identity?: TikTokIdentity; error?: string };
+      if (!res.ok || !body.identity) throw new Error(body.error ?? `Couldn't save the name and logo (${res.status})`);
+      return { identity: body.identity };
+    },
+    /** Upload a video file for a TikTok ad (through our API to TikTok), with upload progress. */
+    uploadTikTokVideo: async (adAccountId: string, file: File, onProgress?: (pct: number) => void): Promise<{ video: TikTokVideo }> => {
+      const token = await getToken();
+      const form = new FormData();
+      form.append("video", file);
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", `${API_BASE}/api/tiktok/videos?adAccountId=${encodeURIComponent(adAccountId)}`, true);
+        if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100));
+        };
+        xhr.onload = () => {
+          let body: { video?: TikTokVideo; error?: string } = {};
+          try {
+            body = JSON.parse(xhr.responseText);
+          } catch {
+            // not JSON
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && body.video) resolve({ video: body.video });
+          else reject(new Error(body.error ?? `Upload failed (${xhr.status})`));
+        };
+        xhr.onerror = () => reject(new Error("The upload stopped (network). Check your connection and try again."));
+        xhr.send(form);
+      });
+    },
+    /** Publish a TikTok draft: campaign, ad group and ad, switched off until Launch. */
     publishCampaignToTikTok: (id: string, payload: TikTokPublishPayload) =>
       apiFetch<{ success: boolean; campaign: Campaign; tiktok: { campaignId: string; adGroupId: string; adId: string } }>(`/campaigns/${id}/publish`, {
         method: "POST",
@@ -3051,11 +3097,39 @@ export interface TikTokPost {
   usable: boolean;
 }
 
+/** A video uploaded to the TikTok account for an ad (no TikTok profile needed). */
+export interface TikTokVideo {
+  videoId: string;
+  /** The cover image TikTok asks for with the video. */
+  coverImageId: string;
+  /** TikTok's link lasts a few hours. */
+  coverUrl: string | null;
+  width: number | null;
+  height: number | null;
+  /** Seconds. */
+  duration: number | null;
+  name: string | null;
+  /** Picked from the creative library. */
+  libraryCreativeId?: string;
+}
+
+/** The name and logo a TikTok ad shows when it isn't run from a TikTok profile. */
+export interface TikTokIdentity {
+  identityId: string;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
 export interface TikTokPublishPayload {
   countries: string[];
   ages: string[];
   gender: "ALL" | "FEMALE" | "MALE";
-  post: { itemId: string; identityId: string; identityType: string; text?: string | null; posterUrl?: string | null; accountName?: string | null };
+  /** "video": an uploaded video with a name and logo; "post": a Spark Ad. */
+  kind: "post" | "video";
+  post?: { itemId: string; identityId: string; identityType: string; text?: string | null; posterUrl?: string | null; accountName?: string | null };
+  video?: { videoId: string; coverImageId: string; coverUrl?: string | null; name?: string | null };
+  identity?: { identityId: string; displayName: string; avatarUrl?: string | null };
+  adText?: string;
   callToAction?: string;
   landingUrl?: string;
 }
