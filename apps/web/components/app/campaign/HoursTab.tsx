@@ -75,7 +75,7 @@ export function HoursTab({ campaign: c }: { campaign: Campaign }) {
     try {
       const { suggestionId } = await api.suggestHours(c.id);
       await api.applySuggestion(suggestionId);
-      toast.success(`${recTitle(d.platform, r!)}: done on Meta. You can undo it for 7 days.`);
+      toast.success(`${recTitle(d.platform, r!)}: done on ${d.platform === "TIKTOK" ? "TikTok" : "Meta"}. You can undo it for 7 days.`);
       await q.refetch();
     } catch (err) {
       if (err instanceof ApprovalPendingError) setWaiting(true);
@@ -113,6 +113,8 @@ export function HoursTab({ campaign: c }: { campaign: Campaign }) {
   const w = d.autoWindow;
   const hh = (h: number) => `${String(h % 24).padStart(2, "0")}:00`;
   const dailyMeta = c.platform === "META" && c.budgetType !== "LIFETIME";
+  // TikTok campaigns made in TikTok Ads Manager: Advertix doesn't set their ad groups' dayparting.
+  const tiktokOutside = c.platform === "TIKTOK" && !c.externalAdSetId;
 
   return (
     <div className="flex flex-col gap-5">
@@ -238,6 +240,20 @@ export function HoursTab({ campaign: c }: { campaign: Campaign }) {
           {dailyMeta && d.autopilot && (
             <span className="text-xs font-medium text-brand-ink">
               This client is on Autopilot, so with Smart hours on Advertix switches the costly hours off and back on itself every day, once it has {d.autoNeeds.days} days and {d.autoNeeds.conversions} {word === "click" ? "conversion" : word}s. Meta&apos;s own hour schedule needs a lifetime budget; this works with the daily budget.
+            </span>
+          )}
+          {tiktokOutside && d.autopilot && (
+            <span className="text-xs font-medium text-brand-ink">
+              This client is on Autopilot, so with Smart hours on Advertix switches the costly hours off and back on itself every day, once it has {d.autoNeeds.days} days and {d.autoNeeds.conversions} {word === "click" ? "conversion" : word}s. This campaign was made in TikTok Ads Manager, so Advertix doesn&apos;t change its ad groups&apos; dayparting.
+            </span>
+          )}
+          {tiktokOutside && !d.autopilot && (
+            <span className="text-xs font-medium text-warn">
+              This campaign was made in TikTok Ads Manager, so you&apos;ll get the steps to set dayparting on each ad group there. Or put the client on{" "}
+              <Link href="/automation" className="text-brand no-underline hover:underline">
+                Autopilot
+              </Link>{" "}
+              and Advertix switches the hours off and on itself.
             </span>
           )}
           {dailyMeta && !d.autopilot && (

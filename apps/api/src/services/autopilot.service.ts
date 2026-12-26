@@ -4,7 +4,7 @@ import { BILLING_SELECT, hasFeature, lockedWorkspaceIds } from "../lib/plans";
 import { escapeHtml } from "../lib/email";
 import { money } from "../lib/format";
 import type { Access } from "../lib/access";
-import { adSetBudgetBlocker, budgetBlocker, ownStatus, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
+import { AUTOMATION_PLATFORMS, adSetBudgetBlocker, automationBudgetFloor, budgetBlocker, ownStatus, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
 import { engagementFor, outcomeFor, type Outcome } from "./sync.service";
 import { suggestionsService, type TargetDraft } from "./suggestions.service";
 import { computePacing } from "./pacing.service";
@@ -15,16 +15,16 @@ import { MIN_CONVERSIONS_AUTO, refreshWindows } from "./dayparting.service";
 import { MIN_DAYS } from "./hours.service";
 
 /**
- * Autopilot (Meta only). Each client can have a target: a cost per result
+ * Autopilot (Meta and TikTok). Each client can have a target: a cost per result
  * (per lead, per purchase, …) and/or a ROAS. Every hour Advertix compares each
- * active campaign or ad set that holds a daily budget against it, over the
+ * active campaign or ad set (TikTok: ad group) that holds a daily budget against it, over the
  * last 7 completed days, and suggests:
  *
  * - **Pause** a clear loser: spent 3x the target cost per result without one
  *   result (ROAS: 3 days of budget without a sale).
  * - **Lower the budget** while it runs well above target.
  * - **Raise the budget** while it beats the target and spends its budget
- *   (it's held back by the budget, not by Meta finding people).
+ *   (it's held back by the budget, not by the platform finding people).
  *
  * Everyone sees these as suggestions. Clients set to Autopilot get them
  * applied on their own, together with their smart hours suggestions and the
@@ -48,7 +48,7 @@ const DAY = 86_400_000;
 const WINDOW_DAYS = 7;
 /** A unit must have delivered on this many of the 7 days (not new, not stop-start). */
 const MIN_ACTIVE_DAYS = 5;
-/** No suggestion for a unit whose budget changed this recently (Meta needs time to settle). */
+/** No suggestion for a unit whose budget changed this recently (the platform needs time to settle). */
 const SETTLE_MS = 72 * HOUR;
 const STALE_MS = 12 * HOUR;
 
@@ -147,7 +147,7 @@ function unitOutcome(sets: AdSet[], objective: string | null): Outcome | null {
 async function loadUnits(workspaceId: string, clientId: string, now: Date): Promise<Unit[]> {
   const campaigns = (await prisma.campaign.findMany({
     // Running, or switched off for its costly hours by smart hours (it's back on after).
-    where: { workspaceId, platform: "META", OR: [{ status: "ACTIVE" }, { status: "PAUSED", hoursWindow: { pausedAt: { not: null } } }], externalId: { not: null }, adAccount: { clientId, isActive: true, archivedAt: null } },
+    where: { workspaceId, platform: { in: AUTOMATION_PLATFORMS }, OR: [{ status: "ACTIVE" }, { status: "PAUSED", hoursWindow: { pausedAt: { not: null } } }], externalId: { not: null }, adAccount: { clientId, isActive: true, archivedAt: null } },
     include: { adAccount: true, adSets: true },
   })) as unknown as Campaign[];
   const units: Unit[] = [];
@@ -226,7 +226,9 @@ async function recentlyChanged(units: Unit[], now: Date) {
 
 /* ── Suggestions ─────────────────────────────────────────────────────────── */
 
-const unitLabel = (u: Unit) => (u.level === "CAMPAIGN" ? `“${u.name}”` : `ad set “${u.name}” (${u.campaign.name})`);
+/** What the platform calls an ad set. */
+const setWord = (u: Unit) => (u.campaign.platform === "TIKTOK" ? "ad group" : "ad set");
+const unitLabel = (u: Unit) => (u.level === "CAMPAIGN" ? `“${u.name}”` : `${setWord(u)} “${u.name}” (${u.campaign.name})`);
 
 /** One client's target suggestions now. */
 async function clientDrafts(workspaceId: string, client: ClientRow, maxPct: number, now: Date): Promise<TargetDraft[]> {
@@ -279,14 +281,14 @@ async function clientDrafts(workspaceId: string, client: ClientRow, maxPct: numb
         impact: `Saves ~${money(u.budget * 7, currency)} / week`,
         priority: 2,
         actionType: u.level === "CAMPAIGN" ? "SET_STATUS" : "SET_ADSET_STATUS",
-        actionLabel: u.level === "CAMPAIGN" ? "Pause campaign" : "Pause ad set",
-        doneLabel: u.level === "CAMPAIGN" ? "Campaign paused" : "Ad set paused",
+        actionLabel: u.level === "CAMPAIGN" ? "Pause campaign" : `Pause ${setWord(u)}`,
+        doneLabel: u.level === "CAMPAIGN" ? "Campaign paused" : setWord(u) === "ad group" ? "Ad group paused" : "Ad set paused",
         actionPayload: u.level === "CAMPAIGN" ? { campaignId: u.campaign.id, status: "PAUSED" } : { campaignId: u.campaign.id, adSetId: u.id, status: "PAUSED" },
       });
       continue;
     }
 
-    const to = newBudget(u.budget, v, account.minDailyBudget);
+    const to = newBudget(u.budget, v, automationBudgetFloor(u.campaign, u.level === "AD_SET"));
     if (to === null) continue;
     if (v.kind === "UP" && room !== null) {
       // Raises only while the month still fits (same currency as the monthly budget).
@@ -489,15 +491,15 @@ export async function autopilotSettings(access: Access) {
     prisma.workspace.findUniqueOrThrow({ where: { id: access.workspaceId }, select: { autopilotMaxPct: true, autoApplyMaxPct: true, automationPaused: true } }),
     prisma.client.findMany({
       where: { workspaceId: access.workspaceId, ...(access.clientIds ? { id: { in: access.clientIds } } : {}) },
-      select: { ...CLIENT_SELECT, autoApply: true, currency: true, adAccounts: { where: { platform: "META", archivedAt: null }, select: { currency: true } } },
+      select: { ...CLIENT_SELECT, autoApply: true, currency: true, adAccounts: { where: { platform: { in: AUTOMATION_PLATFORMS }, archivedAt: null }, select: { currency: true } } },
       orderBy: { name: "asc" },
     }),
     prisma.suggestion.findMany({ where: { workspaceId: access.workspaceId, status: "OPEN", dedupeKey: { startsWith: "target:" } }, select: { id: true, clientId: true, title: true, impact: true }, orderBy: [{ priority: "asc" }, { createdAt: "desc" }] }),
     prisma.changeLog.findMany({ where: { workspaceId: access.workspaceId, actorType: "AI", actorUserId: null, summary: { contains: "Autopilot)" }, createdAt: { gte: new Date(Date.now() - 7 * DAY) } }, select: { clientId: true } }),
     prisma.hoursWindow.findMany({ where: { workspaceId: access.workspaceId, retire: false }, select: { from: true, to: true, pausedAt: true, campaign: { select: { id: true, name: true, adAccount: { select: { clientId: true } } } } } }),
-    // Running Meta campaigns with Smart hours on (or switched off for their costly hours right now).
+    // Running Meta and TikTok campaigns with Smart hours on (or switched off for their costly hours right now).
     prisma.campaign.findMany({
-      where: { workspaceId: access.workspaceId, platform: "META", smartHours: true, OR: [{ status: "ACTIVE" }, { status: "PAUSED", hoursWindow: { pausedAt: { not: null } } }], adAccount: { isActive: true, archivedAt: null } },
+      where: { workspaceId: access.workspaceId, platform: { in: AUTOMATION_PLATFORMS }, smartHours: true, OR: [{ status: "ACTIVE" }, { status: "PAUSED", hoursWindow: { pausedAt: { not: null } } }], adAccount: { isActive: true, archivedAt: null } },
       select: { adAccount: { select: { clientId: true } } },
     }),
   ]);
@@ -511,7 +513,8 @@ export async function autopilotSettings(access: Access) {
       id: c.id,
       name: c.name,
       currency: c.currency ?? c.adAccounts.find((a) => a.currency)?.currency ?? null,
-      hasMeta: c.adAccounts.length > 0,
+      /** Has a Meta or TikTok ad account (what Autopilot acts on). */
+      hasAccounts: c.adAccounts.length > 0,
       askFirst: c.askFirst,
       mode: modeOf(c),
       targetResult: c.targetResult,

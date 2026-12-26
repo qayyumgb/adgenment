@@ -91,7 +91,8 @@ export interface AutopilotClient {
   id: string;
   name: string;
   currency: string | null;
-  hasMeta: boolean;
+  /** Has a Meta or TikTok ad account (what Autopilot acts on). */
+  hasAccounts: boolean;
   askFirst: boolean;
   mode: PilotMode;
   targetResult: TargetResult | null;

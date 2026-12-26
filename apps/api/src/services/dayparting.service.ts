@@ -5,22 +5,24 @@ import { escapeHtml } from "../lib/email";
 import { money } from "../lib/format";
 import { hh, hourRange } from "../lib/schedule-grid";
 import { changeLog } from "./change-log.service";
-import { scheduleBlocker, setStatus, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
+import { AUTOMATION_PLATFORMS, platformName, scheduleBlocker, setStatus, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
 import { cellsOf, daysWithSpend, EXPENSIVE, MIN_DAYS, recommend, type Cell, type Recommendation } from "./hours.service";
 import { notifyMembers, notifyMembersMany } from "./notifications.service";
 import { localDay } from "./rules.service";
 
 /**
- * Smart hours on Autopilot (Meta, daily budgets). Meta only takes an hour
- * schedule on a lifetime budget, so for daily-budget campaigns Advertix does it
+ * Smart hours on Autopilot (Meta and TikTok). Meta only takes an hour
+ * schedule on a lifetime budget, and Advertix sets TikTok's dayparting only on
+ * campaigns it published (one ad group). For the rest Advertix does it
  * itself: it switches the campaign off when its costly hours start and back
  * on when they end, every day, in the ad account's time zone. With the hours
- * off, Meta spends the daily budget in the hours that work.
+ * off, the platform spends the daily budget in the hours that work.
  *
  * - **Who:** campaigns with Smart hours on, of clients on Autopilot (not "Ask
  *   first"), on a plan with automation, while automation isn't paused.
- *   Lifetime-budget campaigns published from Advertix use Meta's own schedule
- *   instead (the smart hours suggestion, applied by Autopilot).
+ *   Campaigns Advertix can schedule (Meta: lifetime budget, published from
+ *   Advertix; TikTok: published from Advertix) use the platform's own
+ *   schedule instead (the smart hours suggestion, applied by Autopilot).
  * - **Which hours:** the smart hours analysis (2–8 hours, 40%+ costlier than
  *   average, a clear shortfall, at most a third of the spend) once the
  *   campaign has 7 days and 100 conversions. Once set, the window stays until
@@ -117,13 +119,13 @@ export function nextMove(s: { eligible: boolean; inWin: boolean; paused: boolean
 
 type CampaignRow = CampaignWithAccount & { hoursWindow: HoursWindow | null; adAccount: CampaignWithAccount["adAccount"] & { client: { name: string; autopilot: boolean; askFirst: boolean } | null } };
 
-/** A campaign Advertix switches on and off itself (daily budget, or not schedulable on Meta). */
-const qualifies = (c: CampaignRow) => c.platform === "META" && c.smartHours && !!c.adAccount.client?.autopilot && !c.adAccount.client.askFirst && !!scheduleBlocker(c) && !statusBlocker(c);
+/** A campaign Advertix switches on and off itself (one the platform's own schedule can't be set on from Advertix). */
+const qualifies = (c: CampaignRow) => AUTOMATION_PLATFORMS.includes(c.platform) && c.smartHours && !!c.adAccount.client?.autopilot && !c.adAccount.client.askFirst && !!scheduleBlocker(c) && !statusBlocker(c);
 
 /** Set, keep or retire the workspace's windows from the latest hourly data. Emails the team when one is set or changed. */
 export async function refreshWindows(workspaceId: string, now = new Date()) {
   const campaigns = (await prisma.campaign.findMany({
-    where: { workspaceId, platform: "META", OR: [{ smartHours: true }, { hoursWindow: { isNot: null } }] },
+    where: { workspaceId, platform: { in: AUTOMATION_PLATFORMS }, OR: [{ smartHours: true }, { hoursWindow: { isNot: null } }] },
     include: { hoursWindow: true, adAccount: { include: { client: { select: { name: true, autopilot: true, askFirst: true } } } } },
   })) as unknown as CampaignRow[];
   if (!campaigns.length) return 0;
@@ -217,7 +219,7 @@ async function stepWindow(w: WindowRow, ws: { ok: boolean }, now: Date): Promise
         // Keep tracking it (next hour tries again); tell the team once it's late.
         if (now.getTime() - w.pausedAt!.getTime() > (len + 3) * HOUR && !w.alertedAt) {
           await prisma.hoursWindow.update({ where: { id: w.id }, data: { alertedAt: now } });
-          return { key: `hours-stuck:${w.id}:${w.pausedAt!.toISOString()}`, clientId: c.adAccount.clientId, line: `<strong>${escapeHtml(c.name)}</strong> should have been switched back on at ${hh(w.to)} but Meta refused. It's still off; Advertix keeps trying every hour. Switch it on in Advertix or Ads Manager if it doesn't recover.` };
+          return { key: `hours-stuck:${w.id}:${w.pausedAt!.toISOString()}`, clientId: c.adAccount.clientId, line: `<strong>${escapeHtml(c.name)}</strong> should have been switched back on at ${hh(w.to)} but ${platformName(c.platform)} refused. It's still off; Advertix keeps trying every hour. Switch it on in Advertix or ${c.platform === "TIKTOK" ? "TikTok Ads Manager" : "Ads Manager"} if it doesn't recover.` };
         }
         return null;
       }
@@ -312,3 +314,4 @@ export function startDaypartScheduler() {
 export async function windowFor(campaignId: string) {
   return prisma.hoursWindow.findUnique({ where: { campaignId } });
 }
+export const _test = { stepWindow };

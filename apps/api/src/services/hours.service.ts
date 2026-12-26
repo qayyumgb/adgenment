@@ -21,10 +21,11 @@ import { refreshWindows } from "./dayparting.service";
  * - **Suggestion:** the run of hours (2–8, may wrap past midnight) that costs
  *   40%+ more per conversion than average, with enough spend to be sure (a
  *   clear shortfall against the conversions expected at the average cost).
- * - **Acting:** Meta can only switch hours off, and only on a lifetime budget
- *   (one click for campaigns published from Advertix, through Approvals, with
- *   Undo). Google (bid adjustment) and TikTok (dayparting) get exact steps:
- *   Advertix doesn't write to those platforms yet.
+ * - **Acting:** Meta can only switch hours off, and only on a lifetime budget;
+ *   TikTok's dayparting works on any budget. One click for campaigns
+ *   published from Advertix (their single ad set / ad group), through
+ *   Approvals, with Undo. Google (bid adjustment) and other campaigns get
+ *   exact steps.
  */
 
 export const WINDOW_DAYS = 45;
@@ -290,9 +291,12 @@ export function applyMode(c: CampaignForHours, rec: Recommendation | null): Appl
     };
   }
   if (c.platform === "TIKTOK") {
+    if (c.externalId && c.externalAdSetId && (c.status === "ACTIVE" || c.status === "PAUSED")) {
+      return { mode: "one-click", label: `Switch off ${range}` };
+    }
     return {
       mode: "manual",
-      reason: "Advertix can't change TikTok schedules yet.",
+      reason: c.externalAdSetId ? "This campaign isn't live on TikTok." : "This campaign wasn't published from Advertix, so its ad groups' hours are set in TikTok Ads Manager.",
       steps: ["In TikTok Ads Manager, open the ad group and go to Budget & schedule.", "Set Dayparting to \"Select time slots\".", `Untick ${range} on every day (the advertiser's time zone).`],
     };
   }

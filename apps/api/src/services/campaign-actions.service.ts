@@ -8,13 +8,14 @@
  * Meta and TikTok (phase 2): Google and LinkedIn are read-only syncs.
  */
 
-import { Prisma, type Ad, type AdAccount, type AdSet, type Campaign } from "@prisma/client";
+import { Prisma, type Ad, type AdAccount, type AdSet, type Campaign, type Platform } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { metaService, type MetaScheduleBlock } from "./meta.service";
 import { friendlyMetaError, isMetaError } from "../lib/meta-errors";
 import { noteMetaWrite } from "./meta-security.service";
 import { tiktokService, type TikTokLevel } from "./tiktok.service";
 import { decryptToken } from "../lib/crypto";
+import { ALL_HOURS, blocksFromDayparting, tiktokDayparting } from "../lib/schedule-grid";
 
 export type CampaignWithAccount = Campaign & { adAccount: AdAccount };
 
@@ -35,6 +36,8 @@ const PLATFORM_NAME: Record<string, string> = { META: "Meta", TIKTOK: "TikTok", 
 export const platformName = (p: string) => PLATFORM_NAME[p] ?? p;
 /** Platforms Advertix makes changes on; the rest are read-only syncs. */
 export const canChange = (platform: string) => platform === "META" || platform === "TIKTOK";
+/** Platforms rules, Autopilot and smart hours act on (the same ones). */
+export const AUTOMATION_PLATFORMS: Platform[] = ["META", "TIKTOK"];
 /** What the platform calls an ad set. */
 const setWord = (c: { platform: string }) => (c.platform === "TIKTOK" ? "ad group" : "ad set");
 
@@ -232,11 +235,29 @@ export async function setDailyBudget(c: CampaignWithAccount, amount: number): Pr
   }
 }
 
-/** Why Advertix can't set this campaign's hours on Meta (smart hours, C7), or null if it can. */
+/**
+ * The smallest daily budget automation (rules, Autopilot) may cut to. Meta:
+ * the account's minimum. TikTok in US dollars: $20 on an ad group (where
+ * Advertix-published campaigns keep their budget), $50 on a campaign budget.
+ */
+export function automationBudgetFloor(c: CampaignWithAccount, onAdGroup: boolean): number {
+  const min = c.adAccount.minDailyBudget ?? 0;
+  if (c.platform !== "TIKTOK" || (c.adAccount.currency ?? "USD").toUpperCase() !== "USD") return min;
+  return Math.max(min, onAdGroup || c.externalAdSetId ? 20 : 50);
+}
+
+/**
+ * Why Advertix can't set this campaign's hours (smart hours, C7), or null if
+ * it can. Meta: an hour schedule needs a lifetime budget. TikTok: dayparting
+ * on the campaign's ad group, any budget.
+ */
 export function scheduleBlocker(c: CampaignWithAccount): string | null {
   const s = statusBlocker(c);
   if (s) return s;
-  if (c.platform !== "META") return "Smart hours works on Meta campaigns for now.";
+  if (c.platform === "TIKTOK") {
+    return c.externalAdSetId ? null : "This campaign wasn't published from Advertix, so set its hours on each ad group in TikTok Ads Manager (Dayparting).";
+  }
+  if (c.platform !== "META") return "Smart hours works on Meta and TikTok campaigns for now.";
   if (!c.externalAdSetId) return "This campaign wasn't published from Advertix, so set its hours on each ad set in Ads Manager.";
   if (c.budgetType !== "LIFETIME") return "Meta allows hour schedules only on a total (lifetime) budget.";
   return null;
@@ -246,6 +267,17 @@ export function scheduleBlocker(c: CampaignWithAccount): string | null {
 export async function getAdSchedule(c: CampaignWithAccount): Promise<MetaScheduleBlock[]> {
   const blocker = scheduleBlocker(c);
   if (blocker) throw new ActionError(409, blocker);
+  if (c.platform === "TIKTOK") {
+    let parting: string | undefined;
+    let found = false;
+    await onTikTok(c, `read hours ${c.id}`, async (t, adv, sp) => {
+      const g = await tiktokService.getAdGroup(t, adv, c.externalAdSetId!, sp);
+      found = !!g;
+      parting = g?.dayparting;
+    });
+    if (!found) throw new ActionError(409, "TikTok doesn't have this campaign's ad group any more. Sync the account and try again.");
+    return blocksFromDayparting(parting);
+  }
   try {
     return (await metaService.getAdSetSchedule(metaService.decryptToken(c.adAccount.accessToken), c.externalAdSetId!)).schedule;
   } catch (err) {
@@ -257,6 +289,12 @@ export async function getAdSchedule(c: CampaignWithAccount): Promise<MetaSchedul
 export async function setAdSchedule(c: CampaignWithAccount, schedule: MetaScheduleBlock[]): Promise<void> {
   const blocker = scheduleBlocker(c);
   if (blocker) throw new ActionError(409, blocker);
+  if (c.platform === "TIKTOK") {
+    // No blocks = around the clock, written out (every half-hour on).
+    const parting = tiktokDayparting(schedule.length ? schedule : ALL_HOURS);
+    await onTikTok(c, `hours ${c.id}`, (t, adv, sp) => tiktokService.setAdGroupDayparting(t, adv, c.externalAdSetId!, parting, sp));
+    return;
+  }
   try {
     await metaService.updateAdSet(metaService.decryptToken(c.adAccount.accessToken), c.externalAdSetId!, { schedule });
   } catch (err) {

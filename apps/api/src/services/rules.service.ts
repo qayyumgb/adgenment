@@ -7,10 +7,13 @@ import type { Access } from "../lib/access";
 import { changeLog } from "./change-log.service";
 import {
   ActionError,
+  AUTOMATION_PLATFORMS,
   adSetBudgetBlocker,
+  automationBudgetFloor,
   budgetBlocker,
   childStatusBlocker,
   ownStatus,
+  platformName,
   setAdSetDailyBudget,
   setAdSetStatus,
   setAdStatus,
@@ -23,9 +26,9 @@ import { engagementFor } from "./sync.service";
 import { notifyMembers } from "./notifications.service";
 
 /**
- * Automation rules (the Automation page; Meta only). Someone writes "when
+ * Automation rules (the Automation page; Meta and TikTok). Someone writes "when
  * these conditions hold over the last N completed days, do this" for
- * campaigns, ad sets or ads, and Advertix checks it every hour.
+ * campaigns, ad sets (TikTok: ad groups) or ads, and Advertix checks it every hour.
  *
  * - **Data:** completed days only (in each ad account's time zone), and only
  *   for accounts synced since their day began, so a rule never judges a half
@@ -131,9 +134,9 @@ export async function parseRule(body: Record<string, unknown>, access: Access): 
 
   const cooldownHours = Number(body.cooldownHours ?? 24);
   if (!(COOLDOWN_HOURS as readonly number[]).includes(cooldownHours)) throw bad("Pick how long the rule waits before acting on the same thing again.");
-  if (budget && cooldownHours < 24) throw bad("A budget rule waits at least 24 hours between changes, so Meta has time to deliver on the new budget.");
+  if (budget && cooldownHours < 24) throw bad("A budget rule waits at least 24 hours between changes, so the platform has time to deliver on the new budget.");
 
-  // Scope: a client this member can reach (limited members must pick one), and its Meta campaigns.
+  // Scope: a client this member can reach (limited members must pick one), and its Meta and TikTok campaigns.
   const clientId = typeof body.clientId === "string" && body.clientId ? body.clientId : null;
   if (clientId) {
     const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId: access.workspaceId }, select: { id: true } });
@@ -146,10 +149,10 @@ export async function parseRule(body: Record<string, unknown>, access: Access): 
   const ids = [...new Set(rawIds)].slice(0, 200);
   if (ids.length) {
     const found = await prisma.campaign.findMany({
-      where: { id: { in: ids }, workspaceId: access.workspaceId, platform: "META", ...(clientId ? { adAccount: { clientId } } : access.clientIds ? { adAccount: { clientId: { in: access.clientIds } } } : {}) },
+      where: { id: { in: ids }, workspaceId: access.workspaceId, platform: { in: AUTOMATION_PLATFORMS }, ...(clientId ? { adAccount: { clientId } } : access.clientIds ? { adAccount: { clientId: { in: access.clientIds } } } : {}) },
       select: { id: true },
     });
-    if (found.length !== ids.length) throw bad("Some of the campaigns picked aren't Meta campaigns in this rule's client. Pick them again.");
+    if (found.length !== ids.length) throw bad("Some of the campaigns picked aren't Meta or TikTok campaigns in this rule's client. Pick them again.");
   }
 
   const enabled = body.enabled === true;
@@ -222,12 +225,12 @@ export function localDay(tz: string | null | undefined, at: Date): string {
 }
 export const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
 
-/** Active Meta targets in the rule's scope, with their daily numbers since `sinceDays` ago. */
+/** Active Meta and TikTok targets in the rule's scope, with their daily numbers since `sinceDays` ago. */
 async function loadTargets(workspaceId: string, r: RuleInput, sinceDays: number, now: Date): Promise<Target[]> {
   const campaigns = (await prisma.campaign.findMany({
     where: {
       workspaceId,
-      platform: "META",
+      platform: { in: AUTOMATION_PLATFORMS },
       // Running, or switched off for its costly hours by smart hours (it's back on after).
       OR: [{ status: "ACTIVE" }, { status: "PAUSED", hoursWindow: { pausedAt: { not: null } } }],
       externalId: { not: null },
@@ -334,7 +337,7 @@ function evaluate(t: Target, r: RuleInput, today: string): MetricValues | null {
 function budgetMove(t: Target, r: RuleInput): { from: number; to: number } | null {
   const from = Number(t.level === "AD_SET" ? t.adSet?.dailyBudget : t.campaign.budget);
   if (!(from > 0) || !r.actionPct) return null;
-  const min = t.campaign.adAccount.minDailyBudget ?? 0;
+  const min = automationBudgetFloor(t.campaign, t.level === "AD_SET");
   let to = Math.round(from * (1 + ((r.action === "BUDGET_UP" ? 1 : -1) * r.actionPct) / 100) * 100) / 100;
   if (r.action === "BUDGET_UP") to = Math.min(to, r.budgetLimit ?? to);
   else to = Math.max(to, r.budgetLimit ?? 0, min);
@@ -506,7 +509,7 @@ async function runRule(rule: AutomationRule, now: Date, askFirst: Set<string>): 
       // Budget: one automatic move per target a day across all automation; no raise while the cap rule holds the client.
       const move = budgetMove(t, r);
       if (!move) {
-        await fire("SKIPPED", r.action === "BUDGET_UP" ? "Already at the rule's highest budget." : "Already at the lowest budget the rule (or Meta) allows.");
+        await fire("SKIPPED", r.action === "BUDGET_UP" ? "Already at the rule's highest budget." : "Already at the lowest budget the rule (or the platform) allows.");
         continue;
       }
       const action = t.level === "AD_SET" ? "adset.budget" : "campaign.budget";
@@ -537,7 +540,7 @@ async function runRule(rule: AutomationRule, now: Date, askFirst: Set<string>): 
       await fire("DONE", `${r.action === "BUDGET_UP" ? "Raised" : "Lowered"} the ${change}: ${why}`, entry?.id ?? null);
       done.push({ clientId, changed: true, key: `rule:${rule.id}:${t.id}:${today}`, line: `Rule “${escapeHtml(rule.name)}” changed the ${escapeHtml(change)} of ${what}: ${escapeHtml(why)}` });
     } catch (err) {
-      const message = err instanceof ActionError ? err.message : "Meta didn't accept the change.";
+      const message = err instanceof ActionError ? err.message : `${platformName(t.campaign.platform)} didn't accept the change.`;
       console.error(`[rules] ${rule.id} on ${t.id}:`, err instanceof Error ? err.message : err);
       await fire("FAILED", message);
       done.push({ clientId, changed: false, key: `rule:${rule.id}:${t.id}:${today}:failed`, line: `Rule “${escapeHtml(rule.name)}” matched ${what} but couldn't change it: ${escapeHtml(message)}` });

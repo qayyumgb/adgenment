@@ -167,6 +167,11 @@ router.get("/", async (req: Request, res: Response, next: NextFunction) => {
       ...campaignClientWhere(clientScope),
     };
     if (isPlatform(platform)) where.platform = platform;
+    else if (typeof platform === "string" && platform.includes(",")) {
+      // Several platforms: ?platform=META,TIKTOK (unknown ones are ignored).
+      const list = platform.split(",").filter(isPlatform);
+      if (list.length) where.platform = { in: list };
+    }
     if (isStatus(status)) where.status = status;
     if (typeof search === "string" && search.trim() !== "") {
       where.name = { contains: search.trim(), mode: "insensitive" };

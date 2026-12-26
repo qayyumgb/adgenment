@@ -14,7 +14,7 @@ import { UpgradeNote } from "@/components/app/billing/Upgrade";
 import { Button, Card, Dialog, Pill, Segmented, Skeleton, useConfirm } from "@/components/app/ui";
 
 /**
- * Autopilot (Meta only): a target per client (cost per result and/or ROAS),
+ * Autopilot (Meta and TikTok): a target per client (cost per result and/or ROAS),
  * suggestions against it every hour, and per client how far Advertix may go
  * on its own: Suggest only, Small changes (auto-apply) or Autopilot. Members
  * who can edit set targets; owners pick the mode and the limit.
@@ -102,7 +102,7 @@ export function AutopilotCard({ clientId }: { clientId: string | null }) {
   }
   if (!q.data) return <Skeleton className="h-56 rounded-card" />;
   const s = q.data;
-  const clients = s.clients.filter((c) => c.hasMeta && (!clientId || c.id === clientId));
+  const clients = s.clients.filter((c) => c.hasAccounts && (!clientId || c.id === clientId));
 
   const run = async (key: string, fn: () => Promise<unknown>, done?: string) => {
     if (busy) return;
@@ -141,7 +141,7 @@ export function AutopilotCard({ clientId }: { clientId: string | null }) {
         <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-0.5">
           <span className="text-base font-semibold">Autopilot</span>
           <span className="text-[13px] text-ink-2 [text-wrap:pretty]">
-            Give each client a target. Every hour Advertix checks its active Meta campaigns and ad sets against it over the last 7 days and suggests pausing clear losers, cutting what runs above target and raising what beats it while it spends its budget. On Autopilot it applies them on its own. Every change is in{" "}
+            Give each client a target. Every hour Advertix checks its active Meta and TikTok campaigns and ad sets (TikTok: ad groups) against it over the last 7 days and suggests pausing clear losers, cutting what runs above target and raising what beats it while it spends its budget. On Autopilot it applies them on its own. Every change is in{" "}
             <Link href="/activity" className="font-medium text-brand no-underline hover:underline">
               Activity
             </Link>{" "}
@@ -165,7 +165,7 @@ export function AutopilotCard({ clientId }: { clientId: string | null }) {
 
       {clients.length === 0 ? (
         <p className="m-0 rounded-ctl bg-surface-2 px-4 py-3 text-[13px] text-ink-2">
-          No client with a Meta ad account yet.{" "}
+          No client with a Meta or TikTok ad account yet.{" "}
           <Link href="/connections" className="font-semibold text-brand no-underline hover:underline">
             Connect one
           </Link>
@@ -210,7 +210,7 @@ export function AutopilotCard({ clientId }: { clientId: string | null }) {
                     </>
                   )}
                 </span>
-                {c.hasMeta && (
+                {c.hasAccounts && (
                   <span className="flex items-start gap-1.5 text-xs text-ink-2 [text-wrap:pretty]">
                     <Clock size={12} className="mt-0.5 flex-none text-ink-3" aria-hidden="true" />
                     <span>
@@ -337,7 +337,7 @@ function TargetDialog({ client, onClose, onSaved }: { client: AutopilotClient | 
       onClose={() => !busy && onClose()}
       width={560}
       title={client ? `Target for ${client.name}` : "Target"}
-      sub="What good looks like for this client. Advertix compares each active Meta campaign and ad set that aims for this result against it. Leave a field empty to not use it."
+      sub="What good looks like for this client. Advertix compares each active Meta and TikTok campaign and ad set (TikTok: ad group) that aims for this result against it. Leave a field empty to not use it."
       footer={
         <>
           {why && <span className="mr-auto text-xs text-neg">{why}</span>}

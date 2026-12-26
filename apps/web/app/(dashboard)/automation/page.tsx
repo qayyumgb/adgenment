@@ -19,7 +19,7 @@ import { describeRule } from "@/components/app/automation/rules";
 import { AutopilotCard } from "@/components/app/automation/AutopilotCard";
 
 /**
- * Automation (Meta only): rules someone writes ("when an ad set's spend is
+ * Automation (Meta and TikTok): rules someone writes ("when an ad set's spend is
  * above X with no results over 3 days, pause it"), checked every hour. Each
  * rule shows what it does, when it last acted and its history; changes are in
  * Activity with Undo for 7 days. Owners and media buyers make rules; switching
@@ -60,7 +60,7 @@ function FiringRow({ f, showRule }: { f: RuleFiring; showRule: boolean }) {
 }
 
 function RuleCard({ r, canEdit, allowed, busy, onToggle, onEdit, onHistory, onDelete, showClient }: { r: AutomationRule; canEdit: boolean; allowed: boolean; busy: boolean; onToggle: (on: boolean) => void; onEdit: () => void; onHistory: () => void; onDelete: () => void; showClient: boolean }) {
-  const scope = [showClient ? (r.clientName ?? "All clients") : null, r.campaigns.length ? `${r.campaigns.length} campaign${r.campaigns.length === 1 ? "" : "s"}: ${r.campaigns.map((c) => c.name).slice(0, 2).join(", ")}${r.campaigns.length > 2 ? "…" : ""}` : "All active Meta campaigns"].filter(Boolean);
+  const scope = [showClient ? (r.clientName ?? "All clients") : null, r.campaigns.length ? `${r.campaigns.length} campaign${r.campaigns.length === 1 ? "" : "s"}: ${r.campaigns.map((c) => c.name).slice(0, 2).join(", ")}${r.campaigns.length > 2 ? "…" : ""}` : "All active Meta and TikTok campaigns"].filter(Boolean);
   const status = !r.enabled ? "Off" : r.lastFiredAt ? `Last acted ${timeAgo(r.lastFiredAt)}` : r.lastRunAt ? `Checked ${timeAgo(r.lastRunAt)}, nothing matched yet` : "On, first check within the hour";
   const blockOn = !r.enabled && !allowed;
   return (
@@ -142,7 +142,7 @@ export default function AutomationPage() {
       <PageHeader
         kicker={`${scopeName} · automation`}
         title="Automation"
-        summary={rules.length ? `${on} rule${on === 1 ? "" : "s"} on${rules.length > on ? ` · ${rules.length - on} off` : ""}` : "Autopilot and rules that watch your Meta campaigns for you"}
+        summary={rules.length ? `${on} rule${on === 1 ? "" : "s"} on${rules.length > on ? ` · ${rules.length - on} off` : ""}` : "Autopilot and rules that watch your Meta and TikTok campaigns for you"}
         actions={
           canEdit && (
             <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => setEditing({ rule: null, template: null })}>
@@ -188,7 +188,7 @@ export default function AutomationPage() {
             <EmptyState
               icon={<Zap size={20} />}
               title="No rules yet"
-              body="A rule watches your Meta campaigns, ad sets or ads every hour and acts when its conditions hold: pause what's losing money, move budget toward what works, or tell the team. Start from one of these:"
+              body="A rule watches your Meta and TikTok campaigns, ad sets (TikTok: ad groups) or ads every hour and acts when its conditions hold: pause what's losing money, move budget toward what works, or tell the team. Start from one of these:"
             />
             <ul className="m-0 grid list-none gap-2 p-0 sm:grid-cols-2">
               {TEMPLATES.map((t) => (
@@ -239,7 +239,7 @@ export default function AutomationPage() {
         )}
 
         <p className="m-0 text-xs text-ink-3">
-          Rules use completed days in each ad account&apos;s time zone, and only once the day&apos;s sync is in. A rule waits out its cooldown after acting, makes at most one automatic budget change per ad set or campaign a day, never raises a budget while the monthly-cap safety rule holds a client, and only tells the team for “Ask first” clients. Changes are emailed to owners and media buyers. Meta only for now.
+          Rules use completed days in each ad account&apos;s time zone, and only once the day&apos;s sync is in. A rule waits out its cooldown after acting, makes at most one automatic budget change per ad set or campaign a day, never raises a budget while the monthly-cap safety rule holds a client, and only tells the team for “Ask first” clients. Changes are emailed to owners and media buyers. Works on Meta and TikTok; on TikTok, ad sets are ad groups.
         </p>
       </PageBody>
 

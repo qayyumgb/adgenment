@@ -57,6 +57,8 @@ export interface TikTokAdGroup {
   budget?: number;
   budget_mode?: string;
   optimization_goal?: string;
+  /** Delivery hours: 336 characters, half-hours from Monday 00:00, "1" = runs. Missing = around the clock. */
+  dayparting?: string;
   /** "YYYY-MM-DD HH:MM:SS", UTC. */
   schedule_start_time?: string;
   schedule_end_time?: string;
@@ -473,6 +475,22 @@ class TikTokAdsService {
     });
   }
 
+  /** One ad group, fresh from TikTok (null if TikTok doesn't have it). */
+  async getAdGroup(accessToken: string, advertiserId: string, adgroupId: string, smartPlus = false): Promise<TikTokAdGroup | null> {
+    const params = new URLSearchParams({ advertiser_id: advertiserId, filtering: JSON.stringify({ adgroup_ids: [adgroupId] }), page: "1", page_size: "10" });
+    const res = await this.tiktokFetch<TikTokEnvelope<Paged<Record<string, unknown>>>>(`${API}${smartPlus ? "/smart_plus" : ""}/adgroup/get/?${params}`, {
+      method: "GET",
+      headers: { "Access-Token": accessToken },
+    });
+    const row = (res.data?.list ?? []).find((g) => str(g.adgroup_id) === adgroupId);
+    return row ? adGroupOf(row) : null;
+  }
+
+  /** An ad group's delivery hours (smart hours): the 336-character dayparting string. */
+  async setAdGroupDayparting(accessToken: string, advertiserId: string, adgroupId: string, dayparting: string, smartPlus = false): Promise<void> {
+    await this.post(`${smartPlus ? "/smart_plus" : ""}/adgroup/update/`, accessToken, { advertiser_id: advertiserId, adgroup_id: adgroupId, dayparting });
+  }
+
   /**
    * An ad group's budget or schedule. Times are "YYYY-MM-DD HH:MM:SS" (UTC).
    * No end time → runs from its start with no end (SCHEDULE_FROM_NOW).
@@ -810,6 +828,7 @@ function adGroupOf(g: Record<string, unknown>): TikTokAdGroup | null {
     budget: num(g.budget),
     budget_mode: str(g.budget_mode),
     optimization_goal: str(g.optimization_goal),
+    dayparting: str(g.dayparting),
     schedule_start_time: str(g.schedule_start_time),
     schedule_end_time: str(g.schedule_end_time),
     schedule_type: str(g.schedule_type),

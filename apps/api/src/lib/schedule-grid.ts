@@ -50,6 +50,32 @@ export function blocksFromGrid(g: Grid): MetaScheduleBlock[] {
   });
 }
 
+/**
+ * TikTok's dayparting: 336 characters, one per half-hour from Monday 00:00 to
+ * Sunday 24:00 in the advertiser's time zone, "1" = delivers. Hours here are
+ * whole, so each hour is two characters.
+ */
+export function tiktokDayparting(blocks: MetaScheduleBlock[]): string {
+  const g = gridFromBlocks(blocks);
+  let s = "";
+  for (const d of [1, 2, 3, 4, 5, 6, 0]) for (let h = 0; h < 24; h++) s += g[d][h] ? "11" : "00";
+  return s;
+}
+
+/**
+ * TikTok's dayparting as blocks (no blocks = around the clock). An hour runs
+ * when either half does, so writing it back never switches off a half-hour
+ * someone set in Ads Manager to run.
+ */
+export function blocksFromDayparting(s: string | null | undefined): MetaScheduleBlock[] {
+  if (!s || s.length !== 336 || !/^[01]+$/.test(s) || !s.includes("0")) return [];
+  const g: Grid = Array.from({ length: 7 }, () => Array(24).fill(false));
+  [1, 2, 3, 4, 5, 6, 0].forEach((d, i) => {
+    for (let h = 0; h < 24; h++) g[d][h] = s[i * 48 + h * 2] === "1" || s[i * 48 + h * 2 + 1] === "1";
+  });
+  return g.every((day) => day.every(Boolean)) ? [] : blocksFromGrid(g);
+}
+
 /** Around the clock, written out (Meta needs blocks once an ad set has a schedule). */
 export const ALL_HOURS: MetaScheduleBlock[] = [{ start_minute: 0, end_minute: 1440, days: [0, 1, 2, 3, 4, 5, 6], timezone_type: "ADVERTISER" }];
 

@@ -16,7 +16,8 @@ import { ACTIONS, COOLDOWNS, LEVELS, LEVEL_WORD, METRICS, MONEY_METRICS, WINDOWS
 /**
  * The rule builder: start from a template or blank, set the conditions and the
  * action, and see what it would do right now and how often it would have
- * acted in the last 30 days before saving. Meta only.
+ * acted in the last 30 days before saving. Meta and TikTok (TikTok calls ad
+ * sets ad groups).
  */
 
 type Cond = { metric: RuleMetric; op: "gt" | "lt"; value: string };
@@ -147,8 +148,8 @@ export function RuleDialog({ open, onClose, rule, template, onSaved }: { open: b
   const set = (p: Partial<RuleForm>) => setForm((f) => ({ ...f, ...p }));
   const setCond = (i: number, p: Partial<Cond>) => set({ conditions: form.conditions.map((c, j) => (j === i ? { ...c, ...p } : c)) });
 
-  // Campaigns to narrow the rule to: the client's Meta campaigns that are live on Meta.
-  const campaignsQ = useApi((c) => (open ? c.getCampaigns({ platform: "META", limit: 200, clientId: form.clientId || undefined }) : Promise.resolve(null)), [open, form.clientId], { key: "rule-campaigns" });
+  // Campaigns to narrow the rule to: the client's Meta and TikTok campaigns that are live there.
+  const campaignsQ = useApi((c) => (open ? c.getCampaigns({ platform: "META,TIKTOK", limit: 200, clientId: form.clientId || undefined }) : Promise.resolve(null)), [open, form.clientId], { key: "rule-campaigns" });
   const campaigns = useMemo(() => (campaignsQ.data?.campaigns ?? []).filter((c) => c.externalId && (c.status === "ACTIVE" || c.status === "PAUSED" || form.campaignIds.includes(c.id))), [campaignsQ.data, form.campaignIds]);
   const currencies = [...new Set(campaigns.map((c) => c.adAccount?.currency).filter((x): x is string => !!x))];
   const currency = currencies.length === 1 ? currencies[0] : null;
@@ -204,7 +205,7 @@ export function RuleDialog({ open, onClose, rule, template, onSaved }: { open: b
       onClose={close}
       width={760}
       title={rule ? "Edit rule" : "New automation rule"}
-      sub="Advertix checks the rule every hour on completed days (each ad account's time zone) and acts on active Meta campaigns, ad sets or ads. Every change is in Activity with Undo for 7 days."
+      sub="Advertix checks the rule every hour on completed days (each ad account's time zone) and acts on active Meta and TikTok campaigns, ad sets (TikTok: ad groups) or ads. Every change is in Activity with Undo for 7 days."
       footer={
         <>
           {why && <span className="mr-auto text-xs text-ink-2">{why}</span>}
@@ -265,7 +266,7 @@ export function RuleDialog({ open, onClose, rule, template, onSaved }: { open: b
               <>Only the campaigns picked below.</>
             ) : (
               <>
-                Every active Meta campaign{form.clientId ? " of this client" : ""}, including new ones.{" "}
+                Every active Meta and TikTok campaign{form.clientId ? " of this client" : ""}, including new ones.{" "}
                 <button type="button" className="font-semibold text-brand hover:underline" onClick={() => setShowCampaigns(true)}>
                   Pick campaigns
                 </button>
@@ -277,7 +278,7 @@ export function RuleDialog({ open, onClose, rule, template, onSaved }: { open: b
               {campaignsQ.loading && !campaignsQ.data ? (
                 <span className="px-1 py-1 text-[13px] font-normal text-ink-3">Loading campaigns…</span>
               ) : campaigns.length === 0 ? (
-                <span className="px-1 py-1 text-[13px] font-normal text-ink-3">No Meta campaigns live on Meta{form.clientId ? " for this client" : ""} yet.</span>
+                <span className="px-1 py-1 text-[13px] font-normal text-ink-3">No Meta or TikTok campaigns live{form.clientId ? " for this client" : ""} yet.</span>
               ) : (
                 <ul className="m-0 flex max-h-[168px] list-none flex-col gap-0.5 overflow-y-auto p-0">
                   {campaigns.map((c) => (
@@ -404,9 +405,9 @@ export function RuleDialog({ open, onClose, rule, template, onSaved }: { open: b
               {form.action === "BUDGET_UP" ? "Never above (daily)" : "Never below (daily, optional)"}
               <span className="relative">
                 {sym && <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">{sym}</span>}
-                <input type="number" inputMode="decimal" min={0} step="any" value={form.budgetLimit} onChange={(e) => set({ budgetLimit: e.target.value })} placeholder={form.action === "BUDGET_UP" ? "required" : "Meta's minimum"} className={cn(field, sym && "pl-9")} />
+                <input type="number" inputMode="decimal" min={0} step="any" value={form.budgetLimit} onChange={(e) => set({ budgetLimit: e.target.value })} placeholder={form.action === "BUDGET_UP" ? "required" : "platform minimum"} className={cn(field, sym && "pl-9")} />
               </span>
-              <span className="text-xs font-normal text-ink-2">{form.action === "BUDGET_UP" ? "The highest daily budget this rule may set, so it can't keep raising." : "Without a floor, budgets stop at the ad account's minimum."} {moneyHint}</span>
+              <span className="text-xs font-normal text-ink-2">{form.action === "BUDGET_UP" ? "The highest daily budget this rule may set, so it can't keep raising." : "Without a floor, budgets stop at the ad account's minimum (TikTok in US dollars: $20 an ad group, $50 a campaign)."} {moneyHint}</span>
             </label>
           </div>
         )}
@@ -448,7 +449,7 @@ function PreviewBox({ preview, input, why, currency }: { preview: { data: RulePr
           <span className="text-[13px] text-ink [text-wrap:pretty]">{describeRule(input, currency)}</span>
           <span className="text-[13px] text-ink [text-wrap:pretty]">
             {p.targets === 0
-              ? `Nothing to check right now: no active ${LEVEL_WORD[input.level]}s on Meta in this rule's scope.`
+              ? `Nothing to check right now: no active ${LEVEL_WORD[input.level]}s on Meta or TikTok in this rule's scope.`
               : `${p.matchCount ? `Matches ${p.matchCount} of ${p.targets} active ${LEVEL_WORD[input.level]}s now.` : `Matches none of the ${p.targets} active ${LEVEL_WORD[input.level]}s now.`} In the last ${p.history.days} days it would have acted ${p.history.firings} time${p.history.firings === 1 ? "" : "s"}${p.history.firings ? ` on ${p.history.targets} of them` : ""}.`}
           </span>
           {p.matches.length > 0 && (
