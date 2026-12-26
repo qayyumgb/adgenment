@@ -20,7 +20,7 @@ const FAQS = [
   },
   {
     q: "Which platforms work today?",
-    a: "Meta is fully two-way: publish, pause, resume and change budgets from Advertix. Google, TikTok and LinkedIn connect through their official APIs and sync campaigns and results in, so you see everything in one place; publishing to them from Advertix is coming. Snapchat is coming soon.",
+    a: "Meta and TikTok are two-way: publish campaigns, then pause, resume and change budgets from Advertix. On TikTok you can run an uploaded video with your brand name and logo, or a Spark Ad from an existing post. Google and LinkedIn connect through their official APIs and sync campaigns and results in, so you see everything in one place; publishing to them from Advertix is coming. Snapchat is coming soon.",
   },
   {
     q: "Do you train AI models on my data?",

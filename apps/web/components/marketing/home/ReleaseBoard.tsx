@@ -8,6 +8,7 @@ const ROAD: { t: string; s: string; c: string; items: { t: string; b: string; wh
     s: "LIVE",
     c: "#41d39a",
     items: [
+      { t: "Publishing to TikTok", b: "Launch TikTok campaigns from Advertix with an uploaded video or a Spark Ad, then pause, resume and change budgets.", why: "act on TikTok, not just watch it" },
       { t: "Approvals and auto-apply", b: "Big changes wait for sign-off; small Meta budget moves inside your limit apply on their own, with undo.", why: "routine changes stop needing you" },
       { t: "Alerts inbox and safety rules", b: "Tracking and CPA problems grouped per campaign; pause when a pixel stops firing.", why: "a dead pixel overnight is the costliest bug" },
       { t: "Client reports", b: "A live link per client and scheduled email reports with an optional PDF.", why: "status updates stop eating Fridays" },
@@ -30,7 +31,7 @@ const ROAD: { t: string; s: string; c: string; items: { t: string; b: string; wh
     c: "#8e8a9f",
     items: [
       { t: "Snapchat", b: "The fifth platform, in the same workspace.", why: "every channel in one view" },
-      { t: "Publishing beyond Meta", b: "Launch and change campaigns on Google, TikTok and LinkedIn from Advertix.", why: "one place to act, not just to watch" },
+      { t: "Publishing on Google and LinkedIn", b: "Launch and change campaigns on Google and LinkedIn from Advertix, as on Meta and TikTok today.", why: "one place to act, not just to watch" },
       { t: "Autopilot", b: "Advertix runs budgets inside the monthly cap and your guardrails, with a daily summary.", why: "hands-off clients stay on track" },
     ],
   },

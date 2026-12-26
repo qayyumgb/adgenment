@@ -14,7 +14,7 @@ const ROLES: { t: string; who: Who; by: string; you: string }[] = [
   { t: "Report writer", who: "SHARED", by: "Weekly or monthly email reports per client with an optional PDF, plus CSV and Excel exports.", you: "A quick read before it sends." },
   { t: "Account manager", who: "YOU", by: "Free client viewer seats and a live, read-only report link for each client.", you: "The relationship. That stays human." },
   { t: "Planner", who: "AI", by: "AI Planner turns a goal and budget into draft campaigns.", you: "Choosing the goal." },
-  { t: "Platform specialists ×3", who: "AI", by: "One builder that publishes to Meta, with Google, TikTok and LinkedIn synced in.", you: "Platform policy questions." },
+  { t: "Platform specialists ×3", who: "AI", by: "One builder that publishes to Meta and TikTok, with Google and LinkedIn synced in.", you: "Platform policy questions." },
   { t: "Head of growth", who: "YOU", by: "Every change waits for your approval, with history and undo.", you: "Every big call." },
 ];
 

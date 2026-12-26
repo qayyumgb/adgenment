@@ -287,7 +287,7 @@ function ActionBar({ plan, created, creating, canEdit, cannotReason, onCreate }:
             <li key={c.id} className="flex flex-wrap items-center gap-2">
               <PlatformBadge platform={c.platform as PlatformKey} size={20} />
               <span className="min-w-0 flex-1 truncate">{c.name}</span>
-              {c.platform === "META" ? (
+              {c.platform === "META" || c.platform === "TIKTOK" ? (
                 <ButtonLink href={`/campaigns/new?from=${c.id}`} variant="soft" size="sm">
                   Finish in the wizard
                 </ButtonLink>

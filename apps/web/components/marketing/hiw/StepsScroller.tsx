@@ -13,7 +13,7 @@ const STEPS = [
     n: "01",
     k: "CONNECT",
     t: "Connect every ad account",
-    b: "Sign in to Meta, Google, TikTok and LinkedIn with their official OAuth (Snapchat is coming soon). Advertix reads up to 90 days of history and syncs every few hours: two-way on Meta, campaigns and results in from the others.",
+    b: "Sign in to Meta, Google, TikTok and LinkedIn with their official OAuth (Snapchat is coming soon). Advertix reads up to 90 days of history and syncs every few hours: two-way on Meta and TikTok, campaigns and results in from Google and LinkedIn.",
     tags: ["Official APIs", "Up to 90 days of history", "Read + manage scopes"],
   },
   {

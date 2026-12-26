@@ -206,7 +206,7 @@ export default function ProductPage() {
             eyebrow="PLATFORM COVERAGE"
             lead="What works where,"
             accent="today."
-            lede="Built on each platform’s official API. Meta is fully two-way today; for the others we say exactly what works instead of faking it."
+            lede="Built on each platform’s official API. Meta and TikTok are two-way today; for the others we say exactly what works instead of faking it."
           />
           {/* `relative` keeps the absolutely-positioned sr-only labels inside the scroller. */}
           <div className="relative overflow-x-auto border-t-2 border-mk-rule" tabIndex={0} aria-label="Platform coverage table">

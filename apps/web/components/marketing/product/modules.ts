@@ -188,7 +188,7 @@ export const MODULES: ProductModule[] = [
  */
 export const COVERAGE: { l: string; c: string }[] = [
   { l: "Campaigns and results sync in", c: "FFFCF" },
-  { l: "Publish, pause and change budgets", c: "FCCCC" },
+  { l: "Publish, pause and change budgets", c: "FCFCC" },
   { l: "AI suggestions", c: "FHHCH" },
   { l: "Apply suggestions in one click", c: "FCCCC" },
   { l: "Budget allocator and pacing", c: "FFFCF" },
