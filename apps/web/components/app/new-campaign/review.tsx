@@ -304,13 +304,32 @@ export function ReviewStep({
 
 /* ── Side panel: forecast + setup strength + tip ────────────────────────── */
 
-const TIPS = [
-  "Website visits work without a pixel, which makes them the safest place to start.",
-  "Start with one platform and a budget you'd be fine spending for a week while it learns.",
-  "Broad audiences give Meta room to learn. Add interests only when you're sure they matter.",
-  "Keep the headline under 40 characters and put the offer in the first line of the text.",
-  "Publishing paused lets you check the ad in Ads Manager before anything spends.",
-];
+/** One tip per step; the Audience and Ads tips follow the platforms picked. */
+function tipFor(step: number, draft: Draft): string {
+  const meta = draft.platforms.includes("META");
+  const tiktok = draft.platforms.includes("TIKTOK");
+  const both = meta && tiktok;
+  switch (step) {
+    case 1:
+      return "Website visits work without a pixel, which makes them the safest place to start.";
+    case 2:
+      return "Start with one platform and a budget you'd be fine spending for a week while it learns.";
+    case 3:
+      return both
+        ? "Broad audiences give Meta and TikTok room to learn. Narrow down only when you're sure it matters."
+        : tiktok
+          ? "TikTok finds buyers well on its own: start with countries and leave ages open unless the product is for a set age."
+          : "Broad audiences give Meta room to learn. Add interests only when you're sure they matter.";
+    case 4:
+      return both
+        ? "Keep Meta's headline under 40 characters. For TikTok, use a vertical video that hooks people in the first 2 seconds."
+        : tiktok
+          ? "Use a vertical (9:16) video with sound, hook people in the first 2 seconds, and keep the ad text short."
+          : "Keep the headline under 40 characters and put the offer in the first line of the text.";
+    default:
+      return "Publishing paused lets you check the ad in Ads Manager before anything spends.";
+  }
+}
 
 export function SidePanel({
   draft,
@@ -387,7 +406,7 @@ export function SidePanel({
       </div>
 
       <p className="rounded-menu bg-brand-soft px-3.5 py-3 text-[13px] [text-wrap:pretty]">
-        <span className="font-semibold text-brand-ink">Tip:</span> {TIPS[step - 1]}
+        <span className="font-semibold text-brand-ink">Tip:</span> {tipFor(step, draft)}
       </p>
     </Card>
   );

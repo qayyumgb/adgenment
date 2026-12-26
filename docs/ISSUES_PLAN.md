@@ -31,6 +31,12 @@ The goal and billing pairs (REACH/CPM; CLICK/CPC then TRAFFIC_LANDING_PAGE_VIEW/
 
 **Check uploaded video ads live**: in the wizard pick TikTok, Website visits, $20 a day, one country; in the Ads step upload a vertical MP4 (10 to 60 seconds), make a name and logo, write the text, add the website, publish paused. In Ads Manager check the ad shows the video, the name and logo, the text and the button. Also try a video from the creative library.
 
+**Live test status (Dec 26 2026).** First try on the real advertiser: the video upload and the name and logo worked (the upload and identity calls are confirmed live). Publishing stopped at "creating the campaign": TikTok refused it because the ad account has no payment method or an unpaid balance ("Your account has an outstanding payment or no valid payment method"). Nothing was made on TikTok. Since 9fa3a1d the wizard says "Set up billing on TikTok" with a link to the account's payment page (link not yet checked). **Waiting on the owner to set up billing in TikTok Ads Manager → Payment.** Then, from the same saved draft:
+1. Publish paused, and check the campaign, ad group and ad in Ads Manager (above).
+2. Check the "Open TikTok billing" link opens the payment page; fix the link if it doesn't.
+3. Launch, pause and delete the test campaign from Advertix.
+4. Run the Spark Ads check above when a TikTok profile's ad code is available (optional: this account has no profile).
+
 **Check phase 3 live** with a test advertiser that has billing set up: in the TikTok app, make an ad authorization code for a video post (⋯ → Ad settings → Ad authorization → Generate code). In the wizard pick TikTok, Website visits, $20 a day, one country, paste the code in the Ads step, keep "Publish paused", publish. In TikTok Ads Manager check the campaign is off, the ad group's country, age, budget and start time, and that the ad shows the post with the button and website. Then Launch from Advertix, check it turns on and goes to review, pause it again, and delete the test campaign. Repeat once for Awareness and once for Engagement (no website). If one is refused, the Railway log line has TikTok's reason.
 
 ## Advertix Command: next items

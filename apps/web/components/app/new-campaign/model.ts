@@ -96,6 +96,24 @@ export const emptyTikTok = (): TikTokDraft => ({
 /** TikTok's longest ad text. */
 export const TIKTOK_AD_TEXT_MAX = 100;
 
+/**
+ * The Meta audience's countries, ages and gender in TikTok's terms. Meta's
+ * exact ages become every TikTok age group they touch (18–30 → 18–24 and
+ * 25–34); all of them means everyone 18+. Meta's 65 means "65 and over".
+ */
+export function tiktokAudienceFromMeta(m: { countries: string[]; ageMin: number; ageMax: number; genders: number[] }): Pick<TikTokDraft, "countries" | "ages" | "gender"> {
+  const max = m.ageMax >= 65 ? 100 : m.ageMax;
+  const ages = TIKTOK_AGES.filter((a) => {
+    const [lo, hi] = a.id.replace("AGE_", "").split("_").map(Number);
+    return lo <= max && hi >= m.ageMin;
+  }).map((a) => a.id);
+  return {
+    countries: [...m.countries],
+    ages: ages.length === TIKTOK_AGES.length ? [] : ages,
+    gender: m.genders.length === 1 ? (m.genders[0] === 1 ? "MALE" : "FEMALE") : "ALL",
+  };
+}
+
 export const TIKTOK_AGES: { id: string; label: string }[] = [
   { id: "AGE_18_24", label: "18–24" },
   { id: "AGE_25_34", label: "25–34" },

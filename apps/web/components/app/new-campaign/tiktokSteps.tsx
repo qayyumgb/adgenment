@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Film, ImagePlus, KeyRound, Library, Loader2, Plus, RefreshCw, Upload, X } from "lucide-react";
+import { Check, Copy, Film, ImagePlus, KeyRound, Library, Loader2, Plus, RefreshCw, Upload, X } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import { useApiClient, type Creative, type TikTokIdentity, type TikTokPost } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, PlatformBadge, Segmented } from "@/components/app/ui";
 import { CountryPicker } from "@/components/app/targeting/pickers";
-import { TIKTOK_AD_TEXT_MAX, TIKTOK_AGES, TIKTOK_CTAS, isWebUrl, type Draft, type TikTokDraft } from "./model";
+import { TIKTOK_AD_TEXT_MAX, TIKTOK_AGES, TIKTOK_CTAS, isWebUrl, tiktokAudienceFromMeta, type Draft, type TikTokDraft } from "./model";
 
 /**
  * TikTok's Audience and Ads cards in the wizard (phase 3). The ad is either
@@ -38,18 +38,23 @@ function Heading({ title, sub }: { title: string; sub: ReactNode }) {
 
 export function TikTokAudienceCard({ draft, patch }: { draft: Draft; patch: PatchTikTok }) {
   const t = draft.tiktok;
-  const metaCountries = draft.platforms.includes("META") ? draft.meta.countries : [];
-  const sameAsMeta = metaCountries.length > 0 && metaCountries.length === t.countries.length && metaCountries.every((c) => t.countries.includes(c));
+  // Meta's audience in TikTok's terms, when Meta is picked too and has countries.
+  const fromMeta = draft.platforms.includes("META") && draft.meta.countries.length ? tiktokAudienceFromMeta(draft.meta) : null;
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+  const sameAsMeta = !!fromMeta && same(fromMeta.countries, t.countries) && same(fromMeta.ages, t.ages) && fromMeta.gender === t.gender;
   const toggleAge = (id: string) => patch({ ages: t.ages.includes(id) ? t.ages.filter((a) => a !== id) : [...t.ages, id] });
   return (
     <Card className="flex flex-col gap-5 p-6">
       <Heading title="Who sees it on TikTok" sub="TikTok finds the people most likely to act within these. Broad works well on TikTok." />
       <div className="flex flex-col gap-2">
         <CountryPicker values={t.countries} onChange={(countries) => patch({ countries })} />
-        {metaCountries.length > 0 && !sameAsMeta && (
-          <Button variant="secondary" size="sm" className="self-start" onClick={() => patch({ countries: [...metaCountries] })}>
-            Use the Meta countries
-          </Button>
+        {fromMeta && !sameAsMeta && (
+          <span className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" icon={<Copy size={13} />} onClick={() => patch(fromMeta)}>
+              Copy from the Meta audience
+            </Button>
+            <span className="text-xs text-ink-2">Countries, ages and gender. Interests stay on Meta: TikTok has its own.</span>
+          </span>
         )}
         {!t.countries.length && <span className="text-xs font-medium text-warn">Pick at least one country.</span>}
       </div>
