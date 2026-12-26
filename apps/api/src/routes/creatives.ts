@@ -13,7 +13,9 @@ import { refreshExpiredMetaMedia } from "../services/meta-media-refresh.service"
 import { creativeBoard } from "../services/creative-board.service";
 import { LibraryError, reusableMetaAds, saveAdToLibrary } from "../services/creative-from-ad.service";
 import { onCreativeDeleted, withAssetUrls } from "../services/designs.service";
-import { apiBase } from "../services/assets.service";
+import multer from "multer";
+import { apiBase, assetUrl, createAsset, MAX_UPLOAD_BYTES } from "../services/assets.service";
+import { storageConfigured } from "../lib/storage";
 
 const router = Router();
 router.use(requireAuth);
@@ -52,6 +54,24 @@ function isCreativeStatus(v: unknown): v is CreativeStatus {
 function isPlatform(v: unknown): v is Platform {
   return typeof v === "string" && PLATFORMS.includes(v as Platform);
 }
+
+/**
+ * A video's poster must be a file of this workspace: anything else is dropped,
+ * so a creative can't point at someone else's file.
+ */
+async function checkedContent(workspaceId: string, content: unknown): Promise<unknown> {
+  if (!content || typeof content !== "object" || Array.isArray(content)) return content;
+  const c = content as Record<string, unknown>;
+  if (!("posterAssetId" in c)) return content;
+  const id = c.posterAssetId;
+  const ok = typeof id === "string" && (await prisma.asset.count({ where: { id, workspaceId, kind: "poster" } })) > 0;
+  if (ok) return content;
+  const rest = { ...c };
+  delete rest.posterAssetId;
+  return rest;
+}
+
+const posterUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 } });
 
 /**
  * GET /creatives
@@ -164,6 +184,23 @@ router.post("/from-ad/:adId", async (req: Request, res: Response, next: NextFunc
 });
 
 /**
+ * POST /creatives/poster (multipart `image`): a video's poster frame, kept in
+ * file storage. Videos stored on TikTok need it: TikTok's cover links expire
+ * in hours. The creative stores `posterAssetId`; lists sign a fresh link.
+ */
+router.post("/poster", posterUpload.single("image"), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const workspace = await requireWorkspace(req.dbUserId!);
+    if (!storageConfigured()) return res.status(503).json({ error: "File storage isn't set up on this server yet, so the video's poster can't be saved." });
+    if (!req.file?.buffer?.length) return res.status(400).json({ error: "No image received (field name must be 'image')." });
+    const a = await createAsset({ workspaceId: workspace.id, createdById: req.dbUserId ?? null, kind: "poster", input: req.file.buffer, quality: 82 });
+    res.status(201).json({ posterAssetId: a.id, url: assetUrl(apiBase(req), a.id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * POST /creatives
  */
 router.post("/", async (req: Request, res: Response, next: NextFunction) => {
@@ -200,7 +237,7 @@ router.post("/", async (req: Request, res: Response, next: NextFunction) => {
         workspaceId: workspace.id,
         name: name.trim(),
         type,
-        content: content as Prisma.InputJsonValue,
+        content: (await checkedContent(workspace.id, content)) as Prisma.InputJsonValue,
         campaignId:
           typeof campaignId === "string" && campaignId.trim()
             ? campaignId
@@ -233,7 +270,7 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
     const data: Prisma.CreativeUpdateInput = {};
     if (typeof name === "string" && name.trim()) data.name = name.trim();
     if (content !== undefined) {
-      data.content = content as Prisma.InputJsonValue;
+      data.content = (await checkedContent(workspace.id, content)) as Prisma.InputJsonValue;
     }
     if (isCreativeStatus(status)) data.status = status;
     const clientId = await parseBodyClientId(req.body?.clientId, workspace.id);

@@ -52,6 +52,10 @@ export type BoardItem = {
   statusBlocker: string | null;
   /** Library items: the raw content, for the edit dialog. */
   content: Prisma.JsonValue | null;
+  /** Platforms it can run on: videos on Meta and TikTok, the rest on Meta. */
+  worksOn: string[];
+  /** Library videos: where the file is uploaded now (it's copied to the other the first time it's used there). */
+  storedOn: string[];
 };
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v : null);
@@ -74,6 +78,8 @@ function libraryFields(type: string, content: Prisma.JsonValue) {
     linkUrl: str(c.linkUrl) ?? str(card0.link),
     cardCount: cards.length,
     needsMedia: type !== "TEXT" && !imageUrl && !videoId,
+    worksOn: type === "VIDEO" ? ["META", "TIKTOK"] : ["META"],
+    storedOn: type === "VIDEO" ? [...(videoId ? ["META"] : []), ...(c.tiktok && typeof c.tiktok === "object" && Object.keys(c.tiktok).length ? ["TIKTOK"] : [])] : [],
   };
 }
 
@@ -214,6 +220,8 @@ export async function creativeBoard(workspaceId: string, clientId: string | null
       aiGenerated: false,
       createdAt: ad.createdAt.toISOString(),
       needsMedia: false,
+      worksOn: ["META"],
+      storedOn: [],
       totals: results.totals(ad.id),
       frequency: ad.frequency30d,
       fatigue,

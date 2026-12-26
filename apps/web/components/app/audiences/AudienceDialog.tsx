@@ -5,7 +5,8 @@ import toast from "react-hot-toast";
 import { FileText, Sparkles } from "lucide-react";
 import { useApiClient, type AudienceBoard, type AudienceBoardItem, type AudienceType, type MetaTargetingSpec } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { AiNote, Button, ButtonLink, Dialog, Menu, MenuItem, MenuLabel, Segmented, useConfirm } from "@/components/app/ui";
+import { AiNote, Button, ButtonLink, Dialog, Menu, MenuItem, MenuLabel, PlatformBadge, Segmented, useConfirm } from "@/components/app/ui";
+import { TIKTOK_AGES, tiktokAudienceFromMeta } from "@/components/app/new-campaign/model";
 import {
   COMMON_COUNTRIES,
   CityPicker,
@@ -24,7 +25,13 @@ import { AUDIENCE_TEMPLATES } from "./templates";
  * targeting, resolved against Meta's interest and location search), "Build
  * it" (the manual builder; also edit), and "Lookalike" (built on Meta from a
  * custom audience). Saved audiences belong to the client in view.
+ *
+ * An audience can be for Meta, TikTok or both. TikTok uses its countries,
+ * ages (as TikTok's age groups) and gender; cities, interests and custom
+ * audiences are Meta's, so they're hidden for a TikTok-only audience.
  */
+
+type Where = "META" | "TIKTOK";
 
 export type DialogTab = "describe" | "build" | "lookalike";
 
@@ -41,6 +48,8 @@ type Form = {
   customAudiences: SelectedAudience[];
   approxSize: number | null;
   aiGenerated: boolean;
+  /** Where it's used. */
+  platforms: Where[];
 };
 
 const TYPES: { value: AudienceType; label: string }[] = [
@@ -65,6 +74,7 @@ const emptyForm = (): Form => ({
   customAudiences: [],
   approxSize: null,
   aiGenerated: false,
+  platforms: ["META"],
 });
 
 function formFrom(item: AudienceBoardItem): Form {
@@ -82,7 +92,13 @@ function formFrom(item: AudienceBoardItem): Form {
     customAudiences: (t.custom_audiences ?? []).map((c) => ({ id: c.id, name: c.name ?? c.id })),
     approxSize: item.sizeUpper,
     aiGenerated: item.aiGenerated,
+    platforms: wherefrom(item.library?.platforms),
   };
+}
+
+function wherefrom(p: string[] | undefined): Where[] {
+  const w = (p ?? []).filter((x): x is Where => x === "META" || x === "TIKTOK");
+  return w.length ? w : ["META"];
 }
 
 const clampAge = (v: string, fallback: number) => {
@@ -94,6 +110,8 @@ const clampAge = (v: string, fallback: number) => {
 function specFrom(f: Form): MetaTargetingSpec {
   const ageMin = clampAge(f.ageMin, 18);
   const ageMax = clampAge(f.ageMax, 65);
+  // TikTok only: no Meta-only parts left behind from before the switch.
+  if (!f.platforms.includes("META")) f = { ...f, cities: [], interests: [], customAudiences: [] };
   return {
     age_min: ageMin,
     age_max: ageMax,
@@ -112,6 +130,7 @@ function problems(f: Form): string | null {
   const a = clampAge(f.ageMin, 18);
   const b = clampAge(f.ageMax, 65);
   if (a > b) return "The minimum age is above the maximum.";
+  if (f.platforms.includes("TIKTOK") && !f.countries.length) return f.platforms.includes("META") ? "Add a country: TikTok targets countries (cities and custom audiences are used on Meta only)." : "Add a country: TikTok targets countries.";
   if (!f.countries.length && !f.cities.length && !f.customAudiences.length) return "Add a country or city, or a custom audience: Meta needs to know where to show ads.";
   return null;
 }
@@ -120,6 +139,7 @@ const fieldCls = "h-10 w-full rounded-ctl border border-line-2 bg-surface px-3 t
 const labelCls = "flex flex-col gap-1.5 text-sm font-medium";
 
 function BuildFields({ f, set }: { f: Form; set: (p: Partial<Form>) => void }) {
+  const meta = f.platforms.includes("META");
   const ageErr = clampAge(f.ageMin, 18) > clampAge(f.ageMax, 65);
   return (
     <div className="flex flex-col gap-4">
@@ -138,6 +158,19 @@ function BuildFields({ f, set }: { f: Form; set: (p: Partial<Form>) => void }) {
             ))}
           </select>
         </label>
+      </div>
+      <div className="flex flex-col gap-1.5 text-sm font-medium">
+        Use on
+        <Segmented
+          label="Use on"
+          value={f.platforms.length === 2 ? "BOTH" : f.platforms[0]}
+          onChange={(v) => set({ platforms: v === "BOTH" ? ["META", "TIKTOK"] : [v as Where] })}
+          options={[
+            { value: "META", label: "Meta" },
+            { value: "TIKTOK", label: "TikTok" },
+            { value: "BOTH", label: "Both" },
+          ]}
+        />
       </div>
       <label className={labelCls}>
         Description <span className="-mt-1 text-xs font-normal text-ink-3">Optional. Who this is and why it works.</span>
@@ -184,25 +217,49 @@ function BuildFields({ f, set }: { f: Form; set: (p: Partial<Form>) => void }) {
         {ageErr && <span className="pb-2 text-xs font-medium text-neg">Minimum is above maximum.</span>}
       </div>
       <CountryPicker values={f.countries} onChange={(countries) => set({ countries })} />
-      <CityPicker label="Cities" values={f.cities} onChange={(cities) => set({ cities })} />
-      <div className="flex flex-col gap-1.5">
-        <span className="text-xs font-bold uppercase tracking-wider text-ink-2">Interests</span>
-        <InterestPicker
-          values={f.interests}
-          onChange={(interests) => {
-            // Size: the largest interest Meta sized; unknown once no sized interest is left.
-            const sizes = interests.map((i) => i.audienceSize).filter((n): n is number => typeof n === "number" && n > 0);
-            set({ interests, approxSize: sizes.length ? Math.max(...sizes) : interests.length ? f.approxSize : null });
-          }}
-        />
-      </div>
-      <CustomAudiencePicker label="Custom & lookalike audiences (optional)" values={f.customAudiences} onChange={(customAudiences) => set({ customAudiences })} />
-      <div className="flex items-center justify-between rounded-xl bg-surface-2 px-3.5 py-2.5 text-sm">
-        <span className="text-ink-2">Approx. size</span>
-        <span className="font-semibold tabular-nums" title="The largest selected interest's reach, as Meta reports it. Overlapping interests and locations make the real audience different.">
-          {f.approxSize ? `${formatBig(f.approxSize)}+ people` : "Unknown"}
-        </span>
-      </div>
+      {f.platforms.includes("TIKTOK") && <TikTokNote f={f} />}
+      {meta && (
+        <>
+          <CityPicker label="Cities" values={f.cities} onChange={(cities) => set({ cities })} />
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-bold uppercase tracking-wider text-ink-2">Interests</span>
+            <InterestPicker
+              values={f.interests}
+              onChange={(interests) => {
+                // Size: the largest interest Meta sized; unknown once no sized interest is left.
+                const sizes = interests.map((i) => i.audienceSize).filter((n): n is number => typeof n === "number" && n > 0);
+                set({ interests, approxSize: sizes.length ? Math.max(...sizes) : interests.length ? f.approxSize : null });
+              }}
+            />
+          </div>
+          <CustomAudiencePicker label="Custom & lookalike audiences (optional)" values={f.customAudiences} onChange={(customAudiences) => set({ customAudiences })} />
+          <div className="flex items-center justify-between rounded-xl bg-surface-2 px-3.5 py-2.5 text-sm">
+            <span className="text-ink-2">Approx. size</span>
+            <span className="font-semibold tabular-nums" title="The largest selected interest's reach, as Meta reports it. Overlapping interests and locations make the real audience different.">
+              {f.approxSize ? `${formatBig(f.approxSize)}+ people` : "Unknown"}
+            </span>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** What TikTok gets from this audience, and what stays on Meta. */
+function TikTokNote({ f }: { f: Form }) {
+  const t = tiktokAudienceFromMeta({ countries: f.countries, ageMin: clampAge(f.ageMin, 18), ageMax: clampAge(f.ageMax, 65), genders: f.genders });
+  const ages = t.ages.length ? TIKTOK_AGES.filter((a) => t.ages.includes(a.id)).map((a) => a.label).join(", ") : "18+";
+  const gender = t.gender === "ALL" ? "all genders" : t.gender === "FEMALE" ? "women" : "men";
+  const meta = f.platforms.includes("META");
+  const left = [f.cities.length && "cities", f.interests.length && "interests", f.customAudiences.length && "custom audiences"].filter(Boolean) as string[];
+  return (
+    <div className="flex items-start gap-2.5 rounded-xl bg-surface-2 px-3.5 py-2.5 text-[13px]">
+      <PlatformBadge platform="TIKTOK" size={20} />
+      <span className="text-ink-2 [text-wrap:pretty]">
+        <strong className="font-semibold text-ink">On TikTok:</strong> {t.countries.length ? `${t.countries.length} countr${t.countries.length === 1 ? "y" : "ies"}` : "no country yet"} · ages {ages} · {gender}.
+        {meta && (left.length ? ` Its ${left.join(", ")} are used on Meta only.` : " Cities, interests and custom audiences you add are used on Meta only.")}
+        {!meta && " TikTok finds the right people within these; interests and cities are Meta options."}
+      </span>
     </div>
   );
 }
@@ -281,6 +338,7 @@ export function AudienceDialog({
       const r = await api.generateAudienceTargeting(prompt.trim());
       setF({
         ...emptyForm(),
+        platforms: f.platforms,
         name: r.name,
         description: r.description ?? "",
         type: r.type,
@@ -314,10 +372,11 @@ export function AudienceDialog({
         type: f.type,
         targeting: specFrom(f),
         approxSize: f.approxSize,
+        platforms: f.platforms,
       };
       let created: { id: string; name: string } | undefined;
       if (editing) await api.updateAudience(editing.id, data);
-      else created = await api.createAudience({ ...data, platforms: ["META"], aiGenerated: f.aiGenerated, clientId }).then((a) => ({ id: a.id, name: a.name }));
+      else created = await api.createAudience({ ...data, aiGenerated: f.aiGenerated, clientId }).then((a) => ({ id: a.id, name: a.name }));
       toast.success(editing ? "Audience updated" : "Audience saved");
       onSaved(created);
       onClose();

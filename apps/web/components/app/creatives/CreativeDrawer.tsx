@@ -146,6 +146,24 @@ export function CreativeDrawer({
           </div>
         )}
 
+        {item.source === "library" && item.worksOn?.length ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-ink-2">Works on</span>
+            {item.worksOn.map((p) => (
+              <span key={p} className="inline-flex items-center gap-1.5 rounded-full border border-line px-2 py-0.5 text-xs font-medium">
+                <PlatformBadge platform={p as PlatformKey} size={20} />
+                {p === "TIKTOK" ? "TikTok" : "Meta"}
+              </span>
+            ))}
+            {item.format === "VIDEO" && item.storedOn?.length === 1 && (
+              <span className="basis-full text-xs text-ink-3">
+                Uploaded to {item.storedOn[0] === "TIKTOK" ? "TikTok" : "Meta"}. Advertix copies it to {item.storedOn[0] === "TIKTOK" ? "Meta" : "TikTok"} the first time you use it there.
+              </span>
+            )}
+            {item.format !== "VIDEO" && <span className="basis-full text-xs text-ink-3">TikTok runs video ads, so images and carousels go to Meta.</span>}
+          </div>
+        ) : null}
+
         <div className="grid grid-cols-4 gap-2 tabular-nums">
           {[
             ["Spend", item.totals.spend > 0 ? fmtMoney(item.totals.spend, item.currency, { whole: true }) : "—"],

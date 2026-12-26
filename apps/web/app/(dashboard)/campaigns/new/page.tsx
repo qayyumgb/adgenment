@@ -26,6 +26,7 @@ import {
   emptyTikTok,
   hasMeta,
   stepValid,
+  tiktokAudienceFromMeta,
   tiktokCheck,
   tiktokPublishes,
   todayStr,
@@ -94,17 +95,30 @@ export default function NewCampaignPage() {
     const saved = readSaved(storageKey);
     const fromAudience = audienceParam ? audienceQ.data?.audiences.find((a) => a.id === audienceParam) : undefined;
     if (fromAudience && !fromId) {
-      // Keep an unfinished draft, but put this audience on it (Meta targeting).
+      // Keep an unfinished draft, but put this audience on it, on each platform it's for.
       const base = saved ?? emptyDraft();
+      const forMeta = fromAudience.platforms.includes("META") || !fromAudience.platforms.includes("TIKTOK");
+      const forTikTok = fromAudience.platforms.includes("TIKTOK");
       // A client's audience runs on that client's ad account when there is one.
-      const meta =
-        (fromAudience.clientId ? accounts.find((a) => a.platform === "META" && a.clientId === fromAudience.clientId) : undefined) ??
-        accounts.find((a) => a.platform === "META");
+      const accountFor = (p: Platform) =>
+        (fromAudience.clientId ? accounts.find((a) => a.platform === p && a.clientId === fromAudience.clientId) : undefined) ?? accounts.find((a) => a.platform === p);
+      let platforms = base.platforms;
+      let accountIds = base.accountIds;
+      for (const p of [forMeta && "META", forTikTok && "TIKTOK"].filter(Boolean) as Platform[]) {
+        const acct = accountFor(p);
+        if (!acct) continue;
+        if (!platforms.includes(p)) platforms = [...platforms, p];
+        if (!accountIds[p]) accountIds = { ...accountIds, [p]: acct.id };
+      }
+      const s = fromAudience.targeting ?? {};
       setDraft({
         ...base,
-        platforms: meta && !base.platforms.includes("META") ? [...base.platforms, "META"] : base.platforms,
-        accountIds: meta && !base.accountIds.META ? { ...base.accountIds, META: meta.id } : base.accountIds,
-        meta: { ...base.meta, ...audienceToState(fromAudience) },
+        platforms,
+        accountIds,
+        meta: forMeta ? { ...base.meta, ...audienceToState(fromAudience) } : base.meta,
+        tiktok: forTikTok
+          ? { ...base.tiktok, ...tiktokAudienceFromMeta({ countries: s.geo_locations?.countries ?? [], ageMin: s.age_min ?? 18, ageMax: s.age_max ?? 65, genders: s.genders ?? [] }), libraryAudienceId: fromAudience.id }
+          : base.tiktok,
       });
       setRestored(Boolean(saved));
       setAudienceLoaded(fromAudience.name);
@@ -224,6 +238,8 @@ export default function NewCampaignPage() {
       startDate: draft.startDate || null,
       endDate: draft.runContinuously ? null : draft.endDate || null,
     };
+    // The saved audience each platform's targeting came from (shown on the campaign, used by Command).
+    const audienceFor = (p: Platform) => (p === "META" ? draft.meta.libraryAudienceId ?? null : p === "TIKTOK" ? draft.tiktok.libraryAudienceId ?? null : null);
     const nameFor = (p: Platform) => (draft.platforms.length > 1 ? `${draft.name.trim()} (${WIZARD_PLATFORMS.find((x) => x.id === p)?.name})` : draft.name.trim());
     try {
       for (const p of draft.platforms) {
@@ -231,9 +247,9 @@ export default function NewCampaignPage() {
         if (draft.publishedOn?.[p]) continue;
         if (created[p]) {
           // Reusing a row from a failed attempt or `?from=`: bring it up to date first (local only — not published yet).
-          await api.updateCampaign(created[p]!, { name: nameFor(p), budget: base.budget, budgetType: base.budgetType, startDate: base.startDate, endDate: base.endDate, ...(p === "META" ? { audienceId: draft.meta.libraryAudienceId ?? null } : {}) });
+          await api.updateCampaign(created[p]!, { name: nameFor(p), budget: base.budget, budgetType: base.budgetType, startDate: base.startDate, endDate: base.endDate, audienceId: audienceFor(p) });
         } else {
-          const c = await api.createCampaign({ ...base, name: nameFor(p), platform: p, adAccountId: draft.accountIds[p]!, targeting: null, audienceId: p === "META" ? draft.meta.libraryAudienceId ?? null : null });
+          const c = await api.createCampaign({ ...base, name: nameFor(p), platform: p, adAccountId: draft.accountIds[p]!, targeting: null, audienceId: audienceFor(p) });
           created[p] = c.id;
           setDraft((d) => ({ ...d, createdIds: { ...d.createdIds, [p]: c.id } }));
         }

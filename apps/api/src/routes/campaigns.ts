@@ -17,7 +17,9 @@ import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
 import { metaEndTime, metaStartTime, tiktokSchedule } from "../lib/schedule-time";
 import { publishToTikTok, saveTikTokPublish, TikTokPublishError, type TikTokPublishPayload } from "../services/tiktok-publish.service";
-import { ActionError, type CampaignWithAccount, canChange, datesAdSet, deleteOnTikTok, editOnTikTok, platformName, setTikTokCampaignStatus, statusBlocker } from "../services/campaign-actions.service";
+import { tiktokFromAudience } from "../lib/tiktok-audience";
+import { ensureMetaVideo, LibraryVideoError, onTikTok as libraryVideoOnTikTok } from "../services/library-video.service";
+import { ActionError, type CampaignWithAccount, canChange, datesAdSet, deleteOnTikTok, editOnTikTok, platformName, setTikTokAudience, setTikTokCampaignStatus, statusBlocker, tiktokAudienceTarget } from "../services/campaign-actions.service";
 
 /** Pull a just-published / launched campaign's ad sets and ads (B4). Never blocks the response. */
 function refreshStructure(campaignId: string) {
@@ -454,7 +456,9 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
     if (startDate !== undefined) data.startDate = parseDate(startDate);
     if (endDate !== undefined) data.endDate = parseDate(endDate);
     if (targeting !== undefined) {
-      data.targeting = targeting === null ? Prisma.JsonNull : targeting;
+      // A TikTok campaign keeps TikTok's terms (countries, age groups, gender), also when a saved audience is applied to a draft.
+      data.targeting =
+        targeting === null ? Prisma.JsonNull : existing.platform === "TIKTOK" ? (tiktokFromAudience(targeting).targeting as unknown as Prisma.InputJsonValue) : targeting;
     }
     const audienceId = await parseAudienceId(req.body?.audienceId, workspace.id);
     if (audienceId !== undefined) data.audience = audienceId ? { connect: { id: audienceId } } : { disconnect: true };
@@ -603,7 +607,13 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
       const endChanged = endDate !== undefined && parseDate(endDate)?.getTime() !== existing.endDate?.getTime();
       const targetingChanged =
         targeting !== undefined && targeting !== null && JSON.stringify(targeting) !== JSON.stringify(existing.targeting ?? null);
-      if (targetingChanged) return res.status(409).json({ error: "Advertix can change audiences on Meta only for now. Change this one in TikTok Ads Manager." });
+      // An audience: its countries, ages and gender go to the campaign's one ad group.
+      let audienceGroup: string | undefined;
+      if (targetingChanged) {
+        const g = await tiktokAudienceTarget(existing);
+        if ("blocker" in g) return res.status(409).json({ error: g.blocker });
+        audienceGroup = g.adSetId;
+      }
       if (isBudgetType(budgetType) && budgetType !== existing.budgetType) {
         return res.status(409).json({ error: "TikTok can't switch a campaign between a daily and a total budget." });
       }
@@ -621,6 +631,14 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
         schedule = { adGroupId: d.adSetId, ...tiktokSchedule(from, to, existing.adAccount.timezone) };
       }
       try {
+        if (audienceGroup) {
+          // What it reached before, for the change log and Undo (a synced campaign keeps it on its ad group).
+          if (existing.targeting === null) {
+            const was = await prisma.adSet.findFirst({ where: { campaignId: existing.id, externalId: audienceGroup }, select: { targeting: true } });
+            existing.targeting = was?.targeting ?? null;
+          }
+          data.targeting = (await setTikTokAudience(existing, audienceGroup, targeting)) as unknown as Prisma.InputJsonValue;
+        }
         await editOnTikTok(existing, {
           name: typeof data.name === "string" && data.name !== existing.name ? data.name : undefined,
           budget: budgetChanged ? Number(budget) : undefined,
@@ -1302,6 +1320,15 @@ router.post(
             imageHash = storedHash;
           } else if (libCreative.type === "VIDEO" && storedVideoId) {
             videoId = storedVideoId;
+          } else if (libCreative.type === "VIDEO" && libraryVideoOnTikTok(content)) {
+            // Stored on TikTok: `url` is its poster. Copy the file to this Meta
+            // account (remembered); the wait below covers Meta's processing.
+            try {
+              videoId = (await ensureMetaVideo(token, adAccountId, libCreative)).videoId;
+            } catch (err) {
+              if (err instanceof LibraryVideoError) return res.status(err.status).json({ error: err.message, step: "ads" });
+              throw err;
+            }
           } else if (!url) {
             return res
               .status(400)

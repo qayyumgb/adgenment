@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Copy, Film, ImagePlus, KeyRound, Library, Loader2, Plus, RefreshCw, Upload, X } from "lucide-react";
+import toast from "react-hot-toast";
+import { Check, Copy, Film, ImagePlus, KeyRound, Library, Loader2, Plus, RefreshCw, Save, Upload, X } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import { useApiClient, type Creative, type TikTokIdentity, type TikTokPost } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, PlatformBadge, Segmented } from "@/components/app/ui";
 import { CountryPicker } from "@/components/app/targeting/pickers";
-import { TIKTOK_AD_TEXT_MAX, TIKTOK_AGES, TIKTOK_CTAS, isWebUrl, tiktokAudienceFromMeta, type Draft, type TikTokDraft } from "./model";
+import { useClientScope } from "@/components/app/shell/ClientContext";
+import { TIKTOK_AD_TEXT_MAX, TIKTOK_AGES, TIKTOK_CTAS, isWebUrl, metaSpecFromTikTok, tiktokAudienceFromMeta, type Draft, type TikTokDraft } from "./model";
 
 /**
  * TikTok's Audience and Ads cards in the wizard (phase 3). The ad is either
@@ -36,8 +38,88 @@ function Heading({ title, sub }: { title: string; sub: ReactNode }) {
 
 /* ── Audience ───────────────────────────────────────────────────────────── */
 
-export function TikTokAudienceCard({ draft, patch }: { draft: Draft; patch: PatchTikTok }) {
+/** Load a saved audience (its countries, ages and gender), or save these as one for next time. */
+function SavedAudiences({ t, patch }: { t: TikTokDraft; patch: PatchTikTok }) {
+  const api = useApiClient();
+  const { clientId } = useClientScope();
+  const q = useApi((c) => c.getAudiences({ limit: "100" }), []);
+  // Ones with a country (what TikTok needs); made for TikTok first.
+  const audiences = (q.data?.audiences ?? [])
+    .filter((a) => (a.platforms.includes("TIKTOK") || a.platforms.includes("META")) && (a.targeting?.geo_locations?.countries?.length ?? 0) > 0)
+    .sort((a, b) => Number(b.platforms.includes("TIKTOK")) - Number(a.platforms.includes("TIKTOK")));
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = (id: string) => {
+    const a = audiences.find((x) => x.id === id);
+    if (!a) return;
+    const s = a.targeting ?? {};
+    patch({ ...tiktokAudienceFromMeta({ countries: s.geo_locations?.countries ?? [], ageMin: s.age_min ?? 18, ageMax: s.age_max ?? 65, genders: s.genders ?? [] }), libraryAudienceId: a.id });
+    const left = [s.geo_locations?.cities?.length && "cities", s.interests?.length && "interests", s.custom_audiences?.length && "custom audiences"].filter(Boolean);
+    toast.success(left.length ? `Loaded “${a.name}”. Its ${left.join(", ")} stay on Meta.` : `Loaded “${a.name}”.`);
+  };
+  const save = async () => {
+    if (!name.trim()) return void toast.error("Name the audience.");
+    setBusy(true);
+    try {
+      const a = await api.createAudience({ name: name.trim().slice(0, 120), type: "SAVED", platforms: ["TIKTOK"], targeting: metaSpecFromTikTok(t), clientId });
+      patch({ libraryAudienceId: a.id });
+      toast.success(`Saved “${a.name}” to your audiences.`);
+      setNaming(false);
+      setName("");
+      void q.refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't save the audience.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {audiences.length > 0 && (
+        <select
+          value={t.libraryAudienceId && audiences.some((a) => a.id === t.libraryAudienceId) ? t.libraryAudienceId : ""}
+          onChange={(e) => load(e.target.value)}
+          aria-label="Use a saved audience"
+          className={cn(input, "h-9 w-auto min-w-[220px] cursor-pointer")}
+        >
+          <option value="" disabled>
+            Use a saved audience…
+          </option>
+          {audiences.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+              {a.platforms.includes("TIKTOK") ? "" : " (Meta)"}
+            </option>
+          ))}
+        </select>
+      )}
+      {naming ? (
+        <span className="flex flex-wrap items-center gap-2">
+          <input value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void save()} maxLength={120} placeholder="Audience name" aria-label="Audience name" autoFocus className={cn(input, "h-9 w-56")} />
+          <Button variant="primary" size="sm" loading={busy} onClick={() => void save()}>
+            Save
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => setNaming(false)} disabled={busy}>
+            Cancel
+          </Button>
+        </span>
+      ) : (
+        !t.libraryAudienceId &&
+        t.countries.length > 0 && (
+          <Button variant="ghost" size="sm" icon={<Save size={13} />} onClick={() => setNaming(true)}>
+            Save as an audience
+          </Button>
+        )
+      )}
+    </div>
+  );
+}
+
+export function TikTokAudienceCard({ draft, patch: patchDraft }: { draft: Draft; patch: PatchTikTok }) {
   const t = draft.tiktok;
+  // Changing who it reaches by hand unlinks the saved audience it came from.
+  const patch: PatchTikTok = (u) => patchDraft("libraryAudienceId" in u || !("countries" in u || "ages" in u || "gender" in u) ? u : { ...u, libraryAudienceId: null });
   // Meta's audience in TikTok's terms, when Meta is picked too and has countries.
   const fromMeta = draft.platforms.includes("META") && draft.meta.countries.length ? tiktokAudienceFromMeta(draft.meta) : null;
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
@@ -46,6 +128,7 @@ export function TikTokAudienceCard({ draft, patch }: { draft: Draft; patch: Patc
   return (
     <Card className="flex flex-col gap-5 p-6">
       <Heading title="Who sees it on TikTok" sub="TikTok finds the people most likely to act within these. Broad works well on TikTok." />
+      <SavedAudiences t={t} patch={patchDraft} />
       <div className="flex flex-col gap-2">
         <CountryPicker values={t.countries} onChange={(countries) => patch({ countries })} />
         {fromMeta && !sameAsMeta && (

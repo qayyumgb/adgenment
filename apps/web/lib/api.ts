@@ -1358,6 +1358,10 @@ export interface CreativeBoardItem {
   statusBlocker: string | null;
   /** Library items: the raw content (for the edit dialog). */
   content: unknown;
+  /** Platforms it can run on: videos on Meta and TikTok, the rest on Meta. */
+  worksOn?: Platform[];
+  /** Library videos: where the file is uploaded now (copied to the other the first time it is used there). */
+  storedOn?: Platform[];
 }
 
 export interface CreativeBoard {
@@ -1453,7 +1457,7 @@ export interface AudienceBoardItem {
   warnings: { kind: "lookalike-seed" | "shared-ad-sets" | "duplicate"; text: string; campaignId: string | null }[];
   lookalikeOf: string[];
   canSeedLookalike: boolean;
-  library: { type: AudienceType; targeting: MetaTargetingSpec } | null;
+  library: { type: AudienceType; targeting: MetaTargetingSpec; platforms: Platform[] } | null;
 }
 
 export interface AudienceBoardTip {
@@ -2705,6 +2709,19 @@ export function useApiClient() {
     /** Add a post with its ad authorization code. No `post` back: TikTok is still adding it (`error` says so). */
     checkTikTokPost: (adAccountId: string, code: string) =>
       apiFetch<{ post?: TikTokPost; error?: string }>("/tiktok/posts/check", { method: "POST", body: JSON.stringify({ adAccountId, code }) }),
+    /** A video's poster frame for the library (videos stored on TikTok), kept in file storage. */
+    uploadCreativePoster: async (image: Blob): Promise<{ posterAssetId: string; url: string }> => {
+      const token = await getToken();
+      const form = new FormData();
+      form.append("image", image, "poster.jpg");
+      const res = await fetch(`${API_BASE}/api/creatives/poster`, { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form });
+      const body = (await res.json().catch(() => ({}))) as { posterAssetId?: string; url?: string; error?: string };
+      if (!res.ok || !body.posterAssetId || !body.url) throw new Error(body.error ?? `Couldn't save the poster (${res.status})`);
+      return { posterAssetId: body.posterAssetId, url: body.url };
+    },
+    /** A library video for a Meta ad: one stored on TikTok is copied to Meta once (Meta then processes it). */
+    metaVideoFromLibrary: (creativeId: string, adAccountId?: string | null) =>
+      apiFetch<{ videoId: string; copied: boolean }>("/meta/videos/from-library", { method: "POST", body: JSON.stringify({ creativeId, ...(adAccountId ? { adAccountId } : {}) }) }),
     /** Videos in the creative library sent to TikTok for an ad (Meta-stored ones are fetched from Meta). */
     tiktokVideoFromLibrary: (adAccountId: string, creativeId: string) =>
       apiFetch<{ video: TikTokVideo }>("/tiktok/videos/from-library", { method: "POST", body: JSON.stringify({ adAccountId, creativeId }) }),
@@ -3112,6 +3129,8 @@ export interface TikTokVideo {
   name: string | null;
   /** Picked from the creative library. */
   libraryCreativeId?: string;
+  /** It was in this TikTok account already (no new upload). */
+  reused?: boolean;
 }
 
 /** The name and logo a TikTok ad shows when it isn't run from a TikTok profile. */

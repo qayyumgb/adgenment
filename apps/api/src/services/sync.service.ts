@@ -16,6 +16,7 @@ import { changeLog } from "./change-log.service";
 import { metaService, type MetaAdCreativeInfo, type MetaCampaign } from "./meta.service";
 import { googleService, isGoogleAuthError } from "./google.service";
 import { tiktokService } from "./tiktok.service";
+import { tiktokTargetingOfAdGroup } from "../lib/tiktok-audience";
 import { syncAccountExperiments } from "./experiments.service";
 import { linkedinService } from "./linkedin.service";
 import { recordMetaAccessLost } from "./meta-health.service";
@@ -1123,6 +1124,7 @@ class SyncService {
       if (!campaignId || adSetMap[g.adgroup_id]) continue;
       const budget = tiktokBudget(g.budget, g.budget_mode);
       const hasBudget = budget.amount > 0;
+      const groupTargeting = tiktokTargetingOfAdGroup(g);
       const data = {
         name: g.adgroup_name || `Ad group ${g.adgroup_id}`,
         status: mapTikTokStatus(g.operation_status ?? "", g.secondary_status),
@@ -1132,6 +1134,8 @@ class SyncService {
         optimizationGoal: g.optimization_goal ?? null,
         startTime: tiktokTime(g.schedule_start_time),
         endTime: g.schedule_type === "SCHEDULE_FROM_NOW" ? null : tiktokTime(g.schedule_end_time),
+        // Who it reaches, in our terms (so an audience change can be shown and undone).
+        ...(groupTargeting ? { targeting: groupTargeting as Prisma.InputJsonValue } : {}),
       };
       const row = await prisma.adSet.upsert({
         where: { campaignId_externalId: { campaignId, externalId: g.adgroup_id } },

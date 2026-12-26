@@ -9,6 +9,7 @@ import { metaService } from "../services/meta.service";
 import { getAccess } from "../lib/access";
 import { decryptToken } from "../lib/crypto";
 import { tiktokError } from "../services/campaign-actions.service";
+import { ensureTikTokVideo, LibraryVideoError } from "../services/library-video.service";
 import { syncService } from "../services/sync.service";
 import { stageConnection } from "../services/connections.service";
 import { verifyOAuthState } from "../lib/oauth-state";
@@ -226,6 +227,8 @@ function fileField(m: multer.Multer, field: string, tooBig: string): RequestHand
 /** TikTok's refusal of an upload, in plain words (`doing`: "upload the video"). */
 function uploadRefusal(err: unknown, doing: string) {
   const e = tiktokError(err);
+  // A copied file goes by a signed link: never repeat it.
+  if (e.detail) e.detail = e.detail.replace(/https?:\/\/\S+/gi, "[link]");
   const said = (e.detail ?? "").replace(/^TikTok API:\s*/, "").replace(/\s*\((code|status): [^)]*\)\s*$/, "").trim().replace(/\.$/, "");
   if (/\(code: NO_COVER\)/.test(e.detail ?? "")) return { status: 502, error: "TikTok is still processing the video. Try again in a minute." };
   return {
@@ -292,8 +295,9 @@ router.post(
 
 /**
  * POST /tiktok/videos/from-library { adAccountId, creativeId }: send a video
- * from the creative library to TikTok. A video uploaded to Meta is fetched
- * from Meta (its download link); a pasted link goes as it is.
+ * from the creative library to TikTok. One already in this TikTok account is
+ * reused; otherwise it is copied in (from Meta, another TikTok account or a
+ * pasted link) and remembered on the creative.
  */
 router.post("/videos/from-library", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -308,44 +312,14 @@ router.post("/videos/from-library", requireAuth, async (req: Request, res: Respo
     if (!creative || (allowed && creative.clientId && !allowed.includes(creative.clientId))) {
       return res.status(404).json({ error: "That video isn't in your creative library." });
     }
-    const content = creative.content && typeof creative.content === "object" && !Array.isArray(creative.content) ? (creative.content as Record<string, unknown>) : {};
-    const metaVideoId = typeof content.videoId === "string" && /^\d+$/.test(content.videoId) ? content.videoId : null;
-    let source: string | null = null;
-    if (metaVideoId) {
-      // The video lives in one of the workspace's Meta ad accounts: ask them for its download link.
-      const metaAccounts = await prisma.adAccount.findMany({
-        where: { workspaceId: acct.workspaceId, platform: "META", isActive: true },
-        orderBy: { createdAt: "desc" },
-        take: 5,
-        select: { accessToken: true },
-      });
-      for (const m of metaAccounts) {
-        source = await metaService
-          .getVideoSource(metaService.decryptToken(m.accessToken), metaVideoId)
-          .then((r) => r.source)
-          .catch(() => null);
-        if (source) break;
-      }
-      if (!source) {
-        return res.status(409).json({
-          error: metaAccounts.length
-            ? "Meta didn't share this video's file, so it can't go to TikTok from the library. Upload the video file here instead."
-            : "This video is stored on Meta and no Meta account is connected to fetch it. Upload the video file here instead.",
-        });
-      }
-    } else {
-      const link = typeof content.videoUrl === "string" ? content.videoUrl : typeof content.url === "string" ? content.url : "";
-      if (/^https:\/\/\S+$/i.test(link)) source = link;
-    }
-    if (!source) return res.status(400).json({ error: "This library video has no file Advertix can send. Upload the video file here instead." });
-
     const token = decryptToken(acct.accessToken);
     try {
-      const v = await tiktokService.uploadVideoByUrl(token, acct.accountId, source, creative.name || "Library video");
-      res.json({ video: { ...(await videoView(token, acct.accountId, v, creative.name)), libraryCreativeId: creative.id } });
+      const v = await ensureTikTokVideo(token, acct.accountId, { ...creative, workspaceId: acct.workspaceId });
+      res.json({ video: { ...(await videoView(token, acct.accountId, v, creative.name)), libraryCreativeId: creative.id, reused: v.reused } });
     } catch (err) {
+      if (err instanceof LibraryVideoError) return res.status(err.status).json({ error: err.message });
       const r = uploadRefusal(err, "take this video");
-      // The link is signed (Meta) or the user's: never logged.
+      // The link is signed (Meta, TikTok) or the user's: never logged.
       console.error(`[tiktok/videos/from-library] failed: ${r.detail ?? r.error}`);
       res.status(r.status).json({ error: r.error });
     }

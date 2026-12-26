@@ -4,8 +4,9 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import toast from "react-hot-toast";
 import { Upload, Image as ImageIcon, Film, Layers, Copy, X, Loader2, Check } from "lucide-react";
-import { useApiClient } from "@/lib/api";
-import { Button, Dialog } from "@/components/app/ui";
+import { useApiClient, type AdAccount } from "@/lib/api";
+import { Button, Dialog, Segmented } from "@/components/app/ui";
+import { uploadLibraryVideo, videoTargets } from "./libraryVideo";
 import { CarouselCardsEditor } from "./CarouselCardsEditor";
 import { ACCEPTED_IMAGE_TYPES, ACCEPTED_VIDEO_TYPES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, cardId, classifyOrientation, emptyCard, readVideoMetadata, type CarouselCardDraft, type UploadTab, type VideoOrientation } from "./media";
 
@@ -56,6 +57,24 @@ export function UploadDialog({
     duration: number;
     orientation: VideoOrientation;
   } | null>(null);
+
+  // Where a device video goes: Meta when connected, else TikTok; a choice when both are.
+  const [accounts, setAccounts] = useState<AdAccount[] | null>(null);
+  const [dest, setDest] = useState<"META" | "TIKTOK">("META");
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    api
+      .getAdAccounts(clientId)
+      .then((a) => live && setAccounts(a))
+      .catch(() => live && setAccounts([]));
+    return () => {
+      live = false;
+    };
+  }, [open, api, clientId]);
+  const targets = videoTargets(accounts);
+  const videoDest: "META" | "TIKTOK" = targets.meta && targets.tiktok ? dest : targets.tiktok ? "TIKTOK" : "META";
+  const destName = videoDest === "TIKTOK" ? "TikTok" : "Meta";
 
   // Reset state every time the modal opens so a previous in-flight submit
   // doesn't leak through.
@@ -345,60 +364,13 @@ export function UploadDialog({
             setSubmitting(false);
             return;
           }
-          // Probe the video locally for width/height before we ship the
-          // bytes. Cheap (~1ms after the metadata atom arrives), and lets
-          // us save the orientation server-side so the publish wizard can
-          // later warn if placements + aspect ratio mismatch.
-          const meta = await readVideoMetadata(file);
-          setPhase("upload");
-          setUploadPct(0);
-          const uploaded = await api.uploadMetaVideo(file, {
-            onProgress: (pct) => setUploadPct(pct),
+          // Meta: its video id and poster. TikTok: the video id for that ad
+          // account and a poster frame kept in file storage. Either way it can
+          // be used on the other platform later (copied there once).
+          content = await uploadLibraryVideo(api, file, videoDest === "TIKTOK" && targets.tiktok ? { platform: "TIKTOK", adAccount: targets.tiktok } : { platform: "META" }, {
+            phase: setPhase,
+            progress: setUploadPct,
           });
-          // Poll for Meta's transcode to finish. Short videos take ~10-30s,
-          // longer/4K can take a few minutes — we cap waiting at ~3 min.
-          setPhase("processing");
-          let thumbnailUrl: string | null = null;
-          const startedAt = Date.now();
-          const maxMs = 3 * 60 * 1000;
-          while (true) {
-            const probe = await api.getMetaVideoStatus(uploaded.id);
-            if (probe.status === "ready") {
-              thumbnailUrl = probe.thumbnailUrl;
-              break;
-            }
-            if (probe.status === "error") {
-              throw new Error("Meta failed to transcode this video");
-            }
-            if (Date.now() - startedAt > maxMs) {
-              throw new Error(
-                "Video is still processing on Meta — try again in a minute or use a smaller file"
-              );
-            }
-            await new Promise((r) => setTimeout(r, 3000));
-          }
-          // Persistence note: we cannot store `filePreviewUrl` (blob: URL)
-          // — those die when the page reloads. Meta's /advideos upload
-          // doesn't give us a public streaming URL either, only the
-          // `video_id` (used at publish time) and a thumbnail. So the
-          // in-app preview becomes the thumbnail. The actual video is only
-          // streamed when Meta serves the ad.
-          content = {
-            url: thumbnailUrl ?? undefined,
-            videoId: uploaded.id,
-            thumbnailUrl: thumbnailUrl ?? undefined,
-            ...(meta
-              ? {
-                  videoWidth: meta.width,
-                  videoHeight: meta.height,
-                  videoDurationSec: Math.round(meta.duration),
-                  videoOrientation: classifyOrientation(
-                    meta.width,
-                    meta.height
-                  ),
-                }
-              : {}),
-          };
         } else {
           if (!looksLikeUrl) {
             toast.error("Paste a public HTTPS URL to the video");
@@ -427,7 +399,9 @@ export function UploadDialog({
       // a useful nudge instead of the raw API error.
       if (msg.toLowerCase().includes("no meta") || msg.toLowerCase().includes("ad account")) {
         toast.error(
-          "Connect a Meta ad account first (Connections), then try again — or use Paste URL instead"
+          type === "VIDEO"
+            ? "Connect a Meta or TikTok ad account first (Connections), then try again, or use Paste URL instead"
+            : "Connect a Meta ad account first (Connections), then try again, or use Paste URL instead"
         );
       } else {
         toast.error(msg);
@@ -690,8 +664,10 @@ export function UploadDialog({
                   <div className="flex items-center gap-2 text-xs font-semibold text-ink">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-brand" />
                     {phase === "upload"
-                      ? `Uploading to Meta… ${uploadPct}%`
-                      : "Meta is processing the video (transcoding)…"}
+                      ? `Uploading to ${destName}… ${uploadPct}%`
+                      : videoDest === "TIKTOK"
+                        ? "Saving the video and its poster…"
+                        : "Meta is processing the video (transcoding)…"}
                   </div>
                   <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-3">
                     <div
@@ -712,9 +688,27 @@ export function UploadDialog({
                   </p>
                 </div>
               )}
+              {type === "VIDEO" && targets.meta && targets.tiktok && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-ink-2">
+                  Upload to
+                  <Segmented
+                    label="Upload to"
+                    size="sm"
+                    value={dest}
+                    onChange={setDest}
+                    options={[
+                      { value: "META", label: "Meta" },
+                      { value: "TIKTOK", label: "TikTok" },
+                    ]}
+                  />
+                </div>
+              )}
               <p className="mt-1.5 text-[11px] text-ink-2">
-                Uploaded to Meta&apos;s CDN and stored against your connected ad
-                account. Meta hosts the file — we just keep the reference.
+                {type !== "VIDEO"
+                  ? "Uploaded to Meta and kept against your connected ad account. Meta hosts the file; Advertix keeps the reference."
+                  : videoDest === "TIKTOK"
+                    ? `Uploaded to your TikTok account “${targets.tiktok?.accountName ?? "TikTok"}”. Use it in a Meta campaign too: Advertix copies it to Meta the first time.`
+                    : "Uploaded to Meta and kept against your connected ad account. Use it on TikTok too: Advertix copies it there the first time."}
               </p>
             </div>
           ) : (

@@ -17,6 +17,7 @@ import {
   adSetBudgetBlocker,
   childStatusBlocker,
   datesAdSet,
+  isSmartPlus,
   statusBlocker,
   setAdSetDailyBudget,
   setAdSetStatus,
@@ -24,6 +25,7 @@ import {
   ownStatus,
   type CampaignWithAccount,
 } from "../services/campaign-actions.service";
+import { createTikTokLibraryAd, tiktokBaseAd, tiktokCreativeProblem } from "../services/tiktok-library-ad.service";
 
 /**
  * A campaign's ad sets and ads (plan B4, Meta first), mounted under
@@ -219,8 +221,10 @@ router.post("/:id/ads/:adId/status", async (req: Request, res: Response, next: N
 /**
  * POST /campaigns/:id/ads { creativeId } — add a library creative to the
  * campaign. Live on Meta: a new ad in its ad set, with the same text, link,
- * button and Page as the ad already there (as A/B tests do). A draft: the
- * creative is linked to it, to be used when it's published.
+ * button and Page as the ad already there (as A/B tests do). Live on TikTok:
+ * a library video as a new ad in its ad group, with the text, link, button
+ * and name/logo of the ad there. A Meta draft: the creative is linked to it,
+ * to be used when it's published.
  */
 router.post("/:id/ads", async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -231,8 +235,25 @@ router.post("/:id/ads", async (req: Request, res: Response, next: NextFunction) 
       ? await prisma.creative.findFirst({ where: { id: creativeId, workspaceId: c.workspaceId, ...(accountClient ? { OR: [{ clientId: null }, { clientId: accountClient }] } : {}) } })
       : null;
     if (!lib) return res.status(404).json({ error: "Creative not found." });
-    if (c.platform !== "META") return res.status(409).json({ error: "Advertix can add ads on Meta only for now." });
+    if (c.platform !== "META" && c.platform !== "TIKTOK") return res.status(409).json({ error: "Advertix can add ads on Meta and TikTok only for now." });
     const entry = { workspaceId: c.workspaceId, campaignId: c.id, campaignName: c.name, clientId: accountClient, actorType: "USER" as const, userId: req.dbUserId };
+
+    if (c.platform === "TIKTOK") {
+      const problem = tiktokCreativeProblem(lib);
+      if (problem) return res.status(409).json({ error: problem });
+      if (!c.externalId) return res.status(409).json({ error: "For a TikTok draft, pick the video in the campaign wizard when you publish it." });
+      if (isSmartPlus(c)) return res.status(409).json({ error: "Smart+ campaigns pick their own creatives. Add videos in TikTok Ads Manager." });
+      const blocked = statusBlocker(c);
+      if (blocked) return res.status(409).json({ error: blocked });
+      const group = await datesAdSet(c, "ads");
+      if ("blocker" in group) return res.status(409).json({ error: group.blocker });
+      const found = await tiktokBaseAd(c.id, group.adSetId);
+      if ("problem" in found) return res.status(409).json({ error: found.problem });
+      const made = await createTikTokLibraryAd(c, { adGroupId: group.adSetId, base: found.ad, lib, adName: `${c.name} — ${lib.name}` });
+      await prisma.creative.update({ where: { id: lib.id }, data: { campaignId: c.id, status: "APPROVED" } });
+      await changeLog.record({ ...entry, action: "ad.create", after: { adId: made.adId, creative: lib.name }, platformPushed: true });
+      return res.status(201).json({ ok: true, adId: made.adId, notes: made.notes });
+    }
 
     if (!c.externalId) {
       // A draft publishes one ad: this creative replaces any other linked to it.

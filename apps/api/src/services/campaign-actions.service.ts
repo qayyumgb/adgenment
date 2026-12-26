@@ -16,6 +16,7 @@ import { noteMetaWrite } from "./meta-security.service";
 import { tiktokService, type TikTokLevel } from "./tiktok.service";
 import { decryptToken } from "../lib/crypto";
 import { ALL_HOURS, blocksFromDayparting, tiktokDayparting } from "../lib/schedule-grid";
+import { tiktokFromAudience, tiktokTargetingBody, type TikTokTargeting } from "../lib/tiktok-audience";
 
 export type CampaignWithAccount = Campaign & { adAccount: AdAccount };
 
@@ -106,6 +107,26 @@ export async function editOnTikTok(
   });
   if (e.budget !== undefined && c.externalAdSetId) await keepAdGroupBudget(c, e.budget);
   if (e.status) await cascadeSwitch(c, e.status);
+}
+
+/**
+ * Who a TikTok campaign reaches (a saved audience from Command or the
+ * campaign page, or Undo): its one ad group's countries, ages and gender.
+ * Returns the targeting written, in our terms, and the ad group it went to.
+ * Smart+ ad groups keep their own targeting (set in TikTok Ads Manager).
+ */
+export async function tiktokAudienceTarget(c: CampaignWithAccount): Promise<{ adSetId: string } | { blocker: string }> {
+  if (isSmartPlus(c)) return { blocker: "Smart+ campaigns pick their own audience. Change it in TikTok Ads Manager." };
+  return datesAdSet(c, "audience");
+}
+
+export async function setTikTokAudience(c: CampaignWithAccount, adGroupId: string, targeting: unknown): Promise<TikTokTargeting> {
+  const { targeting: t, unknownCountries } = tiktokFromAudience(targeting);
+  if (unknownCountries.length) throw new ActionError(409, `Advertix can't target ${unknownCountries.join(", ")} on TikTok yet.`);
+  if (!t.locationIds.length) throw new ActionError(409, "This audience has no country TikTok can use. Add a country to it first.");
+  await onTikTok(c, `audience ${c.id}`, (tok, adv) => tiktokService.setAdGroupTargeting(tok, adv, adGroupId, tiktokTargetingBody(t)));
+  await prisma.adSet.updateMany({ where: { campaignId: c.id, externalId: adGroupId }, data: { targeting: t as unknown as Prisma.InputJsonValue } });
+  return t;
 }
 
 /** Keep the published ad group's row in step with a budget change. */

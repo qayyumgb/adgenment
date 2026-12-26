@@ -70,6 +70,13 @@ export function CreativeCard({ item, clientName, compact = false, onOpen }: { it
             <span className="rounded-[7px] shadow-[0_0_0_2px_var(--surface)]">
               <PlatformBadge platform={item.platform as PlatformKey} size={24} />
             </span>
+          ) : item.worksOn?.length ? (
+            // Not in an ad yet: where it can run.
+            <span title={`Works on ${item.worksOn.map((p) => (p === "TIKTOK" ? "TikTok" : "Meta")).join(" and ")}`} className="flex items-center gap-1 rounded-[7px] bg-surface p-0.5 shadow-[0_0_0_2px_var(--surface)]">
+              {item.worksOn.map((p) => (
+                <PlatformBadge key={p} platform={p as PlatformKey} size={20} />
+              ))}
+            </span>
           ) : null}
         </span>
       </div>

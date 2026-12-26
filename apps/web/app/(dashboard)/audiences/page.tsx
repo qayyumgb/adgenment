@@ -12,9 +12,16 @@ import { fmtMoney } from "@/lib/money";
 import { PageBody, PageHeader } from "@/components/app/shell/PageHeader";
 import { useClientScope } from "@/components/app/shell/ClientContext";
 import { CellText, DataGrid, FilterMultiSelect, GridEmpty, GridSearch, type GridColumn } from "@/components/app/grid";
-import { AiMark, Button, Card, IconButton, Menu, MenuItem, MenuSeparator, Pill, Skeleton, useConfirm } from "@/components/app/ui";
+import { AiMark, Button, Card, IconButton, Menu, MenuItem, MenuSeparator, Pill, PlatformBadge, Skeleton, useConfirm } from "@/components/app/ui";
+
 import { AudienceDialog, type DialogTab } from "@/components/app/audiences/AudienceDialog";
 import { SOURCE_LABEL, STATUS_TONE, cpaOf, roasOf, sizeHint, sizeText } from "@/components/app/audiences/board";
+
+/** Where an audience can be used: saved ones say; the ones on the Meta account are Meta's. */
+const worksOn = (i: AudienceBoardItem): ("META" | "TIKTOK")[] => {
+  const p = (i.library?.platforms ?? ["META"]).filter((x): x is "META" | "TIKTOK" => x === "META" || x === "TIKTOK");
+  return p.length ? p : ["META"];
+};
 
 /**
  * Audiences (guide §5.5, plan A9): stats, verified warnings and lookalike
@@ -138,6 +145,19 @@ export default function AudiencesPage() {
       ),
     },
     { id: "type", label: "Type", width: 130, sortValue: (i) => i.typeLabel, render: (i) => <span className="text-ink-2">{i.typeLabel}</span> },
+    {
+      id: "platforms",
+      label: "Works on",
+      width: 96,
+      sortValue: (i) => worksOn(i).join(","),
+      render: (i) => (
+        <span className="flex items-center gap-1" aria-label={worksOn(i).map((p) => (p === "TIKTOK" ? "TikTok" : "Meta")).join(" and ")}>
+          {worksOn(i).map((p) => (
+            <PlatformBadge key={p} platform={p} size={20} />
+          ))}
+        </span>
+      ),
+    },
     { id: "source", label: "Source", width: 150, defaultHidden: true, sortValue: (i) => i.source, render: (i) => <span className="text-ink-2">{SOURCE_LABEL[i.source]}</span> },
     { id: "size", label: "Size", width: 96, align: "right", sortValue: (i) => i.sizeUpper ?? -1, render: (i) => <span title={sizeHint(i)}>{sizeText(i)}</span> },
     {

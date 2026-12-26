@@ -64,6 +64,10 @@ export interface TikTokAdGroup {
   schedule_end_time?: string;
   /** SCHEDULE_START_END | SCHEDULE_FROM_NOW (no end). */
   schedule_type?: string;
+  /** Who it reaches: location ids (GeoNames for countries), age groups, GENDER_*. */
+  location_ids?: string[];
+  age_groups?: string[];
+  gender?: string;
 }
 
 /** An ad, flattened from /ad/get/ or /smart_plus/ad/get/. */
@@ -82,6 +86,11 @@ export interface TikTokAd {
   display_name?: string;
   video_id?: string;
   image_ids?: string[];
+  /** The name and logo it runs as: CUSTOMIZED_USER, or a TikTok account for a post (Spark Ad). */
+  identity_id?: string;
+  identity_type?: string;
+  /** The post a Spark Ad runs. */
+  tiktok_item_id?: string;
 }
 
 /** A TikTok post the advertiser may run as a Spark Ad. */
@@ -115,6 +124,8 @@ export interface TikTokVideo {
   /** Seconds. */
   duration: number | null;
   name: string | null;
+  /** A link to the video file itself (lasts a few hours): how another ad account or Meta can fetch it. */
+  previewUrl?: string | null;
 }
 
 /** A name and logo an ad shows instead of a TikTok profile (CUSTOMIZED_USER). */
@@ -272,29 +283,13 @@ class TikTokAdsService {
 
   async getAds(accessToken: string, advertiserId: string): Promise<TikTokAd[]> {
     const rows = await this.getAll<Record<string, unknown>>("/ad/get/", { advertiser_id: advertiserId }, accessToken);
-    return rows
-      .map((a): TikTokAd | null => {
-        const ad_id = str(a.ad_id);
-        const adgroup_id = str(a.adgroup_id);
-        const campaign_id = str(a.campaign_id);
-        if (!ad_id || !adgroup_id || !campaign_id) return null;
-        return {
-          ad_id,
-          adgroup_id,
-          campaign_id,
-          ad_name: str(a.ad_name),
-          operation_status: str(a.operation_status),
-          secondary_status: str(a.secondary_status),
-          ad_format: str(a.ad_format),
-          ad_text: str(a.ad_text),
-          call_to_action: str(a.call_to_action),
-          landing_page_url: str(a.landing_page_url),
-          display_name: str(a.display_name),
-          video_id: str(a.video_id),
-          image_ids: Array.isArray(a.image_ids) ? a.image_ids.map(String).filter(Boolean) : [],
-        };
-      })
-      .filter((a): a is TikTokAd => a !== null);
+    return rows.map(adOf).filter((a): a is TikTokAd => a !== null);
+  }
+
+  /** The ads in one ad group, with the name and logo (identity) each runs as. */
+  async getAdsOfAdGroup(accessToken: string, advertiserId: string, adgroupId: string): Promise<TikTokAd[]> {
+    const rows = await this.getAll<Record<string, unknown>>("/ad/get/", { advertiser_id: advertiserId, filtering: JSON.stringify({ adgroup_ids: [adgroupId] }) }, accessToken);
+    return rows.map(adOf).filter((a): a is TikTokAd => a !== null && a.adgroup_id === adgroupId);
   }
 
   /** Upgraded Smart+ campaigns keep their ad groups and ads behind /smart_plus/ (same ids, nested ad fields). */
@@ -484,6 +479,11 @@ class TikTokAdsService {
     });
     const row = (res.data?.list ?? []).find((g) => str(g.adgroup_id) === adgroupId);
     return row ? adGroupOf(row) : null;
+  }
+
+  /** Who an ad group reaches (a saved audience, or Undo): locations, age groups and gender. */
+  async setAdGroupTargeting(accessToken: string, advertiserId: string, adgroupId: string, t: { location_ids: string[]; age_groups: string[]; gender: string }): Promise<void> {
+    await this.post("/adgroup/update/", accessToken, { advertiser_id: advertiserId, adgroup_id: adgroupId, ...t });
   }
 
   /** An ad group's delivery hours (smart hours): the 336-character dayparting string. */
@@ -794,6 +794,32 @@ function uniqueName(name: string, fallback: string): string {
   return `${base} ${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
 }
 
+/** An ad row from /ad/get/. */
+function adOf(a: Record<string, unknown>): TikTokAd | null {
+  const ad_id = str(a.ad_id);
+  const adgroup_id = str(a.adgroup_id);
+  const campaign_id = str(a.campaign_id);
+  if (!ad_id || !adgroup_id || !campaign_id) return null;
+  return {
+    ad_id,
+    adgroup_id,
+    campaign_id,
+    ad_name: str(a.ad_name),
+    operation_status: str(a.operation_status),
+    secondary_status: str(a.secondary_status),
+    ad_format: str(a.ad_format),
+    ad_text: str(a.ad_text),
+    call_to_action: str(a.call_to_action),
+    landing_page_url: str(a.landing_page_url),
+    display_name: str(a.display_name),
+    video_id: str(a.video_id),
+    image_ids: Array.isArray(a.image_ids) ? a.image_ids.map(String).filter(Boolean) : [],
+    identity_id: str(a.identity_id),
+    identity_type: str(a.identity_type),
+    tiktok_item_id: str(a.tiktok_item_id),
+  };
+}
+
 /** A video row from an upload or /file/video/ad/info/. */
 function videoOf(v: Record<string, unknown> | undefined): TikTokVideo | null {
   const id = v ? str(v.video_id) : undefined;
@@ -805,6 +831,7 @@ function videoOf(v: Record<string, unknown> | undefined): TikTokVideo | null {
     height: num(v.height) ?? null,
     duration: num(v.duration) ?? null,
     name: str(v.file_name) ?? null,
+    previewUrl: str(v.preview_url) ?? null,
   };
 }
 
@@ -832,6 +859,9 @@ function adGroupOf(g: Record<string, unknown>): TikTokAdGroup | null {
     schedule_start_time: str(g.schedule_start_time),
     schedule_end_time: str(g.schedule_end_time),
     schedule_type: str(g.schedule_type),
+    location_ids: Array.isArray(g.location_ids) ? g.location_ids.map((x) => String(x)) : undefined,
+    age_groups: Array.isArray(g.age_groups) ? g.age_groups.filter((x): x is string => typeof x === "string") : undefined,
+    gender: str(g.gender),
   };
 }
 

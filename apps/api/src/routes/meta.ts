@@ -11,6 +11,8 @@ import { isMetaError, friendlyMetaError } from "../lib/meta-errors";
 import { recheckMetaHealth, stageConnection } from "../services/connections.service";
 import { metaPublishPreflight, parseDestination } from "../services/meta-publish.service";
 import { verifyOAuthState } from "../lib/oauth-state";
+import { getAccess } from "../lib/access";
+import { ensureMetaVideo, LibraryVideoError } from "../services/library-video.service";
 
 const router = Router();
 
@@ -738,6 +740,45 @@ router.post(
         file.mimetype
       );
       res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /meta/videos/from-library { creativeId, adAccountId? } — a library
+ * video for a Meta ad. One stored on TikTok is copied to this Meta account
+ * (by link) and remembered, so it's copied once. Returns `{ videoId }`;
+ * Meta processes a new copy for a minute or two (poll /meta/video-status).
+ */
+router.post(
+  "/videos/from-library",
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const ctx = await resolveMetaContext(req);
+      if ("error" in ctx) return res.status(ctx.status).json({ error: ctx.error });
+      const creativeId = typeof req.body?.creativeId === "string" ? req.body.creativeId : "";
+      const lib = creativeId
+        ? await prisma.creative.findFirst({ where: { id: creativeId, workspaceId: ctx.workspaceId, type: "VIDEO" }, select: { id: true, name: true, content: true, clientId: true, workspaceId: true } })
+        : null;
+      // A member limited to some clients only sees theirs and the shared ones.
+      const allowed = (await getAccess(req))?.clientIds ?? null;
+      if (!lib || (allowed && lib.clientId && !allowed.includes(lib.clientId))) {
+        return res.status(404).json({ error: "That video isn't in your creative library." });
+      }
+      try {
+        const v = await ensureMetaVideo(ctx.token, ctx.accountId, lib);
+        res.json({ videoId: v.videoId, copied: v.copied });
+      } catch (err) {
+        if (err instanceof LibraryVideoError) return res.status(err.status).json({ error: err.message });
+        // The TikTok link is signed: it never reaches the log or the answer.
+        const noLinks = (s: string) => s.replace(/https?:\/\/\S+/gi, "[link]").slice(0, 300);
+        const said = noLinks(isMetaError(err) ? friendlyMetaError(err).message : "Meta couldn't take this video.");
+        console.error(`[meta/videos/from-library] failed: ${noLinks(err instanceof Error ? err.message : String(err))}`);
+        res.status(502).json({ error: `Couldn't copy the video to Meta: ${said}` });
+      }
     } catch (err) {
       next(err);
     }

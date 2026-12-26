@@ -248,7 +248,8 @@ export async function onCreativeDeleted(workspaceId: string, content: unknown) {
       return;
     }
   }
-  if (typeof c.assetId === "string") await deleteAssets({ id: { in: [c.assetId] } });
+  const files = [c.assetId, c.posterAssetId].filter((id): id is string => typeof id === "string");
+  if (files.length) await deleteAssets({ id: { in: files }, workspaceId });
 }
 
 const DAY = 86_400_000;
@@ -282,9 +283,21 @@ export async function cleanupDesigns(now = new Date()) {
     const unused = ids.filter((id) => !text.includes(`asset:${id}`));
     if (unused.length) uploads += await deleteAssets({ id: { in: unused } });
   }
+  const posters = await cleanupPosters(now).catch((err) => (console.error("[designs] poster cleanup:", err instanceof Error ? err.message : err), 0));
   const brandFiles = await cleanupBrandFiles(now).catch((err) => (console.error("[designs] brand file cleanup:", err instanceof Error ? err.message : err), 0));
-  if (stale.length || uploads || brandFiles) console.log(`[designs] cleanup: ${stale.length} unsaved design(s), ${uploads} unused upload(s), ${brandFiles} orphaned brand file(s)`);
-  return { designs: stale.length, uploads, brandFiles };
+  if (stale.length || uploads || brandFiles || posters) console.log(`[designs] cleanup: ${stale.length} unsaved design(s), ${uploads} unused upload(s), ${brandFiles} orphaned brand file(s), ${posters} unused poster(s)`);
+  return { designs: stale.length, uploads, brandFiles, posters };
+}
+
+/** Video posters (library videos stored on TikTok) older than a day that no creative uses: the upload was abandoned. */
+export async function cleanupPosters(now = new Date()) {
+  const old = await prisma.asset.findMany({ where: { kind: "poster", createdAt: { lt: new Date(now.getTime() - ABANDONED_AFTER_MS) } }, select: { id: true, workspaceId: true }, take: 200 });
+  const unused: string[] = [];
+  for (const a of old) {
+    const used = await prisma.creative.count({ where: { workspaceId: a.workspaceId, content: { path: ["posterAssetId"], equals: a.id } } });
+    if (!used) unused.push(a.id);
+  }
+  return unused.length ? deleteAssets({ id: { in: unused } }) : 0;
 }
 
 let cleanupHandle: NodeJS.Timeout | null = null;
@@ -301,6 +314,11 @@ export function withAssetUrls<T extends { content: Prisma.JsonValue }>(base: str
     if (isObj(c) && typeof c.assetId === "string") {
       const url = assetUrl(base, c.assetId);
       (c as Json).imageUrl = url;
+      (c as Json).url = url;
+    } else if (isObj(c) && typeof c.posterAssetId === "string") {
+      // A video stored on TikTok: its poster frame is kept in file storage.
+      const url = assetUrl(base, c.posterAssetId);
+      (c as Json).thumbnailUrl = url;
       (c as Json).url = url;
     }
   }

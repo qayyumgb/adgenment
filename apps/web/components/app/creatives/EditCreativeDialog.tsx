@@ -8,6 +8,7 @@ import { useApiClient } from "@/lib/api";
 import { Button, Dialog } from "@/components/app/ui";
 import { VideoThumbnailPlayer } from "@/components/app/creatives/VideoThumbnailPlayer";
 import { CarouselCardsEditor, CarouselDetailList } from "./CarouselCardsEditor";
+import { uploadLibraryVideo, videoTargets } from "./libraryVideo";
 import { ACCEPTED_IMAGE_TYPES, ACCEPTED_VIDEO_TYPES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, cardId, readVideoMetadata, type CarouselCardDraft, type CreativeView as Creative, headlineToName, pickFirst } from "./media";
 
 
@@ -45,6 +46,7 @@ export function EditCreativeDialog({
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPct, setVideoPct] = useState(0);
   const [videoPhase, setVideoPhase] = useState<"upload" | "processing" | null>(null);
+  const [videoDest, setVideoDest] = useState<"Meta" | "TikTok">("Meta");
   // Carousel editing state — only used when creative.type === "CAROUSEL".
   // Initialized from rawContent.cards on open; each saved card becomes a
   // `CarouselCardDraft` with savedImageUrl/Hash so the editor can render
@@ -234,38 +236,17 @@ export function EditCreativeDialog({
         nextContent.url = (out[0]?.url as string) ?? nextContent.url;
       }
 
-      // Video replacement — upload to /advideos, then poll transcode.
-      // Same shape as UploadCreativeModal: persist videoId + thumbnailUrl,
-      // with `url` pointing at the thumbnail for the in-app preview.
+      // Video replacement: to Meta when a Meta account is connected, else to
+      // TikTok. The old video's ids and poster go, so nothing points at it.
       if (videoFile) {
-        setVideoPhase("upload");
-        setVideoPct(0);
-        const uploaded = await api.uploadMetaVideo(videoFile, {
-          onProgress: (pct) => setVideoPct(pct),
+        const targets = videoTargets(await api.getAdAccounts().catch(() => []));
+        setVideoDest(targets.meta ? "Meta" : "TikTok");
+        const fresh = await uploadLibraryVideo(api, videoFile, !targets.meta && targets.tiktok ? { platform: "TIKTOK", adAccount: targets.tiktok } : { platform: "META" }, {
+          phase: setVideoPhase,
+          progress: setVideoPct,
         });
-        setVideoPhase("processing");
-        let newThumb: string | null = null;
-        const startedAt = Date.now();
-        const maxMs = 3 * 60 * 1000;
-        while (true) {
-          const probe = await api.getMetaVideoStatus(uploaded.id);
-          if (probe.status === "ready") {
-            newThumb = probe.thumbnailUrl;
-            break;
-          }
-          if (probe.status === "error") {
-            throw new Error("Meta failed to transcode the new video");
-          }
-          if (Date.now() - startedAt > maxMs) {
-            throw new Error(
-              "Video still processing — try again in a minute or use a smaller file"
-            );
-          }
-          await new Promise((r) => setTimeout(r, 3000));
-        }
-        nextContent.videoId = uploaded.id;
-        nextContent.thumbnailUrl = newThumb ?? undefined;
-        nextContent.url = newThumb ?? nextContent.url;
+        for (const k of ["videoId", "tiktok", "posterAssetId", "thumbnailUrl", "videoUrl", "videoWidth", "videoHeight", "videoDurationSec", "videoOrientation"]) delete nextContent[k];
+        nextContent = { ...nextContent, ...fresh };
         setVideoPhase(null);
       }
       // Reorder each array so the picked variant lands at index [0] —
@@ -501,7 +482,9 @@ export function EditCreativeDialog({
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-brand" />
                     {videoPhase === "upload"
                       ? `Uploading replacement… ${videoPct}%`
-                      : "Meta is processing the new video…"}
+                      : videoDest === "TikTok"
+                        ? "Saving the new video and its poster…"
+                        : "Meta is processing the new video…"}
                   </div>
                   <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-3">
                     <div

@@ -50,7 +50,10 @@ import type { Access } from "../lib/access";
 import { audienceLine } from "../lib/targeting";
 import { internalRequest } from "../lib/internal-request";
 import { aiService } from "./ai.service";
-import { budgetBlocker, datesAdSet, ownStatus, platformName, statusBlocker, type CampaignWithAccount } from "./campaign-actions.service";
+import { budgetBlocker, datesAdSet, isSmartPlus, ownStatus, platformName, statusBlocker, tiktokAudienceTarget, type CampaignWithAccount } from "./campaign-actions.service";
+import { tiktokBaseAd, tiktokCreativeProblem } from "./tiktok-library-ad.service";
+import { metaVideoIdOf, onTikTok as videoOnTikTok, tiktokVideosOf } from "./library-video.service";
+import { tiktokFromAudience, tiktokTargetingLine } from "../lib/tiktok-audience";
 import { cancel as withdrawApproval, decide as decideApproval, holdReason, requestCommandApproval } from "./approvals.service";
 import { approvalContext } from "../lib/approval-context";
 import { CREDIT_COST, CreditsError, chargeCredits, requireCredits } from "./credits.service";
@@ -60,6 +63,10 @@ import { metaPublishPreflight } from "./meta-publish.service";
 import { baseAdFor, baseAdNote, carouselCards, libraryMediaProblem, libraryPublishMedia } from "./library-ad.service";
 import { zonedInstant } from "../lib/schedule-time";
 import { enqueue } from "../lib/jobs";
+
+const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+/** "PK" → "Pakistan" (the code itself if unknown). */
+const countryName = (code: string) => { try { return regionNames.of(code) ?? code; } catch { return code; } };
 
 const DAY = 86_400_000;
 const MAX_TEXT = 500;
@@ -1021,7 +1028,7 @@ async function buildItems(access: Access, actions: PlanAction[], ctx: Ctx, clien
       const pick = (r: Row): CommandOption => ({ label: r.name, id: r.id, kind, platform: null });
       if (found.length > 1) return { row: null, ask: { question: `Several ${kind}s match “${name}”. Which one do you mean?`, options: found.slice(0, MAX_OPTIONS).map(pick) } };
       // Nothing by that name: offer to make it, with a few that could do instead.
-      const usable = rows.filter((r) => (!forClient || !r.clientId || r.clientId === forClient) && (kind === "audience" ? (r as LibAudience).platforms.includes("META") : !libraryMediaProblem(r as LibCreative, base)));
+      const usable = rows.filter((r) => (!forClient || !r.clientId || r.clientId === forClient) && (kind === "audience" ? (r as LibAudience).platforms.some((p) => p === "META" || p === "TIKTOK") : !libraryMediaProblem(r as LibCreative, base)));
       return {
         row: null,
         ask: {
@@ -1097,8 +1104,16 @@ async function buildItems(access: Access, actions: PlanAction[], ctx: Ctx, clien
 async function libChoices(access: Access, clientId: string | null, c: Loaded, kind: "creative" | "audience", base: string | null = null): Promise<CommandOption[]> {
   const where = libWhere(access, clientId, c.adAccount.clientId);
   if (kind === "creative") {
-    const rows = await prisma.creative.findMany({ where, orderBy: { createdAt: "desc" }, take: 30 });
-    return rows.filter((x) => !libraryMediaProblem(x, base)).slice(0, MAX_OPTIONS).map((x) => ({ label: x.name, id: x.id, kind: "creative", platform: null }));
+    // TikTok runs videos only.
+    const rows = await prisma.creative.findMany({ where: c.platform === "TIKTOK" ? { ...where, type: "VIDEO" } : where, orderBy: { createdAt: "desc" }, take: 30 });
+    return rows.filter((x) => !(c.platform === "TIKTOK" ? tiktokCreativeProblem(x) : libraryMediaProblem(x, base))).slice(0, MAX_OPTIONS).map((x) => ({ label: x.name, id: x.id, kind: "creative", platform: null }));
+  }
+  if (c.platform === "TIKTOK") {
+    // Audiences made for TikTok first, then Meta ones whose countries TikTok can use.
+    const rows = await prisma.audience.findMany({ where: { ...where, platforms: { hasSome: ["TIKTOK", "META"] } }, orderBy: { updatedAt: "desc" }, take: 40 });
+    const fit = rows.filter((x) => tiktokFromAudience(x.targeting).targeting.locationIds.length > 0);
+    fit.sort((a, b) => Number(b.platforms.includes("TIKTOK")) - Number(a.platforms.includes("TIKTOK")));
+    return fit.slice(0, MAX_OPTIONS).map((x) => ({ label: x.name, id: x.id, kind: "audience", platform: null }));
   }
   const rows = await prisma.audience.findMany({ where: { ...where, platforms: { has: "META" } }, orderBy: { updatedAt: "desc" }, take: MAX_OPTIONS });
   return rows.map((x) => ({ label: x.name, id: x.id, kind: "audience", platform: null }));
@@ -1215,8 +1230,36 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
   } else if (a.type === "attach_creative") {
     if (!r.creative) return { ask: { question: `Which creative should be added to ${c.name}? Pick one, type @ to search, or create one with AI.`, options: await libChoices(access, clientId, c, "creative", base), create: libOffer("creative", a, c) } };
     const lib = r.creative;
-    if (c.platform !== "META") block("Advertix can add ads on Meta only for now.");
-    if (lib) {
+    if (c.platform !== "META" && c.platform !== "TIKTOK") block("Advertix can add ads on Meta and TikTok only for now.");
+    if (lib && c.platform === "TIKTOK") {
+      // TikTok: a library video as a new ad in the campaign's ad group.
+      block(clientMismatch(lib, c));
+      it.title = `Add “${lib.name}” to ${c.name}`;
+      it.lines.push(`Creative: ${lib.name} (${lib.type.toLowerCase()})`);
+      block(tiktokCreativeProblem(lib));
+      if (draft) block("For a TikTok draft, pick the video in the campaign wizard when you publish it.");
+      else {
+        block(statusBlocker(cwa));
+        if (isSmartPlus(cwa)) block("Smart+ campaigns pick their own creatives. Add videos in TikTok Ads Manager.");
+        else {
+          const group = await datesAdSet(cwa, "ads");
+          if ("blocker" in group) block(group.blocker);
+          else {
+            const found = await tiktokBaseAd(c.id, group.adSetId);
+            if ("problem" in found) block(found.problem);
+            else {
+              const cur = found.ad;
+              it.lines.push(`New video ad with the same text${cur.linkUrl ? ", link and button" : ""} and name as the current one${cur.body ? `: “${short(cur.body, 90)}”` : ""}`);
+              if (cur.linkUrl) it.lines.push(`Opens: ${cur.linkUrl}`);
+              it.notes.push(cur.status === "ACTIVE" && c.status === "ACTIVE" ? "It starts showing once TikTok approves it, sharing the ad group's budget." : "It stays paused like the current ad.");
+            }
+          }
+        }
+        if (lib.type === "VIDEO" && !tiktokVideosOf(lib.content)[cwa.adAccount.accountId]) it.notes.push("Advertix copies the video into this TikTok account first, which can take a minute.");
+      }
+      it.after = { creativeId: lib.id };
+      it.call = { method: "POST", path: `/campaigns/${c.id}/ads`, body: { creativeId: lib.id } };
+    } else if (lib) {
       block(clientMismatch(lib, c));
       it.title = `Add “${lib.name}” to ${c.name}`;
       it.lines.push(`Creative: ${lib.name} (${lib.type.toLowerCase()})`);
@@ -1249,6 +1292,7 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
             it.lines.push(`New ad with the same text, link and button as the current one${base.body ? `: “${short(base.body, 90)}”` : ""}`);
             it.lines.push(`Opens: ${base.linkUrl}`);
           }
+          if (lib.type === "VIDEO" && !metaVideoIdOf(lib.content) && videoOnTikTok(lib.content)) it.notes.push("The video is stored on TikTok: Advertix copies it to Meta first, which can take a minute or two.");
           if (base?.linkUrl) {
             it.notes.push(base.status === "ACTIVE" && c.status === "ACTIVE" ? "It starts showing once Meta approves it, sharing the campaign's budget." : "It stays paused like the current ad.");
             const state = baseAdNote(base);
@@ -1262,10 +1306,32 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
   } else if (a.type === "set_audience") {
     if (!r.audience) return { ask: { question: `Which saved audience should ${c.name} reach? Pick one, type # to search, or create one with AI.`, options: await libChoices(access, clientId, c, "audience"), create: libOffer("audience", a, c) } };
     const au = r.audience;
-    if (au) {
+    if (au && c.platform === "TIKTOK") {
+      // TikTok: the audience's countries, ages and gender go to the campaign's one ad group.
+      block(clientMismatch(au, c));
+      const m = tiktokFromAudience(au.targeting);
+      it.title = `Change audience of ${c.name}`;
+      it.lines.push(`Audience: ${c.audience?.name ?? (draft ? "none" : "its current targeting")} → ${au.name}`);
+      it.lines.push(`On TikTok: ${tiktokTargetingLine(m.targeting, countryName)}`);
+      if (m.unknownCountries.length) block(`Advertix can't target ${m.unknownCountries.map(countryName).join(", ")} on TikTok yet.`);
+      if (!m.targeting.locationIds.length) block(`“${au.name}” has no country TikTok can use. Add a country to it first.`);
+      if (m.leftOut.length) it.notes.push(`TikTok doesn't use its ${m.leftOut.join(", ")}: those stay on Meta.`);
+      let current: Prisma.JsonValue | null = c.targeting;
+      if (!draft) {
+        block(statusBlocker(cwa));
+        const g = await tiktokAudienceTarget(cwa);
+        if ("blocker" in g) block(g.blocker);
+        else if (current === null) current = (await prisma.adSet.findFirst({ where: { campaignId: c.id, externalId: g.adSetId }, select: { targeting: true } }))?.targeting ?? null;
+        it.notes.push("Replaces who sees its ads on TikTok. TikTok re-learns after an audience change, so results can wobble for a few days.");
+      } else it.notes.push(draftNote);
+      if (!it.problems.length && c.audienceId === au.id && JSON.stringify(current) === JSON.stringify(m.targeting)) return skip(`It already uses “${au.name}”.`);
+      it.before = { audienceId: c.audienceId, targeting: current };
+      it.after = { audienceId: au.id };
+      it.call = { method: "PUT", path: `/campaigns/${c.id}`, body: { audienceId: au.id, targeting: au.targeting } };
+    } else if (au) {
       block(clientMismatch(au, c));
       if (!au.platforms.includes("META")) block(`“${au.name}” isn't a Meta audience.`);
-      if (c.platform !== "META") block("Advertix can change audiences on Meta only for now.");
+      if (c.platform !== "META") block("Advertix can change audiences on Meta and TikTok only for now.");
       it.title = `Change audience of ${c.name}`;
       it.lines.push(`Audience: ${c.audience?.name ?? (draft ? "none" : "its current targeting")} → ${au.name}`);
       const line = audienceLine(au.targeting);
@@ -1685,7 +1751,7 @@ async function runItem(workspaceId: string, user: User, it: CommandItem, approva
     console.error("[command] run failed", err instanceof Error ? err.message : err);
     r = { status: 500, body: { error: "Something went wrong running this change. Nothing was changed." } };
   }
-  const b = (r.body ?? {}) as { error?: unknown; pendingApproval?: boolean; approval?: { id?: string }; id?: unknown; name?: unknown; adId?: unknown; draft?: unknown };
+  const b = (r.body ?? {}) as { error?: unknown; pendingApproval?: boolean; approval?: { id?: string }; id?: unknown; name?: unknown; adId?: unknown; draft?: unknown; notes?: unknown };
   const finishedAt = new Date().toISOString();
   if (r.status === 202 && b.pendingApproval) return { ...it, status: "waiting", error: null, approvalId: b.approval?.id ?? null, finishedAt };
   if (r.status >= 200 && r.status < 300) {
@@ -1705,6 +1771,8 @@ async function runItem(workspaceId: string, user: User, it: CommandItem, approva
     if (it.type === "attach_creative") done.after = { ...it.after, ...(typeof b.adId === "string" ? { adId: b.adId } : {}), ...(b.draft === true ? { draft: true } : {}) };
     // Linked to a draft: no ad exists until it's launched (the page offers Launch for the command).
     if (it.type === "attach_creative" && b.draft === true) done.notes = [...it.notes, "Linked to the draft. It becomes the ad when you launch it."];
+    // What TikTok used that the preview couldn't know (the name and logo, the text).
+    if (it.type === "attach_creative" && Array.isArray(b.notes)) done.notes = [...it.notes, ...(b.notes as unknown[]).filter((n): n is string => typeof n === "string").slice(0, 3)];
     return done;
   }
   const message = typeof b.error === "string" && b.error ? b.error : "The platform didn't accept this change. Nothing was changed.";

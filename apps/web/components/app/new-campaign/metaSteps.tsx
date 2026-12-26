@@ -625,7 +625,8 @@ function LoadSavedAudience({
   patch: (u: Partial<WizardState>) => void;
 }) {
   const q = useApi((c) => c.getAudiences({ limit: "100" }), []);
-  const audiences = q.data?.audiences ?? [];
+  // TikTok-only audiences aren't offered here.
+  const audiences = (q.data?.audiences ?? []).filter((a) => a.platforms.includes("META"));
   if (q.loading || audiences.length === 0) return null;
   return (
     <div className="rounded-xl border border-brand/20 bg-brand-soft p-3">
@@ -944,6 +945,21 @@ export function Step5Creative({
 }) {
   const api = useApiClient();
   const fileRef = useRef<HTMLInputElement | null>(null);
+  // A library video stored on TikTok is copied to Meta when picked.
+  const [copying, setCopying] = useState<string | null>(null);
+  const picked = useRef<string | null>(null);
+  async function copyToMeta(c: Creative) {
+    setCopying(c.name);
+    try {
+      const r = await api.metaVideoFromLibrary(c.id, adAccountId);
+      // Still the one picked: use Meta's copy (publishing waits while Meta processes it).
+      if (picked.current === c.id) patch({ videoId: r.videoId });
+    } catch (err) {
+      if (picked.current === c.id) toast.error(err instanceof Error ? err.message : "Couldn't copy the video to Meta.");
+    } finally {
+      setCopying(null);
+    }
+  }
 
   // "https://" is the seeded placeholder, so don't flag it as an error before
   // the user has typed anything real — only complain once they've engaged.
@@ -993,6 +1009,7 @@ export function Step5Creative({
   // Fill the form from a library creative: its asset and its copy (a single
   // click behaves like "fill the form from this preset").
   function pickCreative(c: Creative) {
+    picked.current = c.id;
     const copyPatch = extractCopyFields(c);
     // The link it ran with, unless the user already typed one.
     const link = extractLinkUrl(c);
@@ -1031,6 +1048,7 @@ export function Step5Creative({
         ...copyPatch,
         ...linkPatch,
       });
+      if (!v.videoId && videoOnTikTok(c.content)) void copyToMeta(c);
     } else {
       patch({
         libraryCreativeId: c.id,
@@ -1301,6 +1319,13 @@ export function Step5Creative({
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+
+          {copying && (
+            <div className="mt-3 flex items-center gap-2 rounded-xl border border-line bg-surface-2 p-3 text-xs text-ink-2">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-brand" />
+              Copying “{copying}” from TikTok to Meta. It takes a moment; Meta then processes it before the ad goes out.
             </div>
           )}
 
@@ -2141,6 +2166,13 @@ function extractCarouselCards(c: Creative): Array<{
     .filter((card): card is NonNullable<typeof card> => card !== null);
 }
 
+/** A library video stored on TikTok (and not on Meta yet). */
+export function videoOnTikTok(content: unknown): boolean {
+  if (!content || typeof content !== "object") return false;
+  const o = content as Record<string, unknown>;
+  return typeof o.videoId !== "string" && Boolean(o.tiktok) && typeof o.tiktok === "object" && Object.keys(o.tiktok as object).length > 0;
+}
+
 function extractVideoFields(c: Creative): {
   videoId: string | null;
   videoUrl: string | null;
@@ -2167,15 +2199,17 @@ function extractVideoFields(c: Creative): {
   // this the pasted video counted as "no asset" and couldn't be published.
   const videoId = typeof obj.videoId === "string" ? obj.videoId : null;
   const url = typeof obj.url === "string" ? obj.url : null;
+  // A third shape: stored on TikTok, `url` is its poster (copied to Meta when picked).
+  const poster = Boolean(videoId) || videoOnTikTok(obj);
   const thumb =
     typeof obj.thumbnailUrl === "string"
       ? obj.thumbnailUrl
-      : videoId
+      : poster
         ? url
         : null;
   return {
     videoId,
-    videoUrl: typeof obj.videoUrl === "string" ? obj.videoUrl : !videoId ? url : null,
+    videoUrl: typeof obj.videoUrl === "string" ? obj.videoUrl : !poster ? url : null,
     thumbnailUrl: thumb,
     videoWidth: typeof obj.videoWidth === "number" ? obj.videoWidth : null,
     videoHeight: typeof obj.videoHeight === "number" ? obj.videoHeight : null,

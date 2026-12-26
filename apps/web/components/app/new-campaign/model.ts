@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import { Eye, Heart, MousePointerClick, ShoppingBag, UserPlus } from "lucide-react";
-import type { AnalyticsOverview, Platform, TikTokIdentity, TikTokPost, TikTokPublishPayload, TikTokVideo } from "@/lib/api";
+import type { AnalyticsOverview, MetaTargetingSpec, Platform, TikTokIdentity, TikTokPost, TikTokPublishPayload, TikTokVideo } from "@/lib/api";
 import { initialState, isCreativeReady, validateAudience, type WizardState } from "@/components/app/new-campaign/metaSteps";
 import { autoPauseCheck, emptyAutoPause, type AutoPauseForm } from "@/components/app/campaign/AutoPauseFields";
 
@@ -78,6 +78,8 @@ export type TikTokDraft = {
   adText: string;
   callToAction: string;
   landingUrl: string;
+  /** The saved audience these countries, ages and gender came from (cleared when they're changed by hand). */
+  libraryAudienceId?: string | null;
 };
 
 export const emptyTikTok = (): TikTokDraft => ({
@@ -91,6 +93,7 @@ export const emptyTikTok = (): TikTokDraft => ({
   adText: "",
   callToAction: "LEARN_MORE",
   landingUrl: "",
+  libraryAudienceId: null,
 });
 
 /** TikTok's longest ad text. */
@@ -111,6 +114,19 @@ export function tiktokAudienceFromMeta(m: { countries: string[]; ageMin: number;
     countries: [...m.countries],
     ages: ages.length === TIKTOK_AGES.length ? [] : ages,
     gender: m.genders.length === 1 ? (m.genders[0] === 1 ? "MALE" : "FEMALE") : "ALL",
+  };
+}
+
+/** TikTok's countries, age groups and gender as a saved audience's targeting (ages become the range they cover; 65 = 65+). */
+export function metaSpecFromTikTok(t: Pick<TikTokDraft, "countries" | "ages" | "gender">): MetaTargetingSpec {
+  const bounds = t.ages.map((id) => id.replace("AGE_", "").split("_").map(Number));
+  const lo = bounds.length ? Math.min(...bounds.map((b) => b[0])) : 18;
+  const hi = bounds.length ? Math.min(65, Math.max(...bounds.map((b) => b[1]))) : 65;
+  return {
+    age_min: lo,
+    age_max: hi,
+    ...(t.gender === "ALL" ? {} : { genders: [t.gender === "MALE" ? 1 : 2] }),
+    geo_locations: { countries: [...t.countries] },
   };
 }
 

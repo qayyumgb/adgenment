@@ -11,6 +11,7 @@ import { metaService, type MetaCallToActionType } from "./meta.service";
 import { assetUrl } from "./assets.service";
 import { ActionError, type CampaignWithAccount } from "./campaign-actions.service";
 import { ensureImageOnAccount } from "./meta-publish.service";
+import { ensureMetaVideo, LibraryVideoError, metaVideoIdOf, onTikTok } from "./library-video.service";
 
 const str = (content: Record<string, unknown>, k: string) => (typeof content[k] === "string" && (content[k] as string).trim() ? (content[k] as string) : null);
 
@@ -34,8 +35,8 @@ export function libraryMediaProblem(lib: Pick<Creative, "name" | "type" | "conte
     return blank >= 0 ? `Card ${blank + 1} of “${lib.name}” has no image. Open it in Creatives and add one.` : null;
   }
   if (lib.type === "VIDEO") {
-    const id = str(content, "videoId");
-    return id && /^\d+$/.test(id) ? null : `“${lib.name}” isn't uploaded to Meta yet. Open it in Creatives and upload it first.`;
+    // Stored on TikTok: copied to Meta when it's used there.
+    return metaVideoIdOf(content) || onTikTok(content) ? null : `“${lib.name}” isn't uploaded yet. Open it in Creatives and upload the video file.`;
   }
   return str(content, "imageHash") || str(content, "imageUrl") || str(content, "url") || designImageUrl(content, base) ? null : `“${lib.name}” has no image. Pick an image or video creative.`;
 }
@@ -68,7 +69,10 @@ export function libraryPublishMedia(lib: Pick<Creative, "id" | "name" | "type" |
   const media: Record<string, string> = { libraryCreativeId: lib.id };
   if (problem || lib.type === "CAROUSEL") return { media, problem };
   if (lib.type === "VIDEO") {
-    media.videoId = str(content, "videoId")!;
+    // Without a Meta id (stored on TikTok), publishing copies it by the library id.
+    const id = metaVideoIdOf(content);
+    if (!id) return { media, problem };
+    media.videoId = id;
     const thumb = str(content, "thumbnailUrl");
     if (thumb) media.thumbnailUrl = thumb;
     return { media, problem };
@@ -99,7 +103,14 @@ export async function libraryMedia(token: string, accountId: string, lib: Creati
   const problem = lib.type === "CAROUSEL" ? `“${lib.name}” is a carousel. Pick an image or video creative.` : libraryMediaProblem(lib, base);
   if (problem) throw new ActionError(409, problem);
   const content = (lib.content ?? {}) as Record<string, unknown>;
-  if (lib.type === "VIDEO") return { videoId: str(content, "videoId")!, thumbnailUrl: str(content, "thumbnailUrl") ?? undefined };
+  if (lib.type === "VIDEO") {
+    // Stored on TikTok: copied to this Meta account once, then remembered.
+    const copy = await ensureMetaVideo(token, accountId, lib, { wait: true }).catch((err) => {
+      throw err instanceof LibraryVideoError ? new ActionError(err.status === 400 ? 409 : err.status, err.message) : err;
+    });
+    const poster = copy.copied ? await metaService.getVideoPoster(token, copy.videoId).catch(() => null) : null;
+    return { videoId: copy.videoId, thumbnailUrl: poster ?? str(content, "thumbnailUrl") ?? undefined };
+  }
   let imageHash = str(content, "imageHash") ?? undefined;
   const url = str(content, "imageUrl") ?? str(content, "url") ?? designImageUrl(content, base);
   if (!imageHash && url) imageHash = (await metaService.uploadImageFromUrl(token, accountId, url)).hash;

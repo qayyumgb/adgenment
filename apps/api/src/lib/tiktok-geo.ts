@@ -44,3 +44,7 @@ export function tiktokLocationIds(countries: string[]): string[] {
 
 /** Whether Advertix can target this country on TikTok. */
 export const tiktokCountryKnown = (code: string) => Boolean(GEONAMES[code.trim().toUpperCase()]);
+
+const BY_ID: Record<string, string> = Object.fromEntries(Object.entries(GEONAMES).map(([code, id]) => [id, code]));
+/** The country code for a TikTok location id, or null when it's not a country (a region or city). */
+export const tiktokCountryOf = (locationId: string): string | null => BY_ID[String(locationId)] ?? null;

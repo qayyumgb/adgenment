@@ -64,7 +64,7 @@ export async function compress(input: Buffer, quality = 90) {
 }
 
 /** Compress and store one image. */
-export async function createAsset(opts: { workspaceId: string; designId?: string | null; createdById?: string | null; kind: "upload" | "preview" | "export" | "brand"; input: Buffer; quality?: number }): Promise<Asset> {
+export async function createAsset(opts: { workspaceId: string; designId?: string | null; createdById?: string | null; kind: "upload" | "preview" | "export" | "brand" | "poster"; input: Buffer; quality?: number }): Promise<Asset> {
   if (opts.input.length > MAX_UPLOAD_BYTES) throw assetError(413, "Images can be up to 15 MB.");
   const { data, width, height } = await compress(opts.input, opts.quality ?? 90);
   const id = randomBytes(12).toString("hex");
@@ -113,7 +113,7 @@ export async function readAsset(id: string) {
 }
 
 /** Delete assets: files from R2 first, then the rows. */
-export async function deleteAssets(where: { id: { in: string[] } } | { designId: string }) {
+export async function deleteAssets(where: { id: { in: string[] }; workspaceId?: string } | { designId: string }) {
   const rows = await prisma.asset.findMany({ where, select: { id: true, key: true } });
   if (!rows.length) return 0;
   await deleteObjects(rows.map((r) => r.key));

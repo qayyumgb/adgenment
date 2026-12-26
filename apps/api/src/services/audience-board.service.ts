@@ -1,4 +1,4 @@
-import type { AudienceType } from "@prisma/client";
+import type { AudienceType, Platform } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { campaignClientWhere, ownedOrSharedWhere } from "../lib/clients";
 import { adResults, zero, type Totals } from "../lib/ad-metrics";
@@ -52,7 +52,7 @@ export type AudienceItem = {
   /** A Meta custom audience that can seed a lookalike (ready, big enough, not a lookalike itself). */
   canSeedLookalike: boolean;
   /** Library items: what the edit dialog needs. */
-  library: { type: AudienceType; targeting: unknown } | null;
+  library: { type: AudienceType; targeting: unknown; platforms: Platform[] } | null;
 };
 
 export type AudienceTip = {
@@ -196,7 +196,7 @@ export async function audienceBoard(workspaceId: string, clientId: string | null
       warnings: [],
       lookalikeOf: [],
       canSeedLookalike: false,
-      library: { type: a.type, targeting: a.targeting },
+      library: { type: a.type, targeting: a.targeting, platforms: a.platforms },
     });
   }
   const seededFrom = new Set(custom.flatMap((c) => c.lookalike?.originIds ?? []));
