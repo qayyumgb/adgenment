@@ -229,7 +229,7 @@ export function PlatformsStep({
       ? `This account's minimum is ${sym}${s.floor.toLocaleString()} a day.`
       : `This account's minimum is ${sym}${s.floor.toLocaleString()} in total${s.clockChange ? ` (${s.hours} hours: the clocks change during it)` : ""}.`
     : tiktokAbout && !tiktokLow
-      ? `TikTok needs about ${sym}${/[A-Za-z]$/.test(sym) ? " " : ""}${tiktokAbout.toLocaleString()} a day (US$20) or more.`
+      ? `TikTok's smallest ad group budget is about ${sym}${/[A-Za-z]$/.test(sym) ? " " : ""}${tiktokAbout.toLocaleString()} a day (US$20). Advertix puts this budget on the ad group.`
       : undefined;
   const goal = GOALS.find((g) => g.id === draft.goal);
   const meta = hasMeta(draft);
@@ -406,7 +406,7 @@ export function PlatformsStep({
               {tiktokLow && !budgetError && (
                 <span className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-warn">
                   <AlertTriangle size={13} className="mt-px shrink-0" />
-                  TikTok usually needs about {`${sym}${/[A-Za-z]$/.test(sym) ? " " : ""}${tiktokAbout!.toLocaleString()}`} a day (US$20) or more, so it may refuse this budget when you publish.
+                  TikTok&apos;s smallest ad group budget is about {`${sym}${/[A-Za-z]$/.test(sym) ? " " : ""}${tiktokAbout!.toLocaleString()}`} a day (US$20). Advertix puts this budget on the ad group, so TikTok may refuse it when you publish.
                 </span>
               )}
             </Field>

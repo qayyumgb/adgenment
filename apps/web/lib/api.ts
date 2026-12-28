@@ -1117,7 +1117,11 @@ export interface Campaign {
   pauseOnTrackingLoss?: boolean;
   /** Smart hours (C7). */
   smartHours?: boolean;
+  /** TikTok (detail only): its smallest daily budget where this campaign's budget sits; amount in the account's currency, null without a rate. */
+  tiktokBudgetFloor?: { level: "ad group" | "campaign"; usd: number; amount: number | null };
   targeting: unknown;
+  /** The saved audience picked for it (detail only); a Meta draft keeps its targeting there until publish. */
+  audience?: { id: string; name: string; targeting: unknown } | null;
   /** Range-level unique reach (last 30d) from Meta. NOT summed from daily
    *  metrics (reach is de-duplicated) — matches the figure Ads Manager shows. */
   reach?: number;

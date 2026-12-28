@@ -377,7 +377,7 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
             </div>
             {tiktokLow && (
               <span className="text-sm font-medium text-warn">
-                TikTok usually needs about {`${currencySymbol(account?.currency)}${/[A-Za-z]$/.test(currencySymbol(account?.currency)) ? " " : ""}${account!.tiktokMinDaily!.toLocaleString()}`} a day (US$20) or more, so it may refuse this budget when it&apos;s launched.
+                TikTok&apos;s smallest ad group budget is about {`${currencySymbol(account?.currency)}${/[A-Za-z]$/.test(currencySymbol(account?.currency)) ? " " : ""}${account!.tiktokMinDaily!.toLocaleString()}`} a day (US$20). Advertix puts this budget on the ad group, so TikTok may refuse it when it&apos;s launched.
               </span>
             )}
           </div>

@@ -32,6 +32,10 @@ export function SettingsTab({ campaign: c, onSaved, onDelete }: { campaign: Camp
   const readOnly = isReadOnlySync(c);
   const belowMin = budget <= 0 || (c.budgetType === "DAILY" && !!minDaily && minDaily > 0 && budget < minDaily);
   const sym = currencySymbol(c.adAccount?.currency);
+  const money = (v: number) => `${sym}${/[A-Za-z]$/.test(sym) ? " " : ""}${v.toLocaleString()}`;
+  // TikTok: its own minimum where the budget sits (ad group about $20, a campaign budget about $50). A warning; TikTok decides.
+  const floor = c.platform === "TIKTOK" && c.budgetType === "DAILY" ? c.tiktokBudgetFloor : undefined;
+  const tiktokLow = !!floor?.amount && budget > 0 && budget < floor.amount;
   // Dates (calendar days). Once a live campaign has started, its start can't move.
   const today = todayYmd();
   const savedStart = c.startDate?.slice(0, 10) ?? "";
@@ -108,6 +112,13 @@ export function SettingsTab({ campaign: c, onSaved, onDelete }: { campaign: Camp
           {belowMin && !readOnly && (
             <span className="text-xs font-medium text-neg">
               {budget <= 0 ? "Enter a budget above zero." : `Below this account’s minimum of ${sym}${(minDaily ?? 0).toLocaleString()} per day.`}
+            </span>
+          )}
+          {!belowMin && !readOnly && tiktokLow && floor?.amount && (
+            <span className="text-xs font-medium text-warn">
+              {floor.level === "campaign"
+                ? `This campaign's budget is on the campaign itself, where TikTok's smallest daily budget is about ${money(floor.amount)} (US$${floor.usd}), so TikTok may refuse it.`
+                : `TikTok's smallest ad group budget is about ${money(floor.amount)} a day (US$${floor.usd}), and this budget is on the ad group, so TikTok may refuse it.`}
             </span>
           )}
         </label>

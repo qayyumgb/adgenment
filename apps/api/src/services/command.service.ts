@@ -56,7 +56,7 @@ import { metaVideoIdOf, onTikTok as videoOnTikTok, tiktokVideosOf } from "./libr
 import { tiktokFromAudience, tiktokTargetingLine } from "../lib/tiktok-audience";
 import { decryptToken } from "../lib/crypto";
 import { tiktokService } from "./tiktok.service";
-import { TIKTOK_AD_TEXT_MAX, TIKTOK_CTAS, TIKTOK_MIN_DAILY_USD, TIKTOK_PIXEL_EVENTS, isSmartPlusObjective, tiktokMinDailyApprox, tiktokObjective } from "./tiktok-publish.service";
+import { TIKTOK_AD_TEXT_MAX, TIKTOK_CTAS, TIKTOK_MIN_DAILY_USD, TIKTOK_PIXEL_EVENTS, isSmartPlusObjective, tiktokBudgetFloor, tiktokFloorNote, tiktokMinDailyApprox, tiktokObjective } from "./tiktok-publish.service";
 import { cancel as withdrawApproval, decide as decideApproval, holdReason, requestCommandApproval } from "./approvals.service";
 import { approvalContext } from "../lib/approval-context";
 import { CREDIT_COST, CreditsError, chargeCredits, requireCredits } from "./credits.service";
@@ -1200,6 +1200,12 @@ async function itemFor(access: Access, r: Resolved, clientId: string | null, bas
           } else it.lines.push(`About ${money(next * 30.4, cur)} a month.`);
         }
         if (current > 0 && next >= current * 2) it.notes.push(`That's ${round2(next / current)}× the current budget.`);
+        if (c.platform === "TIKTOK" && !lifetime) {
+          const floor = await tiktokBudgetFloor(cwa);
+          const note = tiktokFloorNote(floor, next, (n) => money(n, cur));
+          if (note && (cur ?? "USD").toUpperCase() === "USD") block(`TikTok's smallest daily budget on the ${floor.level} is ${money(floor.usd, cur)}.`);
+          else if (note) it.notes.push(note);
+        }
         if (draft) it.notes.push(draftNote);
         if (!it.problems.length && Math.abs(next - current) < 0.01 && !later) return skip(`It's already ${money(current, cur)}${lifetime ? " in total" : " a day"}.`);
         it.before = { budget: current };
@@ -1912,7 +1918,8 @@ async function launchTikTokItems(access: Access, r: Resolved, c: Loaded, overlay
   else if (!lifetime && budget > 0 && (cur ?? "USD").toUpperCase() !== "USD") {
     // Outside USD TikTok's minimum is about $20 converted: a warning, since TikTok's own figure can be lower.
     const about = await tiktokMinDailyApprox(cur);
-    if (about && budget < about) it.notes.push(`TikTok usually needs about ${money(about, cur)} a day (US$20) or more, so it may refuse ${money(budget, cur)}.`);
+    const note = tiktokFloorNote({ level: "ad group", usd: TIKTOK_MIN_DAILY_USD, amount: about }, budget, (n) => money(n, cur));
+    if (note) it.notes.push(note);
   }
   if (lifetime && !endDay) it.problems.push("It has a total budget, so it needs an end date. Add one, like “until 15 Jan”.");
   if (startDay && startDay < today) it.problems.push(`Its start date (${niceDay(startDay)}) has passed. Give it a new one, or say “start today”.`);

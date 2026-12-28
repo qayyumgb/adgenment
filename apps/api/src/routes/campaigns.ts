@@ -16,7 +16,7 @@ import { changeLog } from "../services/change-log.service";
 import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
 import { metaEndTime, metaStartTime, tiktokSchedule } from "../lib/schedule-time";
-import { checkTikTokPublish, libraryVideoForPublish, publishToTikTok, saveTikTokPublish, TikTokPublishError, type TikTokPublishPayload } from "../services/tiktok-publish.service";
+import { checkTikTokPublish, libraryVideoForPublish, publishToTikTok, saveTikTokPublish, tiktokBudgetFloor, TikTokPublishError, type TikTokPublishPayload } from "../services/tiktok-publish.service";
 import { tiktokFromAudience } from "../lib/tiktok-audience";
 import { ensureMetaVideo, LibraryVideoError, onTikTok as libraryVideoOnTikTok } from "../services/library-video.service";
 import { ActionError, type CampaignWithAccount, canChange, datesAdSet, deleteOnTikTok, editOnTikTok, platformName, setTikTokAudience, setTikTokCampaignStatus, statusBlocker, tiktokAudienceTarget } from "../services/campaign-actions.service";
@@ -439,6 +439,8 @@ router.get("/:id", async (req: Request, res: Response, next: NextFunction) => {
         adAccount: { select: AD_ACCOUNT_PUBLIC_SELECT },
         metrics: { orderBy: { date: "desc" }, take: 30 },
         hoursWindow: { select: { from: true, to: true, pausedAt: true } },
+        // A draft's saved audience (its targeting is applied at publish), for the details card.
+        audience: { select: { id: true, name: true, targeting: true } },
       },
     });
     if (!campaign) {
@@ -459,6 +461,8 @@ router.get("/:id", async (req: Request, res: Response, next: NextFunction) => {
     res.json({
       ...rest,
       hoursOff: hoursOffOf({ status: campaign.status, hoursWindow }),
+      // TikTok's smallest daily budget where this campaign's budget sits (ad group ~$20, campaign ~$50).
+      ...(campaign.platform === "TIKTOK" ? { tiktokBudgetFloor: await tiktokBudgetFloor(campaign) } : {}),
       totals: {
         spend: Number(agg._sum.spend ?? 0),
         impressions: agg._sum.impressions ?? 0,

@@ -59,6 +59,16 @@ const host = (url: string | null | undefined) => {
   }
 };
 
+/** Who a draft reaches: its own targeting, else the saved audience picked for it. */
+function draftWho(c: Campaign, tt: TikTokSaved): string | null {
+  if (c.platform === "TIKTOK") return tiktokWho(tt);
+  const own = c.targeting ? metaWho(c.targeting as MetaTargetingSpec) : null;
+  if (own) return own;
+  if (!c.audience) return null;
+  const spec = c.audience.targeting ? metaWho(c.audience.targeting as MetaTargetingSpec) : null;
+  return spec ? `${c.audience.name}: ${spec}` : c.audience.name;
+}
+
 /** "Women 25–44 · Pakistan, Lahore · Interests: Shoes, Fashion". */
 function metaWho(t: MetaTargetingSpec & { flexible_spec?: Array<{ interests?: Array<{ id: string; name?: string }> }> }): string | null {
   const geo = t.geo_locations ?? {};
@@ -159,7 +169,7 @@ export function DetailsCard({ campaign: c, structure, clientName }: { campaign: 
   // Who it reaches.
   const who: string[] = sets.length
     ? sets.filter((s) => s.audience).map((s) => (sets.length > 1 ? `${s.name}: ${s.audience}` : s.audience))
-    : [c.platform === "TIKTOK" ? tiktokWho(tt) : metaWho((c.targeting ?? {}) as MetaTargetingSpec)].filter((x): x is string => !!x);
+    : [draftWho(c, tt)].filter((x): x is string => !!x);
 
   // The ad.
   const top: CampaignAd | undefined = ads[0];
@@ -273,7 +283,7 @@ export function DraftChecklist({ campaign: c }: { campaign: Campaign }) {
   const min = c.adAccount?.minDailyBudget ?? null;
   const tt = (c.platform === "TIKTOK" ? (c.targeting ?? {}) : {}) as TikTokSaved;
   const saved = tt.publishDraft;
-  const who = c.platform === "TIKTOK" ? tiktokWho(tt) : metaWho((c.targeting ?? {}) as MetaTargetingSpec);
+  const who = draftWho(c, tt);
   const money = (n: number) => fmtMoney(n, c.adAccount?.currency ?? null, { whole: true });
 
   const checks: CheckItem[] = [

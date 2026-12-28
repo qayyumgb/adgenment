@@ -32,8 +32,8 @@ function resultOf(s: CampaignAdSet, objective: string | null | undefined) {
 const roasText = (v: number | null) => (v === null ? "—" : `${v.toFixed(2)}x`);
 
 function budgetText(s: CampaignAdSet, currency: string | null, campaignBudget: boolean) {
-  if (s.dailyBudget !== null) return `${fmtMoney(s.dailyBudget, currency, { whole: Number.isInteger(s.dailyBudget) || s.dailyBudget >= 1000 })}/day`;
-  if (s.lifetimeBudget !== null) return `${fmtMoney(s.lifetimeBudget, currency, { whole: true })} lifetime`;
+  if (s.dailyBudget) return `${fmtMoney(s.dailyBudget, currency, { whole: Number.isInteger(s.dailyBudget) || s.dailyBudget >= 1000 })}/day`;
+  if (s.lifetimeBudget) return `${fmtMoney(s.lifetimeBudget, currency, { whole: true })} lifetime`;
   return campaignBudget ? "Campaign budget" : "—";
 }
 
@@ -169,10 +169,10 @@ export function AdSetsGrid({ campaign: c, st, onBudget }: { campaign: Campaign; 
       label: "Budget",
       width: 170,
       grow: 1,
-      sortValue: (s) => s.dailyBudget ?? s.lifetimeBudget ?? 0,
+      sortValue: (s) => s.dailyBudget || s.lifetimeBudget || 0,
       render: (s) => (
         <span className="flex w-full items-center gap-2.5">
-          {s.dailyBudget !== null && totalDaily > 0 && (
+          {!!s.dailyBudget && totalDaily > 0 && (
             <span className="relative h-1.5 flex-1 rounded-full bg-surface-3">
               <span className="absolute inset-y-0 left-0 rounded-full bg-brand" style={{ width: `${Math.round(((s.dailyBudget ?? 0) / totalDaily) * 100)}%` }} />
             </span>

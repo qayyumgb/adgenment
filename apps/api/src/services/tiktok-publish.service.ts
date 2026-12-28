@@ -156,6 +156,8 @@ const GOAL_PAIRS: Record<RegularObjective, Array<{ optimization_goal: string; bi
 
 /** The smallest daily ad group budget TikTok takes, in US dollars. */
 export const TIKTOK_MIN_DAILY_USD = 20;
+/** The smallest daily budget on a TikTok campaign itself (one made in TikTok with a campaign budget). */
+export const TIKTOK_MIN_CAMPAIGN_DAILY_USD = 50;
 
 /**
  * About TikTok's smallest daily budget in an account's currency: $20 at
@@ -163,14 +165,33 @@ export const TIKTOK_MIN_DAILY_USD = 20;
  * TikTok sets its own local minimums, so outside USD this is a warning, never
  * a block. Null when no rates can be had.
  */
-export async function tiktokMinDailyApprox(currency: string | null | undefined): Promise<number | null> {
+export async function tiktokMinDailyApprox(currency: string | null | undefined, usd = TIKTOK_MIN_DAILY_USD): Promise<number | null> {
   const cur = (currency ?? "USD").toUpperCase();
-  if (cur === "USD") return TIKTOK_MIN_DAILY_USD;
+  if (cur === "USD") return usd;
   const rate = (await usdRates())?.[cur];
   if (!rate) return null;
-  const raw = TIKTOK_MIN_DAILY_USD * rate;
+  const raw = usd * rate;
   const step = 10 ** Math.max(0, Math.floor(Math.log10(raw)) - 1);
   return Math.ceil(raw / step) * step;
+}
+
+/**
+ * Where a TikTok campaign's daily budget sits and TikTok's smallest amount
+ * there: on the ad group (what Advertix publishes, and drafts) about $20, on
+ * the campaign itself (made in TikTok with a campaign budget) about $50.
+ */
+export async function tiktokBudgetFloor(c: { externalId: string | null; externalAdSetId: string | null; adAccount: { currency: string | null } }): Promise<{ level: "ad group" | "campaign"; usd: number; amount: number | null }> {
+  const level = c.externalId && !c.externalAdSetId ? "campaign" : "ad group";
+  const usd = level === "campaign" ? TIKTOK_MIN_CAMPAIGN_DAILY_USD : TIKTOK_MIN_DAILY_USD;
+  return { level, usd, amount: await tiktokMinDailyApprox(c.adAccount.currency, usd) };
+}
+
+/** The warning for a daily budget under TikTok's minimum at that level. */
+export function tiktokFloorNote(f: { level: "ad group" | "campaign"; usd: number; amount: number | null }, budget: number, money: (n: number) => string): string | null {
+  if (!f.amount || !(budget > 0) || budget >= f.amount) return null;
+  return f.level === "campaign"
+    ? `This campaign's budget is on the campaign itself, where TikTok's smallest daily budget is about ${money(f.amount)} (US$${f.usd}), so TikTok may refuse ${money(budget)}.`
+    : `TikTok's smallest ad group budget is about ${money(f.amount)} a day (US$${f.usd}). Advertix puts this budget on the ad group, so TikTok may refuse ${money(budget)} when it's launched.`;
 }
 
 const text = (v: unknown, max = 500) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
