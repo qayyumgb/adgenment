@@ -4,7 +4,7 @@ import { useState } from "react";
 import toast from "react-hot-toast";
 import { ChevronDown, Lightbulb } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
-import { useApiClient, type TopicStatus, type UnmetGap, type UnmetTopic } from "@/lib/api";
+import { useApiClient, type CommandReview, type TopicStatus, type UnmetGap, type UnmetTopic } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Card, EmptyState, Pill, Segmented, Skeleton, type PillTone } from "@/components/app/ui";
 
@@ -36,6 +36,13 @@ const GAP: Record<UnmetGap, { label: string; tone: PillTone }> = {
   unsupported: { label: "Can't do yet", tone: "muted" },
   blocked: { label: "Blocked", tone: "warn" },
   question: { label: "Stopped at a question", tone: "neutral" },
+};
+
+/** The nightly lesson review's verdict (not-about-ads ones are left out of this list). */
+const REVIEW: Partial<Record<CommandReview, { label: string; tone: PillTone }>> = {
+  doable: { label: "Lesson drafted", tone: "brand" },
+  new_feature: { label: "New feature", tone: "pos" },
+  unclear: { label: "Unclear", tone: "muted" },
 };
 
 function kindsLine(k: UnmetTopic["kinds"]) {
@@ -96,6 +103,11 @@ function TopicRow({ t, open, onToggle, onStatus, saving }: { t: UnmetTopic; open
                   <Pill tone={GAP[e.gap].tone} className="text-[11px]">
                     {GAP[e.gap].label}
                   </Pill>
+                  {e.review && REVIEW[e.review] && (
+                    <Pill tone={REVIEW[e.review]!.tone} className="text-[11px]">
+                      {REVIEW[e.review]!.label}
+                    </Pill>
+                  )}
                   {e.workspace} · {e.by} · {date(e.at)}
                 </span>
               </li>
@@ -159,7 +171,7 @@ export function RequestsPanel() {
         />
       </div>
       <div className="rounded-card border border-line bg-surface-2 px-4 py-3 text-[13px] text-ink-2 [text-wrap:pretty]">
-        <strong className="text-ink">Can&apos;t do yet</strong>: Command doesn&apos;t support it. <strong className="text-ink">Blocked</strong>: it understood, but a change couldn&apos;t be made. <strong className="text-ink">Stopped at a question</strong>: left unanswered for over an hour. These are customers&apos; own words: keep them inside the team.
+        <strong className="text-ink">Can&apos;t do yet</strong>: Command doesn&apos;t support it. <strong className="text-ink">Blocked</strong>: it understood, but a change couldn&apos;t be made. <strong className="text-ink">Stopped at a question</strong>: left unanswered for over an hour. Ones the nightly review found aren&apos;t about ads are left out. These are customers&apos; own words: keep them inside the team.
       </div>
       {q.loading && !q.data ? (
         <Skeleton className="h-64 rounded-card" />

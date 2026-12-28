@@ -14,7 +14,8 @@
 
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
-import { aiService } from "./ai.service";
+import { AI_MODELS, aiService } from "./ai.service";
+import { trackAi } from "./ai-log.service";
 import { suggestionsService } from "./suggestions.service";
 import { changeLog } from "./change-log.service";
 
@@ -175,7 +176,7 @@ class BudgetOptimizerService {
 
     let parsed: Omit<OptimizationAnalysis, "currency" | "recommendationId">;
     try {
-      const { json } = await aiService.optimizeBudget(userMessage);
+      const { json } = await trackAi({ feature: "budget", workspaceId, input: `(automatic) budget review of ${performances.length} campaigns`, model: AI_MODELS.text }, () => aiService.optimizeBudget(userMessage));
       parsed = JSON.parse(json);
     } catch (err) {
       const code = err instanceof Error ? err.message : "AI_API_ERROR";
