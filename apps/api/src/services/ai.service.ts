@@ -20,8 +20,6 @@ const COMMAND_MODEL = "claude-haiku-5-5";
 // ANTHROPIC_INFERENCE_GEO=global for standard pricing with worldwide routing.
 // Both models above support it (Claude 4.6+; older models reject the field).
 const GEO = process.env.ANTHROPIC_INFERENCE_GEO === "global" ? {} : { inference_geo: "us" };
-/** The model behind each kind of call (for the AI prompts log). */
-export const AI_MODELS = { text: MODEL, planner: PLANNER_MODEL, command: COMMAND_MODEL } as const;
 
 type AnthropicResponse = {
   id?: string;

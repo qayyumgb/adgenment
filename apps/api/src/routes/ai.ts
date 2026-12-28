@@ -1,7 +1,6 @@
 import { Router, Request, Response, NextFunction } from "express";
 import multer from "multer";
-import { AI_MODELS, aiService, type ChatTurn } from "../services/ai.service";
-import { trackAi } from "../services/ai-log.service";
+import { aiService, type ChatTurn } from "../services/ai.service";
 import { buildPlan, plannerContext, plannerStarters, plannerSystemPrompt, PLANNER_SCHEMA, type PlannerOutput } from "../services/planner.service";
 import { assertClientAccess, getAccess } from "../lib/access";
 import { ClientScopeError } from "../lib/clients";
@@ -170,14 +169,7 @@ router.post("/plan-campaign", requireAuth, async (req: Request, res: Response, n
 
     let out: PlannerOutput;
     try {
-      const { json } = await trackAi(
-        { feature: "planner", workspaceId: workspace.id, userId: req.dbUserId, clientId, input: turns[turns.length - 1]?.content ?? "", model: AI_MODELS.planner },
-        () => aiService.planner(plannerSystemPrompt(context), messages, PLANNER_SCHEMA),
-        (r) => {
-          const o = JSON.parse(r.json) as PlannerOutput;
-          return o.mode === "plan" ? {} : { outcome: "question", note: o.reply ?? null };
-        }
-      );
+      const { json } = await aiService.planner(plannerSystemPrompt(context), messages, PLANNER_SCHEMA);
       out = JSON.parse(json) as PlannerOutput;
       await chargeCredits(workspace.id, req.dbUserId!, "plan", CREDIT_COST.plan).catch((e) => console.error("[credits]", e));
     } catch (err) {
@@ -263,7 +255,7 @@ router.post("/campaigns/:id/ask", requireAuth, async (req: Request, res: Respons
     const campaign = await prisma.campaign.findFirst({
       where: { id: req.params.id, workspaceId: workspace.id },
       include: {
-        adAccount: { select: { platform: true, currency: true, accountName: true, clientId: true } },
+        adAccount: { select: { platform: true, currency: true, accountName: true } },
         metrics: { where: { date: { gte: since } }, orderBy: { date: "asc" } },
         suggestions: { where: { status: "OPEN" }, select: { title: true, reason: true }, take: 5 },
       },
@@ -325,9 +317,10 @@ router.post("/campaigns/:id/ask", requireAuth, async (req: Request, res: Respons
 
     await requireCredits(workspace.id, CREDIT_COST.ask);
     try {
-      const { answer } = await trackAi({ feature: "ask", workspaceId: workspace.id, userId: req.dbUserId, clientId: campaign.adAccount.clientId, input: question, model: AI_MODELS.text }, () =>
-        aiService.askAboutCampaign(context, [...parseAskHistory(req.body?.history), { role: "user", content: question }])
-      );
+      const { answer } = await aiService.askAboutCampaign(context, [
+        ...parseAskHistory(req.body?.history),
+        { role: "user", content: question },
+      ]);
       await chargeCredits(workspace.id, req.dbUserId!, "ask", CREDIT_COST.ask).catch((e) => console.error("[credits]", e));
       res.json({ answer, basedOn: { days: 30, daysWithData: daily.length } });
     } catch {
@@ -359,8 +352,7 @@ router.post("/design-copy", requireAuth, async (req: Request, res: Response) => 
     return res.status(e.status ?? 500).json({ error: e.message, ...(e.code ? { code: e.code, credits: e.credits } : {}) });
   }
   try {
-    const brief = typeof req.body?.brief === "string" && req.body.brief.trim() ? req.body.brief : "(written from a campaign)";
-    const r = await trackAi({ feature: "design_copy", workspaceId, userId: req.dbUserId, input: brief, model: AI_MODELS.text }, () => writeCopy(context, fields));
+    const r = await writeCopy(context, fields);
     await chargeCredits(workspaceId, req.dbUserId!, "copy", CREDIT_COST.copy).catch((e) => console.error("[credits]", e));
     return res.json(r);
   } catch (err) {
@@ -413,9 +405,14 @@ router.post("/generate-copy", requireAuth, async (req: Request, res: Response) =
   }
 
   try {
-    const { json, tokensUsed } = await trackAi({ feature: isCarousel ? "carousel_copy" : "ad_copy", workspaceId, userId: req.dbUserId, input: brief, model: AI_MODELS.text }, () =>
-      isCarousel ? aiService.generateCarouselCopy(brief, platform, objective, resolvedCardCount) : aiService.generateCreativeCopy(brief, platform, objective)
-    );
+    const { json, tokensUsed } = isCarousel
+      ? await aiService.generateCarouselCopy(
+          brief,
+          platform,
+          objective,
+          resolvedCardCount
+        )
+      : await aiService.generateCreativeCopy(brief, platform, objective);
     const copy = JSON.parse(json);
     await chargeCredits(workspaceId, req.dbUserId!, "copy", CREDIT_COST.copy).catch((e) => console.error("[credits]", e));
     return res.json({ success: true, copy, tokensUsed });
@@ -522,12 +519,10 @@ router.post(
       };
       await requireCredits(workspace.id, CREDIT_COST.audience);
       try {
-        const { json } = await trackAi({ feature: "audience", workspaceId: workspace.id, userId: req.dbUserId, input: tiktokOnly ? `${description.trim()} [TikTok]` : description.trim(), model: AI_MODELS.text }, () =>
-          aiService.generateAudienceTargeting(
-            tiktokOnly
-              ? `${description.trim()}\n\n(This audience is for TikTok, which targets countries, ages and gender only: list the countries, also when the description names cities.)`
-              : description.trim()
-          )
+        const { json } = await aiService.generateAudienceTargeting(
+          tiktokOnly
+            ? `${description.trim()}\n\n(This audience is for TikTok, which targets countries, ages and gender only: list the countries, also when the description names cities.)`
+            : description.trim()
         );
         proposal = JSON.parse(json);
         await chargeCredits(workspace.id, req.dbUserId!, "audience", CREDIT_COST.audience).catch((e) => console.error("[credits]", e));
@@ -750,15 +745,14 @@ router.post(
       let generated;
       await requireCredits(workspace.id, imageCost(imageQuality));
       try {
-        const said = [brief, headline, description].filter((x): x is string => typeof x === "string" && x.trim() !== "").join(" · ");
-        generated = await trackAi({ feature: "image", workspaceId: workspace.id, userId: req.dbUserId, input: said, model: `openai ${imageQuality}` }, () => openaiImageService.generateImage(
+        generated = await openaiImageService.generateImage(
           prompt,
           normalizedAspect,
           refFile
             ? { buffer: refFile.buffer, mimeType: refFile.mimetype }
             : undefined,
           imageQuality
-        ));
+        );
         await chargeCredits(workspace.id, req.dbUserId!, "image", imageCost(imageQuality)).catch((e) => console.error("[credits]", e));
       } catch (err) {
         const code = err instanceof Error ? err.message : "OPENAI_API_ERROR";

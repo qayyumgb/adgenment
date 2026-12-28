@@ -12,7 +12,6 @@ import { retentionTick, startRetentionScheduler } from "./retention.service";
 import { cleanupDesigns, startDesignCleanupScheduler } from "./designs.service";
 import { billingReconcileTick, startBillingReconcileScheduler } from "./billing.service";
 import { executeCommand, runScheduledCommands, startCommandScheduler } from "./command.service";
-import { reviewUnmetCommands, startLessonsScheduler } from "./command-lessons.service";
 import type { WorkQueue } from "../lib/jobs";
 import { startSyncScheduler, syncQueues, syncSchedulerEnabled, syncTick } from "./sync-scheduler.service";
 
@@ -52,8 +51,6 @@ export const RECURRING: Recurring[] = [
   // Locked workspaces (C15b): access removed at 30 days, deletion emails and deletions. Daily.
   { name: "retention", cron: "40 3 * * *", enabled: on("RETENTION_ENABLED"), run: () => retentionTick(), timer: startRetentionScheduler, expireInMinutes: 60 },
   // Billing (C11): every paying workspace compared with Stripe, so a missed webhook is caught within a day.
-  // Command lessons: reads yesterday's unmet commands, drafts lessons for a superadmin to turn on.
-  { name: "command-lessons", cron: "35 2 * * *", enabled: on("COMMAND_LESSONS_ENABLED"), run: () => reviewUnmetCommands(), timer: startLessonsScheduler, expireInMinutes: 30 },
   { name: "billing-reconcile", cron: "25 4 * * *", enabled: on("BILLING_RECONCILE_ENABLED"), run: () => billingReconcileTick(), timer: startBillingReconcileScheduler, expireInMinutes: 30 },
   // Creative editor (C19): unsaved designs left for a day, and uploads unused for 30 days (files deleted from R2).
   { name: "design-cleanup", cron: "47 * * * *", enabled: on("DESIGN_CLEANUP_ENABLED"), run: () => cleanupDesigns(), timer: startDesignCleanupScheduler, expireInMinutes: 30 },

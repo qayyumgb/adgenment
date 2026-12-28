@@ -9,15 +9,10 @@ import { PageBody, PageHeader } from "@/components/app/shell/PageHeader";
 import { Button, Card, Dialog, EmptyState, Pill, Segmented, Skeleton, useConfirm, type PillTone } from "@/components/app/ui";
 import { UsersPanel } from "@/components/app/admin/UsersPanel";
 import { RequestsPanel } from "@/components/app/admin/RequestsPanel";
-import { AiPromptsPanel } from "@/components/app/admin/AiPromptsPanel";
-import { LessonsPanel } from "@/components/app/admin/LessonsPanel";
-
-type View = "users" | "workspaces" | "requests" | "lessons" | "prompts";
 
 /**
  * Superadmin: Users (everyone who signed up: leads, how far they got, what
- * they did), Requests (what Command couldn't do), Lessons (what Command learns
- * from those, turned on here), AI prompts (every AI request) and Workspaces (plan C15b: locked workspaces and their deletion).
+ * they did), Requests (what Command couldn't do) and Workspaces (plan C15b: locked workspaces and their deletion).
  * Only users listed in SUPERADMIN_EMAILS / SUPERADMIN_CLERK_IDS on the server
  * see it (the API answers 404 to everyone else). The retention rules are the
  * API's (services/retention.service.ts): access removed at 30 days locked,
@@ -165,7 +160,7 @@ export default function AdminPage() {
   const api = useApiClient();
   const me = useApi((c) => c.getMe(), [], { key: "me" });
   const allowed = me.data?.superadmin === true;
-  const [view, setView] = useState<View>("users");
+  const [view, setView] = useState<"users" | "workspaces" | "requests">("users");
   const [filter, setFilter] = useState<"locked" | "all">("locked");
   const wsOn = allowed && view === "workspaces";
   const q = useApi((c) => (wsOn ? c.getAdminWorkspaces(filter) : new Promise<never>(() => {})), [wsOn, filter], { key: "admin-workspaces", keepPrevious: true });
@@ -201,7 +196,7 @@ export default function AdminPage() {
   };
 
   const tabs = (
-    <Segmented<View>
+    <Segmented<"users" | "workspaces" | "requests">
       label="View"
       value={view}
       onChange={setView}
@@ -209,8 +204,6 @@ export default function AdminPage() {
         { value: "users", label: "Users" },
         { value: "workspaces", label: "Workspaces" },
         { value: "requests", label: "Requests" },
-        { value: "lessons", label: "Lessons" },
-        { value: "prompts", label: "AI prompts" },
       ]}
     />
   );
@@ -221,28 +214,6 @@ export default function AdminPage() {
         <PageHeader kicker="Superadmin" title="Requests" summary="What Command couldn't do, by topic, most asked first." actions={tabs} />
         <PageBody className="max-w-[1080px] gap-4">
           <RequestsPanel />
-        </PageBody>
-      </>
-    );
-  }
-
-  if (view === "lessons") {
-    return (
-      <>
-        <PageHeader kicker="Superadmin" title="Command lessons" summary="How Command learns from what it couldn't do. You turn each lesson on." actions={tabs} />
-        <PageBody className="max-w-[1080px] gap-4">
-          <LessonsPanel />
-        </PageBody>
-      </>
-    );
-  }
-
-  if (view === "prompts") {
-    return (
-      <>
-        <PageHeader kicker="Superadmin" title="AI prompts" summary="Every AI request, and the ones that didn't get an answer." actions={tabs} />
-        <PageBody className="max-w-[1080px] gap-4">
-          <AiPromptsPanel />
         </PageBody>
       </>
     );

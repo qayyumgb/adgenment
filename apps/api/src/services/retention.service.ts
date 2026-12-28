@@ -1,5 +1,4 @@
 import { prisma } from "../lib/prisma";
-import { pruneAiPromptLogs } from "./ai-log.service";
 import { BILLING_SELECT, isLocked, planOf } from "../lib/plans";
 import { emailLayout, escapeHtml, sendEmail } from "../lib/email";
 import { notifyMembers } from "./notifications.service";
@@ -107,8 +106,6 @@ async function cancel(workspaceId: string, by: string, now: Date) {
 
 /** One pass over every workspace (daily). */
 export async function retentionTick(now = new Date()) {
-  // AI prompts are kept 90 days.
-  await pruneAiPromptLogs(now).catch((e) => console.error("[retention] ai prompts:", e instanceof Error ? e.message : e));
   const all = await prisma.workspace.findMany({ select: SELECT });
   for (const w of all) {
     try {

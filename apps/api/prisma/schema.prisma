@@ -109,7 +109,6 @@ model User {
   approvalsRequested ApprovalRequest[] @relation("ApprovalRequester")
   approvalsDecided   ApprovalRequest[] @relation("ApprovalDecider")
   commands           CommandLog[]
-  aiPrompts          AiPromptLog[]
 }
 
 model Workspace {
@@ -197,7 +196,6 @@ model Workspace {
   invites               Invite[]
   approvals             ApprovalRequest[]
   commands              CommandLog[]
-  aiPrompts             AiPromptLog[]
   alerts                Alert[]
   clientShares          ClientShare[]
   aiUsage               AiUsage[]
@@ -1142,11 +1140,6 @@ model CommandLog {
   /// "Ask for this": the person asked for what Command couldn't do, with an optional note.
   requestedAt DateTime?
   requestNote String?
-  /// Command lessons: when the daily review read it, and its verdict:
-  /// "not_ads" (not about ads or Advertix), "doable" (Command's actions can do it: a lesson was drafted),
-  /// "new_feature" (a fair ask Command can't do yet) or "unclear".
-  reviewedAt  DateTime?
-  review      String?
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1163,62 +1156,6 @@ model CommandTopic {
   status    String   @default("OPEN")
   updatedBy String?
   updatedAt DateTime @updatedAt
-}
-
-/// Command lessons: how to read a kind of request Command once couldn't, with
-/// the actions it already has. Drafted each day from unmet requests (in
-/// general words, no names or amounts), tested on the request it came from,
-/// and used by Command only once a superadmin turns it on (status ACTIVE).
-model CommandLesson {
-  id         String    @id @default(cuid())
-  /// The kind of request ("Someone asks to stop a campaign for the weekend").
-  pattern    String    @db.Text
-  /// How Command should read it with its actions.
-  guidance   String    @db.Text
-  /// The requests it came from: [{ id, text }] (customers' words: superadmin only).
-  examples   Json
-  /// PROPOSED | ACTIVE | REJECTED
-  status     String    @default("PROPOSED")
-  /// The request it came from, read again with this lesson: true when Command then understood it.
-  verified   Boolean?
-  verifyNote String?
-  decidedBy  String?
-  decidedAt  DateTime?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-
-  @@index([status, createdAt])
-}
-
-/// Every AI request (superadmin › AI prompts): what was asked, where, and
-/// whether it got an answer. `input` is what the person typed (or a short
-/// description for automatic runs), never tokens or the data sent with it.
-model AiPromptLog {
-  id          String   @id @default(cuid())
-  workspaceId String?
-  userId      String?
-  clientId    String?
-  /// planner | ask | ad_copy | carousel_copy | audience | image | design_copy | budget | insights | command | command_ad_text | command_review
-  feature     String
-  input       String   @db.Text
-  /// ok | question (asked something back) | unanswered (couldn't do it) | refused | failed
-  outcome     String
-  /// The error code when it failed (AI_PARSE_ERROR, AI_RATE_LIMIT, …).
-  error       String?
-  /// What it said instead of answering (Command's reason, say).
-  note        String?
-  model       String?
-  tokens      Int      @default(0)
-  ms          Int      @default(0)
-  createdAt   DateTime @default(now())
-
-  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  user      User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
-
-  @@index([createdAt])
-  @@index([feature, createdAt])
-  @@index([outcome, createdAt])
-  @@index([workspaceId, createdAt])
 }
 
 enum AlertSeverity {

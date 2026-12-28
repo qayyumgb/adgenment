@@ -44,8 +44,6 @@ export async function unmetRequests(days: number) {
     where: {
       createdAt: { gte: since },
       undoOfId: null,
-      // Not about ads or Advertix (the daily lesson review's verdict): nothing to build.
-      AND: [{ OR: [{ review: null }, { review: { not: "not_ads" } }] }],
       OR: [
         { gap: { in: ["unsupported", "blocked"] } },
         { gap: "question", status: "QUESTION", updatedAt: { lt: idle } },
@@ -62,7 +60,6 @@ export async function unmetRequests(days: number) {
       items: true,
       requestedAt: true,
       requestNote: true,
-      review: true,
       createdAt: true,
       workspaceId: true,
       workspace: { select: { name: true } },
@@ -83,7 +80,7 @@ export async function unmetRequests(days: number) {
     workspaces: Set<string>;
     lastAt: Date;
     newSince: number;
-    examples: { id: string; text: string; gap: Gap; why: string | null; workspace: string; by: string; at: Date; requested: boolean; note: string | null; review: string | null }[];
+    examples: { id: string; text: string; gap: Gap; why: string | null; workspace: string; by: string; at: Date; requested: boolean; note: string | null }[];
   };
   const groups = new Map<string, Group>();
   for (const r of rows) {
@@ -114,7 +111,6 @@ export async function unmetRequests(days: number) {
         at: r.createdAt,
         requested: Boolean(r.requestedAt),
         note: r.requestNote,
-        review: r.review,
       });
     }
   }
