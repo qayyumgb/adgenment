@@ -81,20 +81,56 @@ export function ChipList<T extends { id?: string; key?: string; name?: string }>
   );
 }
 
+/** Every country (ISO 3166 alpha-2) both Meta and TikTok can target. */
+const ALL_COUNTRY_CODES =
+  "AD AE AF AG AI AL AM AO AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW".split(" ");
+
+let regionNames: Intl.DisplayNames | null | undefined;
+/** "Pakistan" for "PK" (the short list's own names first, then the browser's). */
+export function countryName(code: string): string {
+  const common = COMMON_COUNTRIES.find((c) => c.code === code)?.name;
+  if (common) return common;
+  if (regionNames === undefined) {
+    try {
+      regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+    } catch {
+      regionNames = null;
+    }
+  }
+  if (code === "XK") return "Kosovo";
+  return regionNames?.of(code) ?? code;
+}
+
 export function CountryPicker({
   values,
   onChange,
+  hint = "Click to add or remove, or search for any country.",
 }: {
   values: string[];
   onChange: (v: string[]) => void;
+  /** The line under the list (what an empty pick means where it's used). */
+  hint?: string;
 }) {
+  const [q, setQ] = useState("");
+  const needle = q.trim().toLowerCase();
+  const matches = needle
+    ? ALL_COUNTRY_CODES.map((code) => ({ code, name: countryName(code) }))
+        .filter((c) => !values.includes(c.code) && (c.code.toLowerCase() === needle || c.name.toLowerCase().includes(needle)))
+        .sort((a, b) => Number(b.name.toLowerCase().startsWith(needle)) - Number(a.name.toLowerCase().startsWith(needle)) || a.name.localeCompare(b.name))
+        .slice(0, 8)
+    : [];
+  const add = (code: string) => {
+    if (!values.includes(code)) onChange([...values, code]);
+    setQ("");
+  };
+  const chip = "rounded-full border px-2.5 py-1 text-[11px] font-semibold transition";
   return (
     <div>
       <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-ink-2">
         Countries
       </label>
       <div className="flex flex-wrap gap-1.5">
-        {/* Countries outside the common list (from AI or a saved audience) stay visible and removable. */}
+        {/* Countries outside the short list stay visible and removable. */}
         {values
           .filter((v) => !COMMON_COUNTRIES.some((c) => c.code === v))
           .map((code) => (
@@ -102,10 +138,10 @@ export function CountryPicker({
               key={code}
               type="button"
               onClick={() => onChange(values.filter((v) => v !== code))}
-              title="Remove"
-              className="rounded-full border border-brand bg-brand px-2.5 py-1 text-[11px] font-semibold text-white transition"
+              aria-label={`Remove ${countryName(code)}`}
+              className={clsx(chip, "border-brand bg-brand text-white")}
             >
-              {code} ✕
+              {code} — {countryName(code)} ✕
             </button>
           ))}
         {COMMON_COUNTRIES.map((c) => {
@@ -114,6 +150,7 @@ export function CountryPicker({
             <button
               key={c.code}
               type="button"
+              aria-pressed={selected}
               onClick={() =>
                 onChange(
                   selected
@@ -122,7 +159,7 @@ export function CountryPicker({
                 )
               }
               className={clsx(
-                "rounded-full border px-2.5 py-1 text-[11px] font-semibold transition",
+                chip,
                 selected
                   ? "border-brand bg-brand text-white"
                   : "border-line-2 bg-surface text-ink-2 hover:border-line-2"
@@ -133,8 +170,37 @@ export function CountryPicker({
           );
         })}
       </div>
+      <div className="relative mt-2 max-w-[320px]">
+        <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden="true" />
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && matches[0]) {
+              e.preventDefault();
+              add(matches[0].code);
+            }
+          }}
+          placeholder="Search all countries"
+          aria-label="Search all countries"
+          className="h-9 w-full rounded-ctl border border-line-2 bg-surface pl-8 pr-3 text-sm text-ink outline-none focus:border-brand focus:ring-[3px] focus:ring-brand-soft"
+        />
+      </div>
+      {needle && (
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {matches.length ? (
+            matches.map((c) => (
+              <button key={c.code} type="button" onClick={() => add(c.code)} className={clsx(chip, "border-line-2 bg-surface text-ink hover:border-brand hover:text-brand")}>
+                + {c.name}
+              </button>
+            ))
+          ) : (
+            <span className="text-xs text-ink-2">No country matches “{q.trim()}”.</span>
+          )}
+        </div>
+      )}
       <p className="mt-1 text-[10px] text-ink-3">
-        Click to add/remove. Leave empty for worldwide.
+        {hint}
       </p>
     </div>
   );

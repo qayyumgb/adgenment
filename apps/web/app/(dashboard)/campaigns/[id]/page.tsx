@@ -281,6 +281,17 @@ export default function CampaignDetailPage() {
               <div className="font-semibold text-neg">The last publish attempt failed</div>
               <div className="mt-0.5 text-ink-2">{c.publishError}</div>
               <div className="mt-1 text-xs text-ink-2">Anything created on {platformName} during that attempt was rolled back. Use {publishLabel(c)} to try again.</div>
+              {c.platform === "TIKTOK" && c.adAccount?.accountId && /billing|payment|balance/i.test(c.publishError) && (
+                <a
+                  href={`https://ads.tiktok.com/i18n/account/payment?aadvid=${encodeURIComponent(c.adAccount.accountId)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 inline-flex min-h-[36px] items-center gap-1.5 text-sm font-semibold text-brand no-underline hover:underline"
+                >
+                  Open TikTok billing
+                  <ExternalLink size={14} aria-hidden="true" />
+                </a>
+              )}
             </div>
           </Card>
         )}

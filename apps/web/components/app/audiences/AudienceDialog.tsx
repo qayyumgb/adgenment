@@ -216,7 +216,7 @@ function BuildFields({ f, set }: { f: Form; set: (p: Partial<Form>) => void }) {
         </div>
         {ageErr && <span className="pb-2 text-xs font-medium text-neg">Minimum is above maximum.</span>}
       </div>
-      <CountryPicker values={f.countries} onChange={(countries) => set({ countries })} />
+      <CountryPicker values={f.countries} onChange={(countries) => set({ countries })} hint={meta ? "Click to add or remove, or search for any country. Pick countries, cities, or both." : "TikTok targets whole countries. Click to add or remove, or search for any country."} />
       {f.platforms.includes("TIKTOK") && <TikTokNote f={f} />}
       {meta && (
         <>
@@ -225,22 +225,63 @@ function BuildFields({ f, set }: { f: Form; set: (p: Partial<Form>) => void }) {
             <span className="text-xs font-bold uppercase tracking-wider text-ink-2">Interests</span>
             <InterestPicker
               values={f.interests}
-              onChange={(interests) => {
-                // Size: the largest interest Meta sized; unknown once no sized interest is left.
-                const sizes = interests.map((i) => i.audienceSize).filter((n): n is number => typeof n === "number" && n > 0);
-                set({ interests, approxSize: sizes.length ? Math.max(...sizes) : interests.length ? f.approxSize : null });
-              }}
+              onChange={(interests) => set({ interests })}
             />
           </div>
           <CustomAudiencePicker label="Custom & lookalike audiences (optional)" values={f.customAudiences} onChange={(customAudiences) => set({ customAudiences })} />
-          <div className="flex items-center justify-between rounded-xl bg-surface-2 px-3.5 py-2.5 text-sm">
-            <span className="text-ink-2">Approx. size</span>
-            <span className="font-semibold tabular-nums" title="The largest selected interest's reach, as Meta reports it. Overlapping interests and locations make the real audience different.">
-              {f.approxSize ? `${formatBig(f.approxSize)}+ people` : "Unknown"}
-            </span>
-          </div>
+          <ReachSize f={f} set={set} />
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * Meta's own estimate of how many people this reaches a month: places, ages,
+ * genders, interests and custom audiences together. Saved as the audience's size.
+ */
+function ReachSize({ f, set }: { f: Form; set: (p: Partial<Form>) => void }) {
+  const api = useApiClient();
+  const spec = specFrom(f);
+  const key = JSON.stringify(spec);
+  const where = !!(spec.geo_locations?.countries?.length || spec.geo_locations?.cities?.length || spec.custom_audiences?.length);
+  const [est, setEst] = useState<{ key: string; lower: number | null; upper: number | null } | null>(null);
+  useEffect(() => {
+    if (!where) return;
+    let live = true;
+    const t = setTimeout(() => {
+      api
+        .metaReachEstimate(JSON.parse(key) as MetaTargetingSpec)
+        .then((r) => {
+          if (!live) return;
+          setEst({ key, ...r });
+          set({ approxSize: r.upper });
+        })
+        .catch(() => live && setEst({ key, lower: null, upper: null }));
+    }, 700);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+    // Only when the targeting changes; set is the form's own setter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, where, api]);
+  const current = est?.key === key ? est : null;
+  const text = !where
+    ? "Add a place first"
+    : !current
+      ? "Estimating…"
+      : current.lower && current.upper && current.lower !== current.upper
+        ? `${formatBig(current.lower)}–${formatBig(current.upper)} people`
+        : current.upper
+          ? `About ${formatBig(current.upper)} people`
+          : "Meta didn't give a size";
+  return (
+    <div className="flex items-center justify-between rounded-xl bg-surface-2 px-3.5 py-2.5 text-sm">
+      <span className="text-ink-2">Monthly reach on Meta</span>
+      <span className={cn("font-semibold tabular-nums", (!where || !current) && "font-normal text-ink-2")} title="Meta's estimate of the people this targeting reaches each month, for its places, ages, interests and custom audiences together.">
+        {text}
+      </span>
     </div>
   );
 }
@@ -416,7 +457,7 @@ export function AudienceDialog({
       open={open}
       onClose={close}
       title={editing ? "Edit audience" : "Create audience"}
-      sub={editing ? "Saved in Advertix · used when you build campaigns" : "Saved audiences are reusable Meta targeting; lookalikes are built on Meta"}
+      sub={editing ? "Saved in Advertix · used when you build campaigns" : "Saved audiences are reusable targeting for Meta and TikTok; lookalikes are built on Meta"}
       width={700}
       footer={
         <>

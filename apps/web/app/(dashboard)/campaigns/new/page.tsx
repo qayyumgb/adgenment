@@ -28,6 +28,8 @@ import {
   stepValid,
   tiktokAudienceFromMeta,
   tiktokCheck,
+  tiktokDraftFromCampaign,
+  tiktokSavedTargeting,
   tiktokPublishes,
   todayStr,
   type Draft,
@@ -128,6 +130,8 @@ export default function NewCampaignPage() {
     } else if (fromId && fromQ.data) {
       const c = fromQ.data;
       const goal = GOALS.find((g) => g.value.toLowerCase() === (c.objective || "").toLowerCase())?.id ?? "traffic";
+      // An end date that has passed is dropped: the start moves to today, so it would end before it starts.
+      const endDate = c.endDate && c.endDate.slice(0, 10) >= todayStr() ? c.endDate.slice(0, 10) : "";
       setDraft({
         ...emptyDraft(),
         goal,
@@ -138,11 +142,12 @@ export default function NewCampaignPage() {
         budgetType: c.budgetType,
         budgetInput: String(Number(c.budget) || ""),
         startDate: c.startDate && c.startDate.slice(0, 10) >= todayStr() ? c.startDate.slice(0, 10) : todayStr(),
-        endDate: c.endDate ? c.endDate.slice(0, 10) : "",
-        runContinuously: !c.endDate,
+        endDate,
+        runContinuously: !endDate,
         autoPause: autoPauseFromCampaign(c),
         smartHours: !!c.smartHours,
-        meta: { ...initialState({ headline: c.name }), ...targetingToState(c.targeting as Parameters<typeof targetingToState>[0]) },
+        meta: c.platform === "TIKTOK" ? initialState({ headline: c.name }) : { ...initialState({ headline: c.name }), ...targetingToState(c.targeting as Parameters<typeof targetingToState>[0]) },
+        tiktok: c.platform === "TIKTOK" ? tiktokDraftFromCampaign(c.targeting) : emptyTikTok(),
         createdIds: { [c.platform]: c.id },
       });
       setStep(c.platform === "META" ? 3 : 2);
@@ -240,6 +245,8 @@ export default function NewCampaignPage() {
     };
     // The saved audience each platform's targeting came from (shown on the campaign, used by Command).
     const audienceFor = (p: Platform) => (p === "META" ? draft.meta.libraryAudienceId ?? null : p === "TIKTOK" ? draft.tiktok.libraryAudienceId ?? null : null);
+    // TikTok's choices go on its draft row too, so a failed publish or a saved draft can be picked up anywhere.
+    const tiktokSaved = draft.platforms.includes("TIKTOK") ? tiktokSavedTargeting(draft) : null;
     const nameFor = (p: Platform) => (draft.platforms.length > 1 ? `${draft.name.trim()} (${WIZARD_PLATFORMS.find((x) => x.id === p)?.name})` : draft.name.trim());
     try {
       for (const p of draft.platforms) {
@@ -247,9 +254,17 @@ export default function NewCampaignPage() {
         if (draft.publishedOn?.[p]) continue;
         if (created[p]) {
           // Reusing a row from a failed attempt or `?from=`: bring it up to date first (local only — not published yet).
-          await api.updateCampaign(created[p]!, { name: nameFor(p), budget: base.budget, budgetType: base.budgetType, startDate: base.startDate, endDate: base.endDate, audienceId: audienceFor(p) });
+          await api.updateCampaign(created[p]!, {
+            name: nameFor(p),
+            budget: base.budget,
+            budgetType: base.budgetType,
+            startDate: base.startDate,
+            endDate: base.endDate,
+            audienceId: audienceFor(p),
+            ...(p === "TIKTOK" && tiktokSaved ? { targeting: tiktokSaved } : {}),
+          });
         } else {
-          const c = await api.createCampaign({ ...base, name: nameFor(p), platform: p, adAccountId: draft.accountIds[p]!, targeting: null, audienceId: audienceFor(p) });
+          const c = await api.createCampaign({ ...base, name: nameFor(p), platform: p, adAccountId: draft.accountIds[p]!, targeting: p === "TIKTOK" ? tiktokSaved : null, audienceId: audienceFor(p) });
           created[p] = c.id;
           setDraft((d) => ({ ...d, createdIds: { ...d.createdIds, [p]: c.id } }));
         }

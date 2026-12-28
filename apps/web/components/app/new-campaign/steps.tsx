@@ -219,6 +219,18 @@ export function PlatformsStep({
 }) {
   const sym = currencySymbol(currency);
   const s = scheduleCheck(draft, minDailyBudget, sym);
+  // TikTok outside USD: its local minimum is about $20 converted. A warning, since TikTok's own figure can be lower.
+  const tiktokAccount = accounts.find((a) => a.id === draft.accountIds.TIKTOK) ?? null;
+  const tiktokAbout =
+    tiktokPublishes(draft) && draft.budgetType === "DAILY" && (tiktokAccount?.currency ?? "USD").toUpperCase() !== "USD" && tiktokAccount?.tiktokMinDaily ? tiktokAccount.tiktokMinDaily : null;
+  const tiktokLow = !!tiktokAbout && s.amount > 0 && s.amount < tiktokAbout;
+  const budgetHint = minDailyBudget
+    ? draft.budgetType === "DAILY"
+      ? `This account's minimum is ${sym}${s.floor.toLocaleString()} a day.`
+      : `This account's minimum is ${sym}${s.floor.toLocaleString()} in total${s.clockChange ? ` (${s.hours} hours: the clocks change during it)` : ""}.`
+    : tiktokAbout && !tiktokLow
+      ? `TikTok needs about ${sym}${tiktokAbout.toLocaleString()} a day (US$20) or more.`
+      : undefined;
   const goal = GOALS.find((g) => g.id === draft.goal);
   const meta = hasMeta(draft);
   const metaAccount = accounts.find((a) => a.id === draft.accountIds.META) ?? null;
@@ -376,11 +388,7 @@ export function PlatformsStep({
             <Field
               label={draft.budgetType === "DAILY" ? "Daily budget" : "Total budget"}
               error={budgetError}
-              hint={
-                draft.budgetType === "DAILY"
-                  ? `This account's minimum is ${sym}${s.floor.toLocaleString()} a day.`
-                  : `This account's minimum is ${sym}${s.floor.toLocaleString()} in total${s.clockChange ? ` (${s.hours} hours: the clocks change during it)` : ""}.`
-              }
+              hint={budgetHint}
             >
               <span className="relative">
                 <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">{sym}</span>
@@ -395,6 +403,13 @@ export function PlatformsStep({
                   className={cn(fieldInput, "pl-12 tabular-nums", budgetError && "border-neg")}
                 />
               </span>
+              {tiktokLow && !budgetError && (
+                <span className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-warn">
+                  <AlertTriangle size={13} className="mt-px shrink-0" />
+                  TikTok usually needs about {sym}
+                  {tiktokAbout!.toLocaleString()} a day (US$20) or more, so it may refuse this budget when you publish.
+                </span>
+              )}
             </Field>
           </div>
         </div>

@@ -73,7 +73,7 @@ function RuleCard({ r, canEdit, allowed, busy, onToggle, onEdit, onHistory, onDe
         </div>
         {r.firings7d > 0 && <Pill tone="brand">{r.firings7d}× this week</Pill>}
       </div>
-      <p className="m-0 text-[13px] text-ink [text-wrap:pretty]">{describeRule(r, null)}</p>
+      <p className="m-0 text-[13px] text-ink [text-wrap:pretty]">{describeRule(r, r.currency ?? null)}</p>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-ink-3">{status}</span>
         <span className="flex-1" />

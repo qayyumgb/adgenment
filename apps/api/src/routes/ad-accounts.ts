@@ -6,6 +6,7 @@ import { requireWorkspace } from "../lib/workspace";
 import { ensureClients, parseClientScope } from "../lib/clients";
 import { encryptToken } from "../lib/crypto";
 import { checkMetaAccess } from "../services/meta-health.service";
+import { tiktokMinDailyApprox } from "../services/tiktok-publish.service";
 
 const router = Router();
 router.use(requireAuth);
@@ -104,11 +105,16 @@ router.get("/", async (req: Request, res: Response, next: NextFunction) => {
       }
     }
 
+    // TikTok's smallest daily budget, about, in each TikTok account's currency (a warning outside USD).
+    const tiktokMin = new Map<string, number | null>();
+    for (const a of accounts) if (a.platform === "TIKTOK" && !tiktokMin.has(a.currency ?? "USD")) tiktokMin.set(a.currency ?? "USD", await tiktokMinDailyApprox(a.currency));
+
     res.json(
       accounts.map(({ metadata, lastHealthCheck, ...a }) => ({
         ...a,
         health: healthSummary(metadata, lastHealthCheck),
         spend30d: +(spendByAccount.get(a.id) ?? 0).toFixed(2),
+        ...(a.platform === "TIKTOK" ? { tiktokMinDaily: tiktokMin.get(a.currency ?? "USD") ?? null } : {}),
       }))
     );
   } catch (err) {

@@ -823,6 +823,7 @@ export function Step3Audience({
         <CountryPicker
           values={state.countries}
           onChange={(v) => patch({ countries: v })}
+          hint="Click to add or remove, or search for any country. Pick countries, cities, or both."
         />
         <CityPicker
           label="Cities to include"

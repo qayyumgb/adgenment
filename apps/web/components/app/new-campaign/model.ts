@@ -45,7 +45,7 @@ export const GOALS: { id: GoalId; value: string; name: string; desc: string; ico
   {
     id: "video",
     value: "Video Views",
-    name: "Engagement",
+    name: "Video views",
     desc: "Video plays, likes, comments and shares",
     icon: Heart,
     explainer: "Optimizes for people who watch and react. Builds social proof and an audience to retarget later.",
@@ -100,6 +100,40 @@ export const emptyTikTok = (): TikTokDraft => ({
   pixelId: "",
   optimizationEvent: "",
 });
+
+/**
+ * A TikTok draft's saved choices (its targeting: countries, ages, gender, and
+ * the ad under `publishDraft`, kept when a publish fails) as wizard state.
+ */
+export function tiktokDraftFromCampaign(targeting: unknown): TikTokDraft {
+  const t = (targeting && typeof targeting === "object" && !Array.isArray(targeting) ? targeting : {}) as Record<string, unknown>;
+  const base = emptyTikTok();
+  if (!Array.isArray(t.countries)) return base;
+  const s = (v: unknown) => (typeof v === "string" ? v : "");
+  const o = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+  const d = o(t.publishDraft) ?? {};
+  const video = o(d.video);
+  const identity = o(d.identity);
+  const post = o(d.post);
+  return {
+    ...base,
+    countries: t.countries.filter((c): c is string => typeof c === "string"),
+    ages: Array.isArray(t.ages) ? t.ages.filter((a): a is string => typeof a === "string") : [],
+    gender: t.gender === "FEMALE" || t.gender === "MALE" ? t.gender : "ALL",
+    adKind: d.kind === "post" ? "post" : "video",
+    video: video && s(video.videoId) ? { videoId: s(video.videoId), coverImageId: s(video.coverImageId), coverUrl: s(video.coverUrl) || null, width: null, height: null, duration: null, name: s(video.name) || null } : null,
+    identity: identity && s(identity.identityId) ? { identityId: s(identity.identityId), displayName: s(identity.displayName), avatarUrl: s(identity.avatarUrl) || null } : null,
+    post:
+      post && s(post.itemId)
+        ? { itemId: s(post.itemId), identityId: s(post.identityId) || null, identityType: s(post.identityType), accountName: s(post.accountName) || null, text: s(post.text) || null, itemType: "VIDEO", posterUrl: s(post.posterUrl) || null, authStatus: null, authEnd: null, usable: true }
+        : null,
+    adText: s(d.adText),
+    callToAction: s(d.callToAction) || base.callToAction,
+    landingUrl: s(d.landingUrl),
+    pixelId: s(d.pixelId),
+    optimizationEvent: s(d.optimizationEvent),
+  };
+}
 
 /** TikTok's longest ad text. */
 export const TIKTOK_AD_TEXT_MAX = 100;
@@ -357,6 +391,30 @@ export function buildTikTokPayload(d: Draft): TikTokPublishPayload {
     ...ad,
     ...(url ? { landingUrl: url, callToAction: t.callToAction } : {}),
     ...(event ? { pixelId: t.pixelId ?? "", optimizationEvent: event } : {}),
+  };
+}
+
+/**
+ * The TikTok choices to keep on the draft row (its targeting), so a draft
+ * saved here, or a publish that fails, can be picked up again anywhere.
+ * Same shape as the publish body; partial is fine.
+ */
+export function tiktokSavedTargeting(d: Draft): Record<string, unknown> | null {
+  const t = d.tiktok;
+  if (!t.countries.length) return null;
+  return {
+    countries: t.countries,
+    ages: t.ages,
+    gender: t.gender,
+    kind: t.adKind,
+    ...(t.video ? { video: { videoId: t.video.videoId, coverImageId: t.video.coverImageId, coverUrl: t.video.coverUrl, name: t.video.name } } : {}),
+    ...(t.identity ? { identity: { identityId: t.identity.identityId, displayName: t.identity.displayName, avatarUrl: t.identity.avatarUrl } } : {}),
+    ...(t.post ? { post: { itemId: t.post.itemId, identityId: t.post.identityId ?? "", identityType: t.post.identityType, text: t.post.text, posterUrl: t.post.posterUrl, accountName: t.post.accountName } } : {}),
+    adText: t.adText,
+    landingUrl: t.landingUrl,
+    callToAction: t.callToAction,
+    pixelId: t.pixelId ?? "",
+    optimizationEvent: t.optimizationEvent ?? "",
   };
 }
 

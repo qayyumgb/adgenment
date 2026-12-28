@@ -53,7 +53,7 @@ function queryAt(value: string, caret: number, picked: Picked[]): Query | null {
   if (at > 0 && !/\s/.test(before[at - 1])) return null;
   const kind = KIND_OF[before[at]];
   const text = before.slice(at + 1);
-  if (text.length > 40 || /\n/.test(text) || text.split(" ").length > 4) return null;
+  if (text.length > 60 || /\n/.test(text) || text.split(" ").length > 6) return null;
   // Already a picked item ("/Winter Sale …"): not a new search.
   if (picked.some((m) => m.kind === kind && value.slice(at + 1).startsWith(m.name) && text.length >= m.name.length)) return null;
   return { start: at, text, kind };
@@ -224,7 +224,9 @@ export const CommandBox = forwardRef<
   const listId = useId();
   const [query, setQuery] = useState<Query | null>(null);
   const [dismissed, setDismissed] = useState<number | null>(null);
-  const [results, setResults] = useState<Row[]>([]);
+  // Rows with the search they answer ("creative:QA test"), so Enter never picks rows from an older search.
+  const [loaded, setLoaded] = useState<{ key: string; rows: Row[] }>({ key: "", rows: [] });
+  const pendingEnter = useRef<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState(false);
   const [active, setActive] = useState(0);
@@ -293,7 +295,7 @@ export const CommandBox = forwardRef<
     setSearchError(false);
     const t = setTimeout(() => {
       loadRows(api, kind, q, clientId)
-        .then((rows) => live && (setResults(rows), setActive(0)))
+        .then((rows) => live && (setLoaded({ key: `${kind}:${q}`, rows }), setActive(0)))
         .catch(() => live && setSearchError(true))
         .finally(() => live && setSearching(false));
     }, 150);
@@ -304,6 +306,10 @@ export const CommandBox = forwardRef<
   }, [q, kind, clientId, api]);
 
   const open = query !== null && !disabled;
+  const key = query ? `${query.kind}:${query.text}` : "";
+  // While the next search loads, the last rows of the same kind stay up; another kind's never show.
+  const results = query && loaded.key.startsWith(`${query.kind}:`) ? loaded.rows : [];
+  const fresh = loaded.key === key;
 
   const pick = (row: Row) => {
     const el = area.current;
@@ -329,7 +335,22 @@ export const CommandBox = forwardRef<
     onChange(value.split(`${MARK[m.kind]}${m.name}`).join(m.name));
   };
 
+  // The rows an early Enter waited for are in: pick the top one (if it's still what's typed).
+  useEffect(() => {
+    if (!pendingEnter.current || pendingEnter.current !== loaded.key) return;
+    pendingEnter.current = null;
+    if (query && key === loaded.key && loaded.rows[0]) pick(loaded.rows[0]);
+    // Only when new rows arrive; pick and the query are read as they are then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Enter before the rows for what's typed arrive: pick the top one when they do.
+    if (open && !fresh && (e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      pendingEnter.current = key;
+      return;
+    }
     if (open && results.length) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();

@@ -342,7 +342,9 @@ export function RuleDialog({ open, onClose, rule, template, onSaved }: { open: b
                       value={c.value}
                       onChange={(e) => setCond(i, { value: e.target.value })}
                       placeholder={MONEY_METRICS.includes(c.metric) ? "amount" : "number"}
-                      className={cn(field, unit && unit !== "%" && unit !== "x" && "pl-9", (unit === "%" || unit === "x") && "pr-7")}
+                      className={cn(field, (unit === "%" || unit === "x") && "pr-7")}
+                      // Room for the currency, however long ("$", "PKR", "CHF").
+                      style={unit && unit !== "%" && unit !== "x" ? { paddingLeft: `calc(${unit.length}ch + 1.25rem)` } : undefined}
                     />
                     {(unit === "%" || unit === "x") && <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">{unit}</span>}
                   </span>
@@ -405,7 +407,7 @@ export function RuleDialog({ open, onClose, rule, template, onSaved }: { open: b
               {form.action === "BUDGET_UP" ? "Never above (daily)" : "Never below (daily, optional)"}
               <span className="relative">
                 {sym && <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">{sym}</span>}
-                <input type="number" inputMode="decimal" min={0} step="any" value={form.budgetLimit} onChange={(e) => set({ budgetLimit: e.target.value })} placeholder={form.action === "BUDGET_UP" ? "required" : "platform minimum"} className={cn(field, sym && "pl-9")} />
+                <input type="number" inputMode="decimal" min={0} step="any" value={form.budgetLimit} onChange={(e) => set({ budgetLimit: e.target.value })} placeholder={form.action === "BUDGET_UP" ? "required" : "platform minimum"} className={field} style={sym ? { paddingLeft: `calc(${sym.length}ch + 1.25rem)` } : undefined} />
               </span>
               <span className="text-xs font-normal text-ink-2">{form.action === "BUDGET_UP" ? "The highest daily budget this rule may set, so it can't keep raising." : "Without a floor, budgets stop at the ad account's minimum (TikTok in US dollars: $20 an ad group, $50 a campaign)."} {moneyHint}</span>
             </label>

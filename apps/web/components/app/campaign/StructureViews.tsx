@@ -49,7 +49,7 @@ export function StructureEmpty({ campaign: c, kind, onSynced }: { campaign: Camp
   }
   if (!c.externalId) {
     if (kind === "ads") return <DraftAds campaign={c} icon={icon} />;
-    return <EmptyState icon={icon} title="Publish to see ad sets and ads" body="Once this campaign is on Meta, its ad sets and ads show up here with their results." />;
+    return <EmptyState icon={icon} title={c.platform === "TIKTOK" ? "Publish to see ad groups and ads" : "Publish to see ad sets and ads"} body={`Once this campaign is on ${platformWord(c.platform)}, its ${c.platform === "TIKTOK" ? "ad groups" : "ad sets"} and ads show up here with their results.`} />;
   }
   const where = platformWord(c.platform);
   const sync = async () => {
@@ -96,7 +96,7 @@ const KIND_WORD: Record<string, string> = { IMAGE: "Image", VIDEO: "Video", CARO
 function DraftAds({ campaign: c, icon }: { campaign: Campaign; icon: ReactNode }) {
   const linked = useApi((api) => api.getCreatives({ campaignId: c.id, limit: 10 }), [c.id]);
   const list = linked.data?.creatives ?? [];
-  const empty = <EmptyState icon={icon} title="Publish to see ad sets and ads" body="Once this campaign is on Meta, its ad sets and ads show up here with their results." />;
+  const empty = <EmptyState icon={icon} title={c.platform === "TIKTOK" ? "Publish to see ad groups and ads" : "Publish to see ad sets and ads"} body={`Once this campaign is on ${platformWord(c.platform)}, its ${c.platform === "TIKTOK" ? "ad groups" : "ad sets"} and ads show up here with their results.`} />;
   if (linked.loading && !linked.data) return <Skeleton className="h-40 rounded-card" />;
   if (!list.length) return empty;
   return (

@@ -203,7 +203,7 @@ function PlannerModal({ clientId, prompt, onClose, onCreated }: { clientId: stri
 
 /** Goals, and the platforms each publishes on from Advertix (TikTok: Sales and Leads as Smart+, plus Video views). */
 const GOALS = [
-  { id: "traffic", value: "Traffic", label: "Traffic", hint: "Sends people to your site. Works without any tracking set up.", on: ["META", "TIKTOK"] },
+  { id: "traffic", value: "Traffic", label: "Website visits", hint: "Sends people to your site. Works without any tracking set up.", on: ["META", "TIKTOK"] },
   { id: "sales", value: "Conversions", label: "Sales", hint: "Finds people likely to buy. Needs the pixel (Meta's or TikTok's) recording purchases.", on: ["META", "TIKTOK"] },
   { id: "leads", value: "Lead Generation", label: "Leads", hint: "Finds people likely to get in touch. Needs the pixel (Meta's or TikTok's) on your site.", on: ["META", "TIKTOK"] },
   { id: "awareness", value: "Awareness", label: "Awareness", hint: "Reaches as many people as it can for the money.", on: ["META", "TIKTOK"] },
@@ -244,6 +244,8 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
   const goalNow = goals.find((g) => g.id === goal) ?? goals[0];
   const today = localToday();
   const budget = Number(amount);
+  // Outside USD, TikTok's minimum is about $20 converted: a warning, not a block.
+  const tiktokLow = tiktok && budgetType === "DAILY" && (account?.currency ?? "USD").toUpperCase() !== "USD" && !!account?.tiktokMinDaily && budget > 0 && budget < account.tiktokMinDaily;
   const problem = (() => {
     if (!name.trim()) return "Give the campaign a name.";
     if (!account) return "Connect a Meta or TikTok ad account first.";
@@ -373,6 +375,12 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
                 ]}
               />
             </div>
+            {tiktokLow && (
+              <span className="text-sm font-medium text-warn">
+                TikTok usually needs about {currencySymbol(account?.currency)}
+                {account!.tiktokMinDaily!.toLocaleString()} a day (US$20) or more, so it may refuse this budget when it&apos;s launched.
+              </span>
+            )}
           </div>
           <div className="grid gap-3 min-[480px]:grid-cols-2">
             <label className={labelCls}>

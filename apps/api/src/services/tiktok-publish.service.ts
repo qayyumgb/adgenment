@@ -27,6 +27,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { decryptToken } from "../lib/crypto";
 import { tiktokSchedule } from "../lib/schedule-time";
+import { usdRates } from "../lib/fx";
 import { tiktokLocationIds } from "../lib/tiktok-geo";
 import { tiktokService } from "./tiktok.service";
 import type { CampaignWithAccount } from "./campaign-actions.service";
@@ -155,6 +156,22 @@ const GOAL_PAIRS: Record<RegularObjective, Array<{ optimization_goal: string; bi
 
 /** The smallest daily ad group budget TikTok takes, in US dollars. */
 export const TIKTOK_MIN_DAILY_USD = 20;
+
+/**
+ * About TikTok's smallest daily budget in an account's currency: $20 at
+ * today's rate, rounded up to two significant figures (PKR 5,580 → 5,600).
+ * TikTok sets its own local minimums, so outside USD this is a warning, never
+ * a block. Null when no rates can be had.
+ */
+export async function tiktokMinDailyApprox(currency: string | null | undefined): Promise<number | null> {
+  const cur = (currency ?? "USD").toUpperCase();
+  if (cur === "USD") return TIKTOK_MIN_DAILY_USD;
+  const rate = (await usdRates())?.[cur];
+  if (!rate) return null;
+  const raw = TIKTOK_MIN_DAILY_USD * rate;
+  const step = 10 ** Math.max(0, Math.floor(Math.log10(raw)) - 1);
+  return Math.ceil(raw / step) * step;
+}
 
 const text = (v: unknown, max = 500) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
 

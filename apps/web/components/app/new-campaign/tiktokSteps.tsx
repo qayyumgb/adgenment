@@ -142,7 +142,7 @@ export function TikTokAudienceCard({ draft, patch: patchDraft }: { draft: Draft;
       <Heading title="Who sees it on TikTok" sub="TikTok finds the people most likely to act within these. Broad works well on TikTok." />
       <SavedAudiences t={t} patch={patchDraft} />
       <div className="flex flex-col gap-2">
-        <CountryPicker values={t.countries} onChange={(countries) => patch({ countries })} />
+        <CountryPicker values={t.countries} onChange={(countries) => patch({ countries })} hint="TikTok targets whole countries. Click to add or remove, or search for any country." />
         {fromMeta && !sameAsMeta && (
           <span className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" size="sm" icon={<Copy size={13} />} onClick={() => patch(fromMeta)}>
@@ -600,6 +600,12 @@ function IdentityPicker({ draft, patch }: { draft: Draft; patch: PatchTikTok }) 
   useEffect(() => () => {
     if (logo) URL.revokeObjectURL(logo.preview);
   }, [logo]);
+
+  // Only one name and logo on the account: use it, as Command does.
+  const only = !q.loading && saved.length === 1 ? saved[0] : null;
+  useEffect(() => {
+    if (only && !t.identity) patch({ identity: only });
+  }, [only, t.identity, patch]);
 
   const pickLogo = async (file: File) => {
     setError(null);

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, CalendarRange, Check, Clock, Copy, FilePlus, ImagePlus, PauseCircle, PlayCircle, Rocket, RotateCcw, RefreshCw, Sparkles, UserPlus, Users, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowRight, CalendarRange, Check, Clock, Copy, ExternalLink, FilePlus, ImagePlus, PauseCircle, PlayCircle, Rocket, RotateCcw, RefreshCw, Sparkles, UserPlus, Users, Wallet } from "lucide-react";
 import type { CommandItem, CommandView } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, Pill, PlatformBadge, Toggle, type PillTone, type PlatformKey } from "@/components/app/ui";
@@ -163,6 +163,17 @@ function ItemRow({ it, onNext, held = false, onKeepPaused, busy = false }: { it:
               <span className="text-[13px] text-ink-2">Publish it without starting it. Resume it when you&apos;re ready.</span>
             </span>
           </label>
+        )}
+        {it.status === "failed" && it.link?.href.startsWith("https://") && (
+          <a
+            href={it.link.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-1 flex min-h-[36px] items-center gap-1.5 self-start px-1 text-sm font-semibold text-brand no-underline hover:underline"
+          >
+            {it.link.label}
+            <ExternalLink size={14} aria-hidden="true" />
+          </a>
         )}
         {it.status === "done" && (it.link || (it.next && onNext)) && (
           <span className="mt-1 flex flex-wrap items-center gap-2">

@@ -190,11 +190,19 @@ export default function AnalyticsPage() {
       />
       <PageBody className="gap-5">
         {noData ? (
-          <EmptyState
-            title="No analytics data yet"
-            body="Connect an ad account and sync your campaigns. Spend, results and trends show up here after the first sync."
-            action={<ButtonLink href="/connections" variant="secondary">Connect an ad account</ButtonLink>}
-          />
+          scoped.length ? (
+            <EmptyState
+              title={`No spend in the last ${range} days`}
+              body="Your ad accounts are connected. Spend, results and trends show up here once campaigns run. Try a longer range, or check Campaigns."
+              action={<ButtonLink href="/campaigns" variant="secondary">Open Campaigns</ButtonLink>}
+            />
+          ) : (
+            <EmptyState
+              title="No analytics data yet"
+              body="Connect an ad account and sync your campaigns. Spend, results and trends show up here after the first sync."
+              action={<ButtonLink href="/connections" variant="secondary">Connect an ad account</ButtonLink>}
+            />
+          )
         ) : (
           <>
             <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-4">

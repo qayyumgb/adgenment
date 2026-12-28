@@ -149,7 +149,14 @@ export function AutopilotCard({ clientId }: { clientId: string | null }) {
           </span>
         </div>
         {canEdit && (
-          <Button variant="ghost" size="sm" icon={<RefreshCw size={14} />} loading={busy === "refresh"} onClick={() => void run("refresh", () => api.refreshAutopilot(), "Checked against the targets")}>
+          <Button variant="ghost" size="sm" icon={<RefreshCw size={14} />} loading={busy === "refresh"} onClick={() =>
+              void run("refresh", async () => {
+                // Say what the check found, not just that it ran.
+                const s = await api.refreshAutopilot();
+                const n = s.clients.reduce((sum, c) => sum + (c.targetCpa != null || c.targetRoas != null ? c.openCount : 0), 0);
+                toast.success(n ? `Checked against the targets: ${n} change${n === 1 ? "" : "s"} suggested.` : "Checked against the targets: nothing to change right now. Campaigns are on target or don't have enough results yet.");
+              })
+            }>
             Check now
           </Button>
         )}
@@ -366,7 +373,7 @@ function TargetDialog({ client, onClose, onSaved }: { client: AutopilotClient | 
             Cost per {one}, at most
             <span className="relative">
               <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">{sym}</span>
-              <input type="number" inputMode="decimal" min={0} step="any" value={cpa} onChange={(e) => setCpa(e.target.value)} placeholder="e.g. 500" className={cn(field, "pl-10")} />
+              <input type="number" inputMode="decimal" min={0} step="any" value={cpa} onChange={(e) => setCpa(e.target.value)} placeholder="e.g. 500" className={field} style={{ paddingLeft: `calc(${sym.length}ch + 1.25rem)` }} />
             </span>
           </label>
         </div>

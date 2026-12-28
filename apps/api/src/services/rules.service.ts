@@ -622,11 +622,20 @@ const visibleTo = (access: Access): Prisma.AutomationRuleWhereInput => ({
 export async function listRules(access: Access) {
   const rules = await prisma.automationRule.findMany({ where: visibleTo(access), orderBy: { createdAt: "desc" }, include: { client: { select: { name: true } } } });
   const ids = [...new Set(rules.flatMap((r) => r.campaignIds))];
-  const [campaigns, counts] = await Promise.all([
-    ids.length ? prisma.campaign.findMany({ where: { id: { in: ids }, workspaceId: access.workspaceId }, select: { id: true, name: true } }) : Promise.resolve([]),
+  const [campaigns, counts, accounts] = await Promise.all([
+    ids.length ? prisma.campaign.findMany({ where: { id: { in: ids }, workspaceId: access.workspaceId }, select: { id: true, name: true, adAccount: { select: { currency: true } } } }) : Promise.resolve([]),
     prisma.automationRuleFiring.groupBy({ by: ["ruleId"], where: { workspaceId: access.workspaceId, createdAt: { gte: new Date(Date.now() - 7 * DAY) }, outcome: { in: ["DONE", "NOTIFIED"] } }, _count: { _all: true } }),
+    prisma.adAccount.findMany({ where: { workspaceId: access.workspaceId, isActive: true, platform: { in: ["META", "TIKTOK"] } }, select: { clientId: true, currency: true } }),
   ]);
   const name = new Map(campaigns.map((c) => [c.id, c.name]));
+  const campaignCurrency = new Map(campaigns.map((c) => [c.id, c.adAccount?.currency ?? null]));
+  // The money in the rule's own currency, when everything it watches uses one.
+  const one = (list: Array<string | null | undefined>) => {
+    const set = new Set(list.filter((x): x is string => !!x));
+    return set.size === 1 ? [...set][0] : null;
+  };
+  const currencyOf = (r: (typeof rules)[number]) =>
+    r.campaignIds.length ? one(r.campaignIds.map((id) => campaignCurrency.get(id))) : one(accounts.filter((a) => !r.clientId || a.clientId === r.clientId).map((a) => a.currency));
   const count = new Map(counts.map((c) => [c.ruleId, c._count._all]));
   return rules.map((r) => ({
     ...fromRow(r),
@@ -637,6 +646,7 @@ export async function listRules(access: Access) {
     lastFiredAt: r.lastFiredAt,
     firings7d: count.get(r.id) ?? 0,
     createdAt: r.createdAt,
+    currency: currencyOf(r),
   }));
 }
 

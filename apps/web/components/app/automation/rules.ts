@@ -52,10 +52,10 @@ export const isBudget = (a: RuleAction) => a === "BUDGET_UP" || a === "BUDGET_DO
 export const windowWord = (days: number) => (days === 1 ? "yesterday" : `the last ${days} days`);
 const cooldownWord = (h: number) => COOLDOWNS.find((c) => c.value === h)?.label ?? `${h} hours`;
 
-/** "spend > PKR 5,000" */
+/** "spend is above PKR 5,000", "results are below 1" */
 export function conditionText(metric: RuleMetric, op: "gt" | "lt", value: number, currency: string | null) {
   const n = MONEY_METRICS.includes(metric) && currency ? fmtMoney(value, currency) : metric === "ctr" ? `${value}%` : metric === "roas" ? `${value}x` : value.toLocaleString("en-US");
-  return `${METRIC_WORD[metric]} ${op === "gt" ? "above" : "below"} ${n}`;
+  return `${METRIC_WORD[metric]} ${metric === "results" ? "are" : "is"} ${op === "gt" ? "above" : "below"} ${n}`;
 }
 
 /** The rule in a sentence. */

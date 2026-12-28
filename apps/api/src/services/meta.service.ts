@@ -1376,6 +1376,28 @@ class MetaAdsService {
   }
 
   /**
+   * How many people a targeting reaches each month, as Meta estimates it for
+   * this ad account (location, ages, interests and custom audiences together).
+   */
+  async reachEstimate(
+    accessToken: string,
+    adAccountId: string,
+    targeting: Record<string, unknown>
+  ): Promise<{ lower: number | null; upper: number | null }> {
+    const params = new URLSearchParams({
+      optimization_goal: "REACH",
+      targeting_spec: JSON.stringify(targeting),
+      access_token: accessToken,
+    });
+    const data = await this.graphFetch<{
+      data?: Array<{ estimate_mau_lower_bound?: number; estimate_mau_upper_bound?: number; estimate_ready?: boolean }>;
+    }>(`${GRAPH_BASE}/${this.accountPath(adAccountId)}/delivery_estimate?${params.toString()}`);
+    const e = data.data?.[0];
+    const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null);
+    return { lower: n(e?.estimate_mau_lower_bound), upper: n(e?.estimate_mau_upper_bound) };
+  }
+
+  /**
    * Interest keyword search — type-ahead for the audience step.
    */
   async searchInterests(

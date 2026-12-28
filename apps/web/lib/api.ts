@@ -259,6 +259,8 @@ export interface AutomationRule extends AutomationRuleInput {
   /** Times it acted or told the team in the last 7 days. */
   firings7d: number;
   createdAt: string;
+  /** The currency of what it watches, when that's one currency. */
+  currency?: string | null;
 }
 export interface RulePreview {
   /** Active targets in the rule's scope. */
@@ -932,6 +934,8 @@ export interface AdAccount {
   health?: AdAccountHealth | null;
   /** Spend over the last 30 days, in the account's currency. */
   spend30d?: number;
+  /** TikTok only: about TikTok's smallest daily budget in this currency ($20 converted; exact in USD). Null when unknown. */
+  tiktokMinDaily?: number | null;
 }
 
 export interface AdAccountHealth {
@@ -2678,6 +2682,8 @@ export function useApiClient() {
         method: "POST",
         body: JSON.stringify(data),
       }),
+    metaReachEstimate: (targeting: MetaTargetingSpec, adAccountId?: string | null) =>
+      apiFetch<{ lower: number | null; upper: number | null }>("/meta/reach-estimate", { method: "POST", body: JSON.stringify({ targeting, adAccountId: adAccountId ?? undefined }) }),
     searchMetaInterests: (q: string) =>
       apiFetch<MetaTargetingSuggestion[]>(
         `/meta/interests${buildQuery({ q })}`

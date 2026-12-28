@@ -114,13 +114,51 @@ async function publishTikTok(req: Request, res: Response, workspaceId: string, c
     return res.status(201).json({ success: true, campaign: updated, tiktok: { campaignId: r.campaignId, adGroupId: r.adGroupId, adId: r.adId } });
   } catch (err) {
     if (!(err instanceof TikTokPublishError)) throw err;
+    // Keep what was picked on the draft, so a retry (any browser, or Command) starts from it.
+    const kept = tiktokDraftOf(req.body);
     // Checks before anything was sent (no `step`) aren't a failed publish.
-    if (err.step) {
-      await prisma.campaign.update({ where: { id: campaign.id }, data: { publishError: err.message } }).catch(() => undefined);
-      console.error(`[campaigns/publish] TikTok FAILED at "${err.step}": ${err.detail ?? err.message}`);
+    if (err.step || kept) {
+      await prisma.campaign
+        .update({ where: { id: campaign.id }, data: { ...(err.step ? { publishError: err.message } : {}), ...(kept && !campaign.externalId ? { targeting: kept } : {}) } })
+        .catch(() => undefined);
     }
+    if (err.step) console.error(`[campaigns/publish] TikTok FAILED at "${err.step}": ${err.detail ?? err.message}`);
     return res.status(err.status).json({ error: err.message, title: err.title ?? "TikTok error", ...(err.action ? { action: err.action } : {}), detail: err.detail, step: err.step ?? null, fixStep: err.fixStep });
   }
+}
+
+/** Bounded text, or undefined. */
+const keepText = (v: unknown, max = 500) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
+const keepObj = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+
+/**
+ * A TikTok publish body as the draft's targeting: countries, ages and gender
+ * in TikTok terms, plus the ad (video or post, name and logo, text, link,
+ * pixel) under `publishDraft`. Only known fields, bounded. Null: no countries.
+ */
+function tiktokDraftOf(body: unknown): Prisma.InputJsonValue | null {
+  const b = keepObj(body);
+  if (!b) return null;
+  const codes = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[A-Z0-9_]{2,16}$/.test(x)).slice(0, 60) : []);
+  const countries = codes(b.countries);
+  if (!countries.length) return null;
+  const gender = b.gender === "FEMALE" || b.gender === "MALE" ? b.gender : "ALL";
+  const video = keepObj(b.video);
+  const identity = keepObj(b.identity);
+  const post = keepObj(b.post);
+  const pick = (o: Record<string, unknown> | null, keys: string[]) => (o ? Object.fromEntries(keys.map((k) => [k, keepText(o[k], 1000)]).filter(([, v]) => v !== undefined)) : undefined);
+  const publishDraft = {
+    kind: b.kind === "post" ? "post" : "video",
+    video: pick(video, ["videoId", "coverImageId", "coverUrl", "name", "libraryCreativeId"]),
+    identity: pick(identity, ["identityId", "displayName", "avatarUrl"]),
+    post: pick(post, ["itemId", "identityId", "identityType", "text", "posterUrl", "accountName"]),
+    adText: keepText(b.adText, 200),
+    landingUrl: keepText(b.landingUrl, 2000),
+    callToAction: keepText(b.callToAction, 40),
+    pixelId: keepText(b.pixelId, 40),
+    optimizationEvent: keepText(b.optimizationEvent, 40),
+  };
+  return JSON.parse(JSON.stringify({ countries, ages: codes(b.ages), gender, publishDraft })) as Prisma.InputJsonValue;
 }
 
 /**
@@ -362,7 +400,11 @@ router.post("/", async (req: Request, res: Response, next: NextFunction) => {
         budgetType: bt,
         startDate: parseDate(startDate),
         endDate: parseDate(endDate),
-        targeting: targeting ?? Prisma.JsonNull,
+        // A TikTok draft from the wizard keeps its choices in TikTok terms, bounded (see tiktokDraftOf).
+        targeting:
+          platform === "TIKTOK" && targeting && typeof targeting === "object" && "kind" in targeting
+            ? (tiktokDraftOf(targeting) ?? Prisma.JsonNull)
+            : (targeting ?? Prisma.JsonNull),
         status: "DRAFT",
         audienceId: (await parseAudienceId(req.body?.audienceId, workspace.id)) ?? null,
       },
@@ -464,8 +506,14 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
     if (endDate !== undefined) data.endDate = parseDate(endDate);
     if (targeting !== undefined) {
       // A TikTok campaign keeps TikTok's terms (countries, age groups, gender), also when a saved audience is applied to a draft.
+      // An unpublished TikTok draft from the wizard also keeps its ad (video, name and logo, text, link) for the next try.
+      const tiktokKept = existing.platform === "TIKTOK" && !existing.externalId && targeting && typeof targeting === "object" && "kind" in targeting ? tiktokDraftOf(targeting) : null;
       data.targeting =
-        targeting === null ? Prisma.JsonNull : existing.platform === "TIKTOK" ? (tiktokFromAudience(targeting).targeting as unknown as Prisma.InputJsonValue) : targeting;
+        targeting === null
+          ? Prisma.JsonNull
+          : existing.platform === "TIKTOK"
+            ? (tiktokKept ?? (tiktokFromAudience(targeting).targeting as unknown as Prisma.InputJsonValue))
+            : targeting;
     }
     const audienceId = await parseAudienceId(req.body?.audienceId, workspace.id);
     if (audienceId !== undefined) data.audience = audienceId ? { connect: { id: audienceId } } : { disconnect: true };

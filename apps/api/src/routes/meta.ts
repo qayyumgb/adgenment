@@ -508,6 +508,62 @@ router.get(
   }
 );
 
+/** Ids only from a saved-audience style spec: what Meta's estimate needs, nothing else. */
+function estimateSpec(t: unknown): Record<string, unknown> | null {
+  if (!t || typeof t !== "object") return null;
+  const s = t as Record<string, unknown>;
+  const ids = (v: unknown, key: "id" | "key", max: number) =>
+    Array.isArray(v)
+      ? v
+          .map((x) => (x && typeof x === "object" ? (x as Record<string, unknown>)[key] : null))
+          .filter((x): x is string => typeof x === "string" && /^[\w:.-]{1,64}$/.test(x))
+          .slice(0, max)
+          .map((x) => ({ [key]: x }))
+      : [];
+  const geo = (s.geo_locations ?? {}) as Record<string, unknown>;
+  const countries = Array.isArray(geo.countries) ? geo.countries.filter((c): c is string => typeof c === "string" && /^[A-Z]{2}$/.test(c)).slice(0, 50) : [];
+  const cities = ids(geo.cities, "key", 50);
+  const custom = ids(s.custom_audiences, "id", 20);
+  if (!countries.length && !cities.length && !custom.length) return null;
+  const age = (v: unknown, d: number) => (typeof v === "number" && v >= 13 && v <= 65 ? Math.round(v) : d);
+  const genders = Array.isArray(s.genders) ? s.genders.filter((g): g is number => g === 1 || g === 2) : [];
+  const interests = ids(s.interests, "id", 50);
+  return {
+    age_min: age(s.age_min, 18),
+    age_max: age(s.age_max, 65),
+    ...(genders.length ? { genders } : {}),
+    geo_locations: { ...(countries.length ? { countries } : {}), ...(cities.length ? { cities } : {}) },
+    ...(interests.length ? { flexible_spec: [{ interests }] } : {}),
+    ...(custom.length ? { custom_audiences: custom } : {}),
+  };
+}
+
+/**
+ * POST /meta/reach-estimate { targeting, adAccountId? } — Meta's monthly
+ * reach for a saved-audience spec: { lower, upper } (null when Meta can't say).
+ */
+router.post(
+  "/reach-estimate",
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const spec = estimateSpec(req.body?.targeting);
+      if (!spec) return res.json({ lower: null, upper: null });
+      const ctx = await resolveMetaContext(req);
+      if ("error" in ctx) return res.status(ctx.status).json({ error: ctx.error });
+      try {
+        res.json(await metaService.reachEstimate(ctx.token, ctx.accountId, spec));
+      } catch (err) {
+        // A spec Meta won't size (e.g. a custom audience still filling): no number, not an error.
+        console.warn("[meta] reach estimate", err instanceof Error ? err.message.slice(0, 200) : err);
+        res.json({ lower: null, upper: null });
+      }
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 /**
  * GET /meta/interests?q=<query> — type-ahead for the audience step.
  */

@@ -113,8 +113,8 @@ export function HoursTab({ campaign: c }: { campaign: Campaign }) {
   const w = d.autoWindow;
   const hh = (h: number) => `${String(h % 24).padStart(2, "0")}:00`;
   const dailyMeta = c.platform === "META" && c.budgetType !== "LIFETIME";
-  // TikTok campaigns made in TikTok Ads Manager: Advertix doesn't set their ad groups' dayparting.
-  const tiktokOutside = c.platform === "TIKTOK" && !c.externalAdSetId;
+  // TikTok campaigns made in TikTok Ads Manager (published, with no ad group of Advertix's): Advertix doesn't set their dayparting. A draft isn't one.
+  const tiktokOutside = c.platform === "TIKTOK" && !!c.externalId && !c.externalAdSetId;
 
   return (
     <div className="flex flex-col gap-5">

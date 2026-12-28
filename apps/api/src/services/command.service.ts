@@ -56,7 +56,7 @@ import { metaVideoIdOf, onTikTok as videoOnTikTok, tiktokVideosOf } from "./libr
 import { tiktokFromAudience, tiktokTargetingLine } from "../lib/tiktok-audience";
 import { decryptToken } from "../lib/crypto";
 import { tiktokService } from "./tiktok.service";
-import { TIKTOK_AD_TEXT_MAX, TIKTOK_CTAS, TIKTOK_MIN_DAILY_USD, TIKTOK_PIXEL_EVENTS, isSmartPlusObjective, tiktokObjective } from "./tiktok-publish.service";
+import { TIKTOK_AD_TEXT_MAX, TIKTOK_CTAS, TIKTOK_MIN_DAILY_USD, TIKTOK_PIXEL_EVENTS, isSmartPlusObjective, tiktokMinDailyApprox, tiktokObjective } from "./tiktok-publish.service";
 import { cancel as withdrawApproval, decide as decideApproval, holdReason, requestCommandApproval } from "./approvals.service";
 import { approvalContext } from "../lib/approval-context";
 import { CREDIT_COST, CreditsError, chargeCredits, requireCredits } from "./credits.service";
@@ -212,7 +212,7 @@ const DATE = { anyOf: [{ type: "string", format: "date" }, { type: "null" }] };
 // Text fields are plain strings ("" = not given): structured outputs allow
 // at most 16 nullable fields per schema, and the plan has more than that.
 const STR = { type: "string" };
-const ACTION_FIELDS = ["type", "campaignRef", "campaignName", "budgetMode", "amount", "period", "startDate", "endDate", "creativeRef", "creativeName", "audienceRef", "audienceName", "newName", "adText", "headline", "linkUrl", "pageName", "keepPaused", "creativeBrief", "audienceBrief", "goal", "runDate", "runTime", "destination", "phone"];
+const ACTION_FIELDS = ["type", "campaignRef", "campaignName", "budgetMode", "amount", "period", "startDate", "endDate", "creativeRef", "creativeName", "audienceRef", "audienceName", "newName", "adText", "headline", "linkUrl", "pageName", "keepPaused", "creativeBrief", "audienceBrief", "goal", "runDate", "runTime", "destination", "phone", "countries"];
 const PLAN_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -263,6 +263,7 @@ const PLAN_SCHEMA = {
           runTime: STR,
           destination: { type: "string", enum: ["", ...DESTS] },
           phone: STR,
+          countries: STR,
         },
       },
     },
@@ -318,6 +319,8 @@ const PlanZ = z.object({
           .default(null)
           .transform((v) => (v ? DEST_META[v] : null)),
         phone: opt,
+        /** "PK" or "AE,SA": where a launch runs when they say countries instead of a saved audience. */
+        countries: opt.transform((v) => (v ? [...new Set(v.split(/[\s,;]+/).map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z]{2}$/.test(x)))].slice(0, 30) : [])),
       })
     )
     .max(MAX_ACTIONS * 2),
@@ -345,6 +348,7 @@ Never ask whether to create something they described or named that isn't listed:
 
 Add update_budget only when they give a budget (an amount, or a change such as "raise it by 20%"); ages, audience sizes and other numbers aren't budgets. Make one action per campaign per change: "pause A and B" is two actions; a new budget and a new end date for one campaign is two actions. "Launch A with @X and #Y at $50 a day from 1 Jan" is update_budget and update_schedule for A, then launch_campaign for A with creativeRef and audienceRef; the launch goes after the other changes to the same campaign. Text fields an action doesn't use are empty strings (""), and so is goal; budgetMode, amount, period and dates it doesn't use are null; keepPaused is false unless asked.
 
+For launch_campaign, when they say where it runs by country ("for Pakistan", "in the UAE and Saudi Arabia", "US only") and don't pick a saved audience with #, put the ISO 3166 two-letter codes in countries, comma separated ("PK", "AE,SA"), and leave audienceRef and audienceName empty: a country name is a place, not a saved audience, even when a saved audience's name contains it. Otherwise countries is "".
 For attach_creative, set_audience and launch_campaign, when you can't tell which creative or audience they mean, or it isn't in the lists, still return the action with that ref empty and the words they used in creativeName or audienceName: Advertix asks with choices and offers to create it. Never ask about a creative or an audience yourself, not which one and not whether to create it. Only ask yourself about the campaign, an amount or a date.
 Ask only in two cases: you can't tell which existing campaign they mean, or they want a budget or a date changed without saying to what. Then set status "question", ask ONE short, plain question, and return no actions. Never guess an amount or a date. Everything else is Advertix's to ask, so return the actions without it: a launch uses the campaign's own budget and dates unless they give new ones; Advertix asks for a launch's missing creative, audience, ad text, link or Page; and a new campaign's name, goal and budget are filled in on Advertix's new-campaign form (create_campaign with campaignName empty when they don't name it). When the answer is a choice, also give the choices in options (at most 6), each a short answer the person can tap: for a campaign, creative or audience, ref is its label and label is its name; otherwise ref is empty and label is the answer itself ("Daily budget", "Friday 9 January"). Don't add an "other" choice. When the question is open (an amount, say), options is empty; options is empty whenever status isn't "question". If they ask for every campaign of a client or a group without naming them, ask them to pick each campaign with "/".
 When the person answers a question, keep the whole command and put the answer where it belongs: ad text in adText, a web address in linkUrl, a Page name (or the name a TikTok ad shows) in pageName, a TikTok pixel nowhere (Advertix reads that answer itself), a picked campaign, creative or audience in its ref. An answer starting "Created" means they just made that item: it's now in the lists, so keep the create action and put the new item's label in the ref of every action that uses it.
@@ -630,7 +634,9 @@ export async function parseCommand(access: Access, user: User, body: Record<stri
       }
       ask(q);
     } else {
-      items = [...made.items, ...built.items];
+      // A draft made in this command already has the budget and dates it was asked for: drop those as no-ops.
+      const madeDrafts = new Set(made.items.filter((x) => x.type === "create_campaign" && x.campaignId).map((x) => x.campaignId));
+      items = [...made.items, ...built.items.filter((x) => !(x.status === "skipped" && x.campaignId && madeDrafts.has(x.campaignId)))];
       // Only things made along the way (a new creative, say): nothing left to confirm.
       status = items.every((it) => it.status === "done") ? "DONE" : "PREVIEW";
     }
@@ -866,7 +872,7 @@ type Resolved = {
 /* ── Made along the way (V3) ─────────────────────────────────────────────── */
 
 const CREATES: Partial<Record<ActionType, MentionKind>> = { create_creative: "creative", create_audience: "audience", create_campaign: "campaign" };
-const GOAL_NAME: Record<string, string> = { Traffic: "Website visits", Conversions: "Sales", "Lead Generation": "Leads", Awareness: "Awareness" };
+const GOAL_NAME: Record<string, string> = { Traffic: "Website visits", Conversions: "Sales", "Lead Generation": "Leads", Awareness: "Awareness", "Video Views": "Video views", Engagement: "Engagement" };
 
 /** What this command made, as done lines for the preview, and the latest of each kind for actions that don't name it. */
 type MadeSet = { items: CommandItem[]; creative: LibCreative | null; audience: LibAudience | null; campaign: Loaded | null; count: Record<MentionKind, number> };
@@ -1529,6 +1535,11 @@ async function launchItems(
       targeting = au.targeting;
     }
   }
+  // Countries said in the command ("for Pakistan"), when no audience is named: everyone 18+ there.
+  if (!overlay.audience && a.countries.length) {
+    audienceName = null;
+    targeting = { geo_locations: { countries: a.countries }, age_min: 18, age_max: 65 };
+  }
   if (targeting === null && c.targeting && typeof c.targeting === "object") targeting = c.targeting;
   if (!targeting) return { ask: { question: `Who should ${c.name} reach? Pick a saved audience, type # to search, or create one with AI.`, options: await libChoices(access, clientId, c, "audience"), create: libOffer("audience", a, c) } };
 
@@ -1659,7 +1670,10 @@ async function launchItems(
   }
 
   it.lines.push(`Creative: ${creative.name} (${creative.type.toLowerCase()})`);
-  it.lines.push(`Audience: ${audienceName ?? "its saved targeting"}${audienceLine(targeting) ? ` · ${audienceLine(targeting)}` : ""}`);
+  // Countries from the command's words show as they are; otherwise the audience's name (or the draft's own targeting) first.
+  const metaWho = audienceLine(targeting);
+  const metaFromWords = !overlay.audience && a.countries.length > 0;
+  it.lines.push(`Audience: ${metaFromWords ? metaWho : `${audienceName ?? "its saved targeting"}${metaWho ? ` · ${metaWho}` : ""}`}`);
   it.lines.push(`Ad text: “${short(adText, 140)}”${a.adText ? "" : " (from the creative)"}`);
   if (headline) it.lines.push(`Headline: ${short(headline, 80)}`);
   it.lines.push(
@@ -1783,10 +1797,28 @@ async function launchTikTokItems(access: Access, r: Resolved, c: Loaded, overlay
       targeting = au.targeting;
     }
   }
+  // Countries said in the command ("for Pakistan"), when no audience is named: everyone 18+ there.
+  const fromWords = !overlay.audience && a.countries.length > 0;
+  if (fromWords) {
+    audienceName = null;
+    targeting = { countries: a.countries, ages: [], gender: "ALL" };
+  }
   if (targeting === null && c.targeting && typeof c.targeting === "object") targeting = c.targeting;
-  if (!targeting) return { ask: { question: `Who should ${c.name} reach on TikTok? Pick a saved audience, type # to search, or create one with AI.`, options: await libChoices(access, clientId, c, "audience"), create: libOffer("audience", a, c) } };
+  const askWho = (why: string) => ({
+    ask: { question: `${why}Who should ${c.name} reach on TikTok? Pick a saved audience, type # to search, say the countries, or create one with AI.`, options: [] as CommandOption[], create: libOffer("audience", a, c) },
+  });
+  if (!targeting) {
+    const ask = askWho("");
+    ask.ask.options = await libChoices(access, clientId, c, "audience");
+    return ask;
+  }
   const aud = tiktokFromAudience(targeting);
-  if (!aud.targeting.locationIds.length) return blocked(`${audienceName ? `“${audienceName}”` : "Its audience"} has no country TikTok can use. Add a country to it first.`);
+  if (!aud.targeting.locationIds.length) {
+    // TikTok targets countries: an audience of cities or regions only (often a Meta one) can't run there.
+    const ask = askWho(`${audienceName ? `“${audienceName}”` : "Its audience"} has no country TikTok can use (TikTok targets countries, not cities). `);
+    ask.ask.options = await libChoices(access, clientId, c, "audience");
+    return ask;
+  }
   if (aud.unknownCountries.length) it.problems.push(`Advertix can't target ${aud.unknownCountries.map(countryName).join(", ")} on TikTok yet.`);
   if (aud.leftOut.length) it.notes.push(`TikTok doesn't use the audience's ${aud.leftOut.join(", ")}: those stay on Meta.`);
 
@@ -1877,6 +1909,11 @@ async function launchTikTokItems(access: Access, r: Resolved, c: Loaded, overlay
   const lifetime = c.budgetType === "LIFETIME";
   if (!(budget > 0)) it.problems.push(`It has no budget yet. Add one to the command, like “launch /${c.name} at $20 a day”.`);
   if (!lifetime && budget > 0 && (cur ?? "USD").toUpperCase() === "USD" && budget < TIKTOK_MIN_DAILY_USD) it.problems.push(`TikTok's smallest daily budget is ${money(TIKTOK_MIN_DAILY_USD, cur)}.`);
+  else if (!lifetime && budget > 0 && (cur ?? "USD").toUpperCase() !== "USD") {
+    // Outside USD TikTok's minimum is about $20 converted: a warning, since TikTok's own figure can be lower.
+    const about = await tiktokMinDailyApprox(cur);
+    if (about && budget < about) it.notes.push(`TikTok usually needs about ${money(about, cur)} a day (US$20) or more, so it may refuse ${money(budget, cur)}.`);
+  }
   if (lifetime && !endDay) it.problems.push("It has a total budget, so it needs an end date. Add one, like “until 15 Jan”.");
   if (startDay && startDay < today) it.problems.push(`Its start date (${niceDay(startDay)}) has passed. Give it a new one, or say “start today”.`);
   if (endDay && endDay < today) it.problems.push(`Its end date (${niceDay(endDay)}) has passed. Give it a new one.`);
@@ -1896,7 +1933,7 @@ async function launchTikTokItems(access: Access, r: Resolved, c: Loaded, overlay
   };
 
   it.lines.push(`Video: ${creative.name}`);
-  it.lines.push(`Audience: ${audienceName ?? "its saved targeting"} · ${tiktokTargetingLine(t, countryName)}`);
+  it.lines.push(`Audience: ${fromWords ? tiktokTargetingLine(t, countryName) : `${audienceName ?? "its saved targeting"} · ${tiktokTargetingLine(t, countryName)}`}`);
   it.lines.push(`Ad text: “${short(adText, 140)}”${typed ? "" : " (from the creative)"}`);
   it.lines.push(`Opens: ${link}`);
   it.lines.push(`Shows as: ${identity.displayName}`);
@@ -1980,14 +2017,15 @@ async function runItem(workspaceId: string, user: User, it: CommandItem, approva
     console.error("[command] run failed", err instanceof Error ? err.message : err);
     r = { status: 500, body: { error: "Something went wrong running this change. Nothing was changed." } };
   }
-  const b = (r.body ?? {}) as { error?: unknown; pendingApproval?: boolean; approval?: { id?: string }; id?: unknown; name?: unknown; adId?: unknown; draft?: unknown; notes?: unknown };
+  const b = (r.body ?? {}) as { error?: unknown; action?: unknown; pendingApproval?: boolean; approval?: { id?: string }; id?: unknown; name?: unknown; adId?: unknown; draft?: unknown; notes?: unknown };
   const finishedAt = new Date().toISOString();
   if (r.status === 202 && b.pendingApproval) return { ...it, status: "waiting", error: null, approvalId: b.approval?.id ?? null, finishedAt };
   if (r.status >= 200 && r.status < 300) {
     const changes = it.campaignId
       ? await prisma.changeLog.findMany({ where: { workspaceId, campaignId: it.campaignId, actorUserId: user.id, createdAt: { gte: startedAt } }, select: { id: true }, orderBy: { createdAt: "asc" } })
       : [];
-    const done: CommandItem = { ...it, status: "done", error: null, changeIds: changes.map((x) => x.id), finishedAt };
+    // A retry that went through: the earlier failure's "fix it on the platform" link goes.
+    const done: CommandItem = { ...it, status: "done", error: null, changeIds: changes.map((x) => x.id), finishedAt, link: it.link?.href.startsWith("https://") ? null : (it.link ?? null) };
     if (it.type === "duplicate_campaign" && typeof b.id === "string") {
       const name = typeof b.name === "string" ? b.name : String(it.after.name ?? "the copy");
       done.after = { ...it.after, campaignId: b.id };
@@ -2008,7 +2046,27 @@ async function runItem(workspaceId: string, user: User, it: CommandItem, approva
   // Starting a just-published draft: it's on Meta already, paused.
   const PAUSED_NOTE = "It's on Meta and paused, so nothing spends. Fix this, then Retry to start it.";
   const onMetaPaused = it.type === "launch_campaign" && it.call.path.endsWith("/launch") && it.before.status === "PAUSED" && !it.notes.includes(PAUSED_NOTE);
-  return { ...it, status: "failed", error: message.slice(0, 400), ...(onMetaPaused ? { notes: [...it.notes, PAUSED_NOTE] } : {}), finishedAt };
+  // A publish that didn't go through published nothing: "It's published paused…" no longer holds.
+  const notPublished = it.type === "launch_campaign" && it.call.path.endsWith("/publish");
+  const notes = notPublished ? it.notes.filter((n) => n !== PAUSED_NOTES.kept && n !== PAUSED_NOTES.starts) : onMetaPaused ? [...it.notes, PAUSED_NOTE] : it.notes;
+  // The fix lives on the platform (billing, Business settings): link straight to it.
+  const fix = platformFix(b.action);
+  return { ...it, status: "failed", error: message.slice(0, 400), notes, ...(fix ? { link: fix } : {}), finishedAt };
+}
+
+const FIX_HOSTS = ["ads.tiktok.com", "business.facebook.com", "adsmanager.facebook.com", "www.facebook.com"];
+
+/** An error's { label, url } for the place to fix it, only on the platforms' own sites. */
+function platformFix(a: unknown): { href: string; label: string } | null {
+  if (!a || typeof a !== "object") return null;
+  const { label, url } = a as { label?: unknown; url?: unknown };
+  if (typeof label !== "string" || !label || typeof url !== "string") return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && FIX_HOSTS.includes(u.hostname) ? { href: u.toString(), label: label.slice(0, 60) } : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
