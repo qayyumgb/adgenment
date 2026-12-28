@@ -11,6 +11,7 @@ import { copyContext, validFields, writeCopy } from "../services/design-copy.ser
 import { requireAuth } from "../middleware/auth";
 import { requireWorkspace } from "../lib/workspace";
 import { prisma } from "../lib/prisma";
+import { countryCodeFromName, countryNameOf } from "../lib/tiktok-geo";
 
 const router = Router();
 
@@ -481,24 +482,29 @@ router.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const workspace = await requireWorkspace(req.dbUserId!);
-      const { description } = (req.body ?? {}) as { description?: unknown };
+      const { description, platforms } = (req.body ?? {}) as { description?: unknown; platforms?: unknown };
       if (typeof description !== "string" || description.trim().length < 10) {
         return res.status(400).json({
           error: "Describe the audience in at least 10 characters.",
         });
       }
+      // Where it will be used. TikTok only: countries, ages and gender, so no Meta lookups (or Meta account) are needed.
+      const tiktokOnly = Array.isArray(platforms) && platforms.length > 0 && platforms.every((p) => p === "TIKTOK");
 
-      const adAccount = await prisma.adAccount.findFirst({
-        where: { workspaceId: workspace.id, platform: "META", isActive: true },
-        orderBy: { createdAt: "desc" },
-      });
-      if (!adAccount) {
-        return res.status(400).json({
-          error:
-            "Connect a Meta ad account first (Connections) — we resolve interests and locations against Meta to build a real audience.",
+      let token = "";
+      if (!tiktokOnly) {
+        const adAccount = await prisma.adAccount.findFirst({
+          where: { workspaceId: workspace.id, platform: "META", isActive: true },
+          orderBy: { createdAt: "desc" },
         });
+        if (!adAccount) {
+          return res.status(400).json({
+            error:
+              "Connect a Meta ad account first (Connections): Advertix looks up interests and locations on Meta to build a real audience. For a TikTok-only audience, pick TikTok under Use on.",
+          });
+        }
+        token = metaService.decryptToken(adAccount.accessToken);
       }
-      const token = metaService.decryptToken(adAccount.accessToken);
 
       // 1. LLM proposes a structured targeting definition (names, not IDs).
       let proposal: {
@@ -514,7 +520,9 @@ router.post(
       await requireCredits(workspace.id, CREDIT_COST.audience);
       try {
         const { json } = await aiService.generateAudienceTargeting(
-          description.trim()
+          tiktokOnly
+            ? `${description.trim()}\n\n(This audience is for TikTok, which targets countries, ages and gender only: list the countries, also when the description names cities.)`
+            : description.trim()
         );
         proposal = JSON.parse(json);
         await chargeCredits(workspace.id, req.dbUserId!, "audience", CREDIT_COST.audience).catch((e) => console.error("[credits]", e));
@@ -539,6 +547,29 @@ router.post(
       const interestNames = asStrings(proposal.interests, 8);
       const countryNames = asStrings(proposal.geo?.countries, 10);
       const cityNames = asStrings(proposal.geo?.cities, 10);
+      const ageMin = clampAge(proposal.age_min, 18);
+      const ageMax = Math.max(ageMin, clampAge(proposal.age_max, 65));
+      const genders = mapGenders(proposal.genders);
+      const name = typeof proposal.name === "string" && proposal.name.trim() ? proposal.name.trim().slice(0, 80) : "AI audience";
+      const rationale = typeof proposal.rationale === "string" && proposal.rationale.trim() ? proposal.rationale.trim() : description.trim();
+
+      if (tiktokOnly) {
+        // Country names → codes TikTok takes; cities and interests aren't used on TikTok.
+        const codes = [...new Set(countryNames.map(countryCodeFromName).filter((c): c is string => !!c))];
+        return res.json({
+          name,
+          type: normalizeAudienceType(proposal.type),
+          description: rationale,
+          targeting: {
+            age_min: ageMin,
+            age_max: ageMax,
+            ...(genders.length ? { genders } : {}),
+            ...(codes.length ? { geo_locations: { countries: codes } } : {}),
+          },
+          resolved: { interests: [], countries: codes.map((c) => ({ key: c, name: countryNameOf(c), type: "country", countryCode: c })), cities: [] },
+          approxSize: null,
+        });
+      }
 
       const [interestRes, countryRes, cityRes] = await Promise.all([
         Promise.all(
@@ -576,9 +607,6 @@ router.post(
       const cities = foundCities.map((c) => ({ key: c.key, name: c.name, ...(c.countryCode ? { country_code: c.countryCode } : {}) }));
 
       // 3. Assemble the MetaTargeting spec.
-      const ageMin = clampAge(proposal.age_min, 18);
-      const ageMax = Math.max(ageMin, clampAge(proposal.age_max, 65));
-      const genders = mapGenders(proposal.genders);
       const hasGeo = countries.length > 0 || cities.length > 0;
       const targeting: MetaTargeting = {
         age_min: ageMin,
@@ -607,15 +635,9 @@ router.post(
         ) || null;
 
       return res.json({
-        name:
-          typeof proposal.name === "string" && proposal.name.trim()
-            ? proposal.name.trim().slice(0, 80)
-            : "AI audience",
+        name,
         type: normalizeAudienceType(proposal.type),
-        description:
-          typeof proposal.rationale === "string" && proposal.rationale.trim()
-            ? proposal.rationale.trim()
-            : description.trim(),
+        description: rationale,
         targeting,
         resolved: {
           interests,

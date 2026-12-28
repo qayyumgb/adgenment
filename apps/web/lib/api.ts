@@ -2552,10 +2552,11 @@ export function useApiClient() {
     duplicateAudience: (id: string) =>
       apiFetch<Audience>(`/audiences/${id}/duplicate`, { method: "POST" }),
     /** AI-build: plain-English description → resolved, editable targeting. */
-    generateAudienceTargeting: (description: string) =>
+    /** `platforms`: where it will be used; TikTok only skips the Meta lookups (countries, ages and gender). */
+    generateAudienceTargeting: (description: string, platforms?: Platform[]) =>
       apiFetch<GeneratedAudience>("/ai/generate-audience", {
         method: "POST",
-        body: JSON.stringify({ description }),
+        body: JSON.stringify({ description, ...(platforms?.length ? { platforms } : {}) }),
       }),
 
     /* Budget optimizer (DB-only planning in v1; no auto-mode) */

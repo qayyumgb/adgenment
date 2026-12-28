@@ -42,6 +42,25 @@ export function tiktokLocationIds(countries: string[]): string[] {
   return [...new Set(countries.map((c) => GEONAMES[c.trim().toUpperCase()]).filter((x): x is string => Boolean(x)))];
 }
 
+const REGION = new Intl.DisplayNames(["en"], { type: "region" });
+const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/^the\s+/, "").replace(/[^a-z ]/g, "").replace(/\s+/g, " ").trim();
+const ALIASES: Record<string, string> = {
+  usa: "US", us: "US", america: "US", "united states of america": "US", uk: "GB", england: "GB", britain: "GB", "great britain": "GB", scotland: "GB", wales: "GB",
+  uae: "AE", emirates: "AE", ksa: "SA", "south korea": "KR", korea: "KR", russia: "RU", vietnam: "VN", turkey: "TR", turkiye: "TR", "czech republic": "CZ", holland: "NL",
+};
+const BY_NAME: Record<string, string> = Object.fromEntries(Object.keys(GEONAMES).map((code) => [norm(REGION.of(code) ?? code), code]));
+
+/** A country's code from its name ("Pakistan", "UAE", "the UK") or code, among the countries TikTok takes; null when unknown. */
+export function countryCodeFromName(name: string): string | null {
+  const raw = name.trim();
+  if (/^[A-Za-z]{2}$/.test(raw) && GEONAMES[raw.toUpperCase()]) return raw.toUpperCase();
+  const n = norm(raw);
+  return ALIASES[n] ?? BY_NAME[n] ?? null;
+}
+
+/** A country code's English name ("PK" → "Pakistan"). */
+export const countryNameOf = (code: string) => REGION.of(code.toUpperCase()) ?? code;
+
 /** Whether Advertix can target this country on TikTok. */
 export const tiktokCountryKnown = (code: string) => Boolean(GEONAMES[code.trim().toUpperCase()]);
 

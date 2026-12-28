@@ -106,6 +106,19 @@ const clampAge = (v: string, fallback: number) => {
   return Number.isFinite(n) ? Math.min(65, Math.max(13, n)) : fallback;
 };
 
+/** The platforms a description names ("for TikTok", "on Facebook and TikTok"), or null when it names none. */
+export function platformsIn(text: string): Where[] | null {
+  const t = text.toLowerCase();
+  const tiktok = /tik\s*-?\s*tok/.test(t);
+  const meta = /\b(meta|facebook|instagram|fb|insta|ig)\b/.test(t);
+  if ((tiktok && meta) || /\bboth\s+platforms\b/.test(t)) return ["META", "TIKTOK"];
+  if (tiktok) return ["TIKTOK"];
+  if (meta) return ["META"];
+  return null;
+}
+
+const sameWhere = (a: Where[], b: Where[]) => a.length === b.length && a.every((x) => b.includes(x));
+
 /** Targeting saved with the audience. City and custom-audience names are kept so editing shows names, not ids. */
 function specFrom(f: Form): MetaTargetingSpec {
   const ageMin = clampAge(f.ageMin, 18);
@@ -349,10 +362,21 @@ export function AudienceDialog({
   const [ratio, setRatio] = useState(1);
   const { confirm, dialog: confirmDialog } = useConfirm();
 
+  // A description that names a platform sets "Use on" ("Women 25–44 in Pakistan, for TikTok").
+  const named = useMemo(() => platformsIn(prompt), [prompt]);
+  const describe = (text: string) => {
+    const before = platformsIn(prompt);
+    const now = platformsIn(text);
+    setPrompt(text);
+    if (now && (!before || !sameWhere(before, now))) setF((x) => (sameWhere(x.platforms, now) ? x : { ...x, platforms: now }));
+  };
+  const tiktokOnly = f.platforms.length === 1 && f.platforms[0] === "TIKTOK";
+
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
-    setF(editing ? formFrom(editing) : emptyForm());
+    const fromPrompt = !editing && initialPrompt ? platformsIn(initialPrompt) : null;
+    setF(editing ? formFrom(editing) : fromPrompt ? { ...emptyForm(), platforms: fromPrompt } : emptyForm());
     setDirty(false);
     setDrafted(false);
     setPrompt(initialPrompt ?? "");
@@ -376,7 +400,7 @@ export function AudienceDialog({
     if (drafted && dirty && !(await confirm({ title: "Draft again?", body: "This replaces the fields you've edited.", confirmLabel: "Draft again" }))) return;
     setBusy(true);
     try {
-      const r = await api.generateAudienceTargeting(prompt.trim());
+      const r = await api.generateAudienceTargeting(prompt.trim(), f.platforms);
       setF({
         ...emptyForm(),
         platforms: f.platforms,
@@ -502,9 +526,26 @@ export function AudienceDialog({
 
         {tab === "describe" && (
           <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
+              <span className="flex flex-col leading-tight">
+                Use on
+                <span className="text-xs font-normal text-ink-3">{named ? "Set from your description" : "Or name it in the description, like “for TikTok”"}</span>
+              </span>
+              <Segmented
+                label="Use on"
+                size="sm"
+                value={f.platforms.length === 2 ? "BOTH" : f.platforms[0]}
+                onChange={(v) => setF((x) => ({ ...x, platforms: v === "BOTH" ? ["META", "TIKTOK"] : [v as Where] }))}
+                options={[
+                  { value: "META", label: "Meta" },
+                  { value: "TIKTOK", label: "TikTok" },
+                  { value: "BOTH", label: "Both" },
+                ]}
+              />
+            </div>
             <textarea
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => describe(e.target.value)}
               onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "Enter" && void draft()}
               rows={4}
               placeholder="e.g. Women 25–44 in the US and Canada who buy clean skincare and follow wellness creators"
@@ -525,7 +566,7 @@ export function AudienceDialog({
                   <>
                     <MenuLabel>Start from a template</MenuLabel>
                     {AUDIENCE_TEMPLATES.map((t) => (
-                      <MenuItem key={t.label} onSelect={() => (setPrompt(t.body), closeMenu())}>
+                      <MenuItem key={t.label} onSelect={() => (describe(t.body), closeMenu())}>
                         {t.label}
                       </MenuItem>
                     ))}
@@ -535,7 +576,9 @@ export function AudienceDialog({
               <span className="text-xs text-ink-3">Cmd/Ctrl + Enter to draft</span>
             </div>
             <AiNote title="How it works">
-              Advertix turns the description into targeting and looks up every interest and location on Meta, so what you save is real, editable targeting. You review it on the Build tab before saving. Needs a connected Meta ad account.
+              {tiktokOnly
+                ? "Advertix turns the description into TikTok targeting: countries, ages and gender (TikTok audiences don't use cities or interests here). No Meta account needed. You review it on the Build tab before saving."
+                : `Advertix turns the description into targeting and looks up every interest and location on Meta, so what you save is real, editable targeting${f.platforms.includes("TIKTOK") ? " (TikTok uses its countries, ages and gender)" : ""}. You review it on the Build tab before saving. Needs a connected Meta ad account.`}
             </AiNote>
           </div>
         )}
