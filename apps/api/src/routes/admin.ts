@@ -3,6 +3,8 @@ import { requireAuth } from "../middleware/auth";
 import { adminCancelDeletion, adminScheduleDeletion, adminWorkspaces, deletionHistory, isSuperadmin } from "../services/retention.service";
 import { adminUserActivity, adminUsers } from "../services/admin-users.service";
 import { setTopicStatus, unmetRequests } from "../services/command-gaps.service";
+import { aiPromptLogs } from "../services/ai-log.service";
+import { listLessons, reviewUnmetCommands, updateLesson } from "../services/command-lessons.service";
 
 /**
  * Superadmin (plan C15b): locked workspaces and their deletion. Only users
@@ -77,6 +79,45 @@ router.get("/requests", async (req: Request, res: Response, next: NextFunction) 
 router.post("/requests/topic", async (req: Request, res: Response, next: NextFunction) => {
   try {
     res.json(await setTopicStatus(req.body?.topic, req.body?.status, by(req)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /admin/ai-prompts?days&feature&outcome&search&cursor — every AI request, newest first, with a summary per feature. */
+router.get("/ai-prompts", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(await aiPromptLogs(req.query));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /admin/command-lessons?status=PROPOSED|ACTIVE|REJECTED — Command lessons. */
+router.get("/command-lessons", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(await listLessons(req.query.status));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /admin/command-lessons/review — run the daily review now (one at a time, at most every 10 minutes). */
+let lastManualReview = 0;
+router.post("/command-lessons/review", async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (Date.now() - lastManualReview < 10 * 60_000) return res.status(429).json({ error: "The review ran in the last 10 minutes. Try again later." });
+    lastManualReview = Date.now();
+    res.json(await reviewUnmetCommands());
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /admin/command-lessons/:id { status?, pattern?, guidance? } — turn on, turn off, or reword (reworded ones are tested again). */
+router.post("/command-lessons/:id", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(await updateLesson(req.params.id, req.body ?? {}, by(req)));
   } catch (err) {
     next(err);
   }

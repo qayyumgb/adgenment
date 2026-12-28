@@ -9,7 +9,8 @@
 
 import { Prisma, type Insight, type InsightType } from "@prisma/client";
 import { prisma } from "../lib/prisma";
-import { aiService } from "./ai.service";
+import { AI_MODELS, aiService } from "./ai.service";
+import { trackAi } from "./ai-log.service";
 import { suggestionsService } from "./suggestions.service";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -152,7 +153,7 @@ class InsightsService {
 
     let aiInsights: AiInsight[] = [];
     try {
-      const { json } = await aiService.generateInsights(userMessage);
+      const { json } = await trackAi({ feature: "insights", workspaceId, input: `(automatic) insights for ${campaignData.length} campaigns`, model: AI_MODELS.text }, () => aiService.generateInsights(userMessage));
       const parsed = JSON.parse(json) as { insights?: AiInsight[] };
       aiInsights = Array.isArray(parsed.insights) ? parsed.insights : [];
     } catch (err) {

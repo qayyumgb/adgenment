@@ -760,6 +760,52 @@ export interface DesignExport {
 
 /* Superadmin: Unmet requests (what Command couldn't do) */
 export type UnmetGap = "unsupported" | "blocked" | "question";
+/** The daily lesson review's verdict on an unmet command. */
+export type CommandReview = "not_ads" | "doable" | "new_feature" | "unclear";
+export type AiFeature = "planner" | "ask" | "ad_copy" | "carousel_copy" | "audience" | "image" | "design_copy" | "budget" | "insights" | "command" | "command_ad_text" | "command_review";
+export type AiOutcome = "ok" | "question" | "unanswered" | "refused" | "failed";
+export interface AiPromptRow {
+  id: string;
+  at: string;
+  feature: AiFeature;
+  input: string;
+  outcome: AiOutcome;
+  error: string | null;
+  note: string | null;
+  model: string | null;
+  tokens: number;
+  ms: number;
+  workspace: string | null;
+  by: string | null;
+}
+export interface AiPromptsPage {
+  days: number;
+  summary: { feature: AiFeature; total: number; notAnswered: number }[];
+  prompts: AiPromptRow[];
+  next: string | null;
+}
+export type LessonStatus = "PROPOSED" | "ACTIVE" | "REJECTED";
+export interface CommandLesson {
+  id: string;
+  pattern: string;
+  guidance: string;
+  status: LessonStatus;
+  verified: boolean | null;
+  verifyNote: string | null;
+  examples: { id: string; text: string }[];
+  decidedBy: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+}
+export interface LessonReviewResult {
+  reviewed: number;
+  notAds: number;
+  doable: number;
+  newFeature: number;
+  unclear: number;
+  lessons: number;
+  dropped: string[];
+}
 export type TopicStatus = "OPEN" | "PLANNED" | "DONE" | "WONT";
 export interface UnmetTopic {
   key: string;
@@ -775,7 +821,7 @@ export interface UnmetTopic {
   lastAt: string;
   /** Asked again after it was marked Planned, Done or Won't do. */
   newSince: number;
-  examples: { id: string; text: string; gap: UnmetGap; why: string | null; workspace: string; by: string; at: string; requested: boolean; note: string | null }[];
+  examples: { id: string; text: string; gap: UnmetGap; why: string | null; workspace: string; by: string; at: string; requested: boolean; note: string | null; review: CommandReview | null }[];
 }
 
 /* Superadmin: Users (leads) */
@@ -2450,6 +2496,19 @@ export function useApiClient() {
     copyDesign: (id: string, data: { name: string; width: number; height: number; data: Record<string, unknown> }) => apiFetch<DesignSummary>(`/designs/${id}/copy`, { method: "POST", body: JSON.stringify(data) }),
     exportDesign: (id: string, png: Blob) => uploadDesignFile<DesignExport>(`/designs/${id}/export`, png),
     getAdminWorkspaces: (filter: "locked" | "all") => apiFetch<{ workspaces: AdminWorkspace[] }>(`/admin/workspaces?filter=${filter}`),
+    getAdminAiPrompts: (q: { days: number; feature?: AiFeature | null; outcome?: AiOutcome | "not_answered" | null; search?: string; cursor?: string | null }) => {
+      const p = new URLSearchParams({ days: String(q.days) });
+      if (q.feature) p.set("feature", q.feature);
+      if (q.outcome) p.set("outcome", q.outcome);
+      if (q.search) p.set("search", q.search);
+      if (q.cursor) p.set("cursor", q.cursor);
+      return apiFetch<AiPromptsPage>(`/admin/ai-prompts?${p}`);
+    },
+    getCommandLessons: (status: LessonStatus) =>
+      apiFetch<{ status: LessonStatus; counts: Record<LessonStatus, number>; unread: number; lastReviewAt: string | null; lessons: CommandLesson[] }>(`/admin/command-lessons?status=${status}`),
+    updateCommandLesson: (id: string, body: { status?: LessonStatus; pattern?: string; guidance?: string }) =>
+      apiFetch<Pick<CommandLesson, "id" | "status" | "pattern" | "guidance" | "verified" | "verifyNote" | "decidedBy" | "decidedAt">>(`/admin/command-lessons/${id}`, { method: "POST", body: JSON.stringify(body) }),
+    runCommandLessonReview: () => apiFetch<LessonReviewResult>("/admin/command-lessons/review", { method: "POST" }),
     getAdminRequests: (days: number) => apiFetch<{ days: number; total: number; capped: boolean; topics: UnmetTopic[] }>(`/admin/requests?days=${days}`),
     setAdminTopicStatus: (topic: string, status: TopicStatus) => apiFetch<{ key: string; status: TopicStatus; statusBy: string | null; statusAt: string }>("/admin/requests/topic", { method: "POST", body: JSON.stringify({ topic, status }) }),
     getAdminDeletions: () => apiFetch<{ deletions: WorkspaceDeletionRecord[] }>("/admin/deletions"),
