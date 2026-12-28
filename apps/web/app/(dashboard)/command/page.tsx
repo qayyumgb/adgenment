@@ -27,7 +27,7 @@ import { CreateSheet, type Created } from "@/components/app/command/CreateSheet"
  * approvals, Activity and Undo work as they do for clicks. Something the
  * command needs that doesn't exist yet (a new ad, audience or campaign) is
  * made with the usual AI flow in a panel, then the command carries on with
- * it. Meta only for now.
+ * it. Meta and TikTok.
  */
 
 const EXAMPLES: { label: string; text: string; caret: number }[] = [
@@ -264,15 +264,15 @@ export default function CommandPage() {
   };
 
   /** "Launch it" on a command that touched a draft: a new launch command, previewed before anything runs. */
-  const launch = (cmd: CommandView, d: { id: string; name: string }) => {
+  const launch = (cmd: CommandView, d: { id: string; name: string; platform?: string | null }) => {
     // A preview with nothing to change is done with.
     if (cmd.status === "PREVIEW") void api.commandAction(cmd.id, "cancel").catch(() => undefined);
-    void send(undefined, undefined, { text: `Launch /${d.name}`, mentions: [{ id: d.id, name: d.name, kind: "campaign", platform: "META" }] });
+    void send(undefined, undefined, { text: `Launch /${d.name}`, mentions: [{ id: d.id, name: d.name, kind: "campaign", platform: d.platform ?? "META" }] });
   };
 
   /** "Launch the copy": fill the box with the next command, its campaign already picked. */
   const next = (n: NonNullable<CommandItem["next"]>) => {
-    setMentions(n.mentions.map((m) => ({ id: m.id, name: m.name, kind: m.kind, platform: "META" })));
+    setMentions(n.mentions.map((m) => ({ id: m.id, name: m.name, kind: m.kind, platform: m.platform ?? "META" })));
     box.current?.fill(n.text);
   };
 

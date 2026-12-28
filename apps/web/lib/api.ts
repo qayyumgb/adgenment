@@ -164,7 +164,7 @@ export interface CommandItem {
   /** After it ran: where to look (the new copy, the launched campaign). */
   link: { href: string; label: string } | null;
   /** After it ran: the obvious next command, ready to fill in. */
-  next: { label: string; text: string; mentions: { id: string; name: string; kind: MentionKind }[] } | null;
+  next: { label: string; text: string; mentions: { id: string; name: string; kind: MentionKind; platform?: string | null }[] } | null;
   /** When it runs, if not straight away (ISO). */
   runAt?: string | null;
   /** A launch preview's "Keep it paused" switch: on/off, or null when there's no switch. */
@@ -185,7 +185,7 @@ export interface CommandView {
   /** What Edit puts back in the box: the command with its answers, picked items as chips (null for older commands). */
   edit: { text: string; mentions: { id: string; name: string; kind: MentionKind; platform?: string | null; creativeType?: CreativeType | null }[] } | null;
   /** A draft this command changed (or found already done): offer to launch it. */
-  launchDraft: { id: string; name: string } | null;
+  launchDraft: { id: string; name: string; platform?: string | null } | null;
   /** Command couldn't do it ("unsupported") or a change in it ("blocked"): offers "Ask for this". */
   gap: "unsupported" | "blocked" | null;
   /** The person asked for it ("Ask for this"). */

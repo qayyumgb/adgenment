@@ -30,6 +30,7 @@ import { tiktokSchedule } from "../lib/schedule-time";
 import { tiktokLocationIds } from "../lib/tiktok-geo";
 import { tiktokService } from "./tiktok.service";
 import type { CampaignWithAccount } from "./campaign-actions.service";
+import { ensureTikTokVideo, LibraryVideoError } from "./library-video.service";
 
 export interface TikTokPublishPayload {
   /** ISO country codes. */
@@ -53,6 +54,8 @@ export interface TikTokPublishPayload {
     coverImageId?: unknown;
     coverUrl?: unknown;
     name?: unknown;
+    /** Command: a creative library video, copied into this advertiser at publish (instead of videoId). */
+    libraryCreativeId?: unknown;
   };
   identity?: { identityId?: unknown; displayName?: unknown; avatarUrl?: unknown };
   /** The ad's text for an uploaded video (a post shows its own caption). */
@@ -576,6 +579,26 @@ function publishError(err: unknown, step: string, createdSomething: boolean, adv
         ? "ads"
         : null;
   return new TikTokPublishError(400, `TikTok didn't accept this campaign while Advertix was ${doing}: ${said || "it gave no reason"}. ${left}.`, fixStep, raw, step);
+}
+
+/**
+ * The ad's video from the creative library (Command launches with one): the
+ * creative must be this workspace's video, shared or this client's. Copied
+ * into this TikTok advertiser unless it's there already.
+ */
+export async function libraryVideoForPublish(c: CampaignWithAccount, creativeId: string): Promise<{ videoId: string; coverUrl?: string; name: string }> {
+  const lib = await prisma.creative.findFirst({
+    where: { id: creativeId, workspaceId: c.workspaceId, type: "VIDEO" },
+    select: { id: true, name: true, content: true, clientId: true, workspaceId: true },
+  });
+  if (!lib || (lib.clientId && lib.clientId !== c.adAccount.clientId)) throw new TikTokPublishError(404, "That video isn't in this client's creative library.", "ads");
+  try {
+    const v = await ensureTikTokVideo(decryptToken(c.adAccount.accessToken), c.adAccount.accountId, lib);
+    return { videoId: v.videoId, ...(v.coverUrl ? { coverUrl: v.coverUrl } : {}), name: lib.name };
+  } catch (err) {
+    if (err instanceof LibraryVideoError) throw new TikTokPublishError(err.status, err.message, "ads", undefined, "prepare video");
+    throw publishError(err, "prepare video", false, c.adAccount.accountId);
+  }
 }
 
 /** Save what was published: our campaign, ad set and ad rows. */

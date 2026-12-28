@@ -16,7 +16,7 @@ import { changeLog } from "../services/change-log.service";
 import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
 import { metaEndTime, metaStartTime, tiktokSchedule } from "../lib/schedule-time";
-import { publishToTikTok, saveTikTokPublish, TikTokPublishError, type TikTokPublishPayload } from "../services/tiktok-publish.service";
+import { checkTikTokPublish, libraryVideoForPublish, publishToTikTok, saveTikTokPublish, TikTokPublishError, type TikTokPublishPayload } from "../services/tiktok-publish.service";
 import { tiktokFromAudience } from "../lib/tiktok-audience";
 import { ensureMetaVideo, LibraryVideoError, onTikTok as libraryVideoOnTikTok } from "../services/library-video.service";
 import { ActionError, type CampaignWithAccount, canChange, datesAdSet, deleteOnTikTok, editOnTikTok, platformName, setTikTokAudience, setTikTokCampaignStatus, statusBlocker, tiktokAudienceTarget } from "../services/campaign-actions.service";
@@ -91,7 +91,14 @@ function isValidDestinationUrl(value: string): boolean {
  */
 async function publishTikTok(req: Request, res: Response, workspaceId: string, campaign: CampaignWithAccount) {
   try {
-    const r = await publishToTikTok(campaign, (req.body ?? {}) as TikTokPublishPayload);
+    const payload = { ...((req.body ?? {}) as TikTokPublishPayload) };
+    // A library video (Command): everything else checked first, then the video copied into this advertiser.
+    const v = payload.kind === "video" && payload.video && typeof payload.video === "object" ? payload.video : null;
+    if (v && !v.videoId && typeof v.libraryCreativeId === "string" && v.libraryCreativeId) {
+      checkTikTokPublish(campaign, { ...payload, video: { ...v, videoId: "pending" } });
+      payload.video = { ...v, ...(await libraryVideoForPublish(campaign, v.libraryCreativeId)) };
+    }
+    const r = await publishToTikTok(campaign, payload);
     const updated = await saveTikTokPublish(campaign, r);
     await changeLog.record({
       workspaceId,

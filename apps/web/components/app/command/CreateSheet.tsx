@@ -66,7 +66,7 @@ export function CreateSheet({
       />
     );
   if (source === "pick") return <PlannerModal clientId={clientId} prompt={start} onClose={onClose} onCreated={onCreated} />;
-  return <NewDraftDialog offer={offer} clientId={clientId} onClose={onClose} onCreated={(c) => onCreated([{ ...c, kind: "campaign", platform: "META" }])} />;
+  return <NewDraftDialog offer={offer} clientId={clientId} onClose={onClose} onCreated={(c) => onCreated([{ ...c, kind: "campaign" }])} />;
 }
 
 /** The creative studio in a modal (a bottom sheet on phones). Drafts cost credits, so closing with some asks first. */
@@ -104,7 +104,7 @@ function CreativePanel({ clientId, prompt, onClose, onCreated }: { clientId: str
 /**
  * The AI Planner in a modal: describe the goal, Advertix drafts the
  * campaigns (saved like any plan), "Create campaigns as drafts" makes them,
- * and the Meta drafts go into the command.
+ * and the Meta and TikTok drafts go into the command.
  */
 function PlannerModal({ clientId, prompt, onClose, onCreated }: { clientId: string | null; prompt: string; onClose: () => void; onCreated: (items: Created[]) => void }) {
   const { user } = useUser();
@@ -131,7 +131,7 @@ function PlannerModal({ clientId, prompt, onClose, onCreated }: { clientId: stri
     else setDraft(s.brief);
   };
   const made = planner.created?.created ?? [];
-  const meta = made.filter((c) => c.platform === "META");
+  const meta = made.filter((c) => c.platform === "META" || c.platform === "TIKTOK");
   const clientName = ctx.data?.clients.find((c) => c.id === planClient)?.name ?? null;
 
   return (
@@ -146,13 +146,13 @@ function PlannerModal({ clientId, prompt, onClose, onCreated }: { clientId: stri
           <ButtonLink href={MANUAL.campaign} variant="ghost" className="mr-auto">
             Create manually
           </ButtonLink>
-          {made.length > 0 && !meta.length && <span className="text-sm text-ink-2">Command works with Meta campaigns for now.</span>}
+          {made.length > 0 && !meta.length && <span className="text-sm text-ink-2">Command works with Meta and TikTok campaigns for now.</span>}
           <Button variant="secondary" onClick={onClose}>
             {made.length ? "Close" : "Cancel"}
           </Button>
           {meta.length > 0 && (
             <Button variant="primary" onClick={() => onCreated(meta.map((c) => ({ id: c.id, name: c.name, kind: "campaign", platform: c.platform })))}>
-              {meta.length === 1 ? `Use “${meta[0].name}”` : `Use the ${meta.length} Meta drafts`}
+              {meta.length === 1 ? `Use “${meta[0].name}”` : `Use the ${meta.length} drafts`}
             </Button>
           )}
         </>
@@ -201,14 +201,18 @@ function PlannerModal({ clientId, prompt, onClose, onCreated }: { clientId: stri
   );
 }
 
+/** Goals, and the platforms each publishes on from Advertix (TikTok: Sales and Leads as Smart+, plus Video views). */
 const GOALS = [
-  { id: "traffic", value: "Traffic", label: "Traffic", hint: "Sends people to your site (or your Instagram profile). Works without any tracking set up." },
-  { id: "sales", value: "Conversions", label: "Sales", hint: "Finds people likely to buy. Needs the Meta Pixel recording purchases." },
-  { id: "leads", value: "Lead Generation", label: "Leads", hint: "Finds people likely to get in touch. Needs the Meta Pixel on your site." },
-  { id: "awareness", value: "Awareness", label: "Awareness", hint: "Reaches as many people as it can for the money." },
-  { id: "engagement", value: "Engagement", label: "Engagement", hint: "Chats on WhatsApp, Messenger or Instagram, calls, Page likes, or reactions on the ad." },
+  { id: "traffic", value: "Traffic", label: "Traffic", hint: "Sends people to your site. Works without any tracking set up.", on: ["META", "TIKTOK"] },
+  { id: "sales", value: "Conversions", label: "Sales", hint: "Finds people likely to buy. Needs the pixel (Meta's or TikTok's) recording purchases.", on: ["META", "TIKTOK"] },
+  { id: "leads", value: "Lead Generation", label: "Leads", hint: "Finds people likely to get in touch. Needs the pixel (Meta's or TikTok's) on your site.", on: ["META", "TIKTOK"] },
+  { id: "awareness", value: "Awareness", label: "Awareness", hint: "Reaches as many people as it can for the money.", on: ["META", "TIKTOK"] },
+  { id: "engagement", value: "Engagement", label: "Engagement", hint: "Chats on WhatsApp, Messenger or Instagram, calls, Page likes, or reactions on the ad.", on: ["META"] },
+  { id: "video", value: "Video Views", label: "Video views", hint: "Shows the video to people likely to watch it.", on: ["TIKTOK"] },
 ] as const;
 type GoalId = (typeof GOALS)[number]["id"];
+/** TikTok's smallest daily budget, for US dollar accounts. */
+const TIKTOK_MIN_DAILY_USD = 20;
 
 const fieldCls = "h-11 w-full rounded-ctl border border-line-2 bg-surface px-3 text-[15px] text-ink outline-none focus:border-brand focus:ring-[3px] focus:ring-brand-soft";
 const labelCls = "flex flex-col gap-1.5 text-sm font-medium";
@@ -218,11 +222,12 @@ function localToday() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-/** A new Meta draft: name, ad account, goal, budget and dates, prefilled from the command. */
-function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: CommandCreateOffer; clientId: string | null; onClose: () => void; onCreated: (c: { id: string; name: string }) => void }) {
+/** A new Meta or TikTok draft: name, ad account, goal, budget and dates, prefilled from the command. */
+function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: CommandCreateOffer; clientId: string | null; onClose: () => void; onCreated: (c: { id: string; name: string; platform: string }) => void }) {
   const api = useApiClient();
   const accountsQ = useApi((c) => c.getAdAccounts(clientId), [clientId], { key: `command-ad-accounts:${clientId ?? "all"}` });
-  const accounts = useMemo(() => (accountsQ.data ?? []).filter((a) => a.platform === "META" && a.isActive), [accountsQ.data]);
+  const accounts = useMemo(() => (accountsQ.data ?? []).filter((a) => (a.platform === "META" || a.platform === "TIKTOK") && a.isActive), [accountsQ.data]);
+  const both = accounts.some((a) => a.platform === "META") && accounts.some((a) => a.platform === "TIKTOK");
   const [name, setName] = useState(offer.name ?? "");
   const [accountId, setAccountId] = useState("");
   const [goal, setGoal] = useState<GoalId>(offer.goal ?? "traffic");
@@ -233,13 +238,18 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
   const [busy, setBusy] = useState(false);
 
   const account = accounts.find((a) => a.id === accountId) ?? accounts[0] ?? null;
+  const tiktok = account?.platform === "TIKTOK";
+  const goals = GOALS.filter((g) => (g.on as readonly string[]).includes(account?.platform ?? "META"));
+  // A goal this platform doesn't publish (Engagement on TikTok, Video views on Meta) falls back to Traffic.
+  const goalNow = goals.find((g) => g.id === goal) ?? goals[0];
   const today = localToday();
   const budget = Number(amount);
   const problem = (() => {
     if (!name.trim()) return "Give the campaign a name.";
-    if (!account) return "Connect a Meta ad account first.";
+    if (!account) return "Connect a Meta or TikTok ad account first.";
     if (!(budget > 0)) return "Give it a budget.";
-    if (budgetType === "DAILY" && account.minDailyBudget && budget < account.minDailyBudget) return `Meta's minimum daily budget for this account is ${currencySymbol(account.currency)}${account.minDailyBudget}.`;
+    if (tiktok && budgetType === "DAILY" && (account.currency ?? "USD").toUpperCase() === "USD" && budget < TIKTOK_MIN_DAILY_USD) return `TikTok's smallest daily budget is $${TIKTOK_MIN_DAILY_USD}.`;
+    if (!tiktok && budgetType === "DAILY" && account.minDailyBudget && budget < account.minDailyBudget) return `Meta's minimum daily budget for this account is ${currencySymbol(account.currency)}${account.minDailyBudget}.`;
     if (budgetType === "LIFETIME" && !endDate) return "A total budget needs an end date.";
     if (startDate && startDate < today) return "The start date is in the past.";
     if (endDate && endDate < (startDate || today)) return "The end date has to be after the start date.";
@@ -247,20 +257,20 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
   })();
 
   const save = async () => {
-    if (problem || !account) return void toast.error(problem ?? "Connect a Meta ad account first.");
+    if (problem || !account) return void toast.error(problem ?? "Connect a Meta or TikTok ad account first.");
     setBusy(true);
     try {
       const c = await api.createCampaign({
         name: name.trim().slice(0, 200),
-        platform: "META",
-        objective: GOALS.find((g) => g.id === goal)!.value,
+        platform: account.platform,
+        objective: goalNow.value,
         budget,
         budgetType,
         startDate: startDate || null,
         endDate: endDate || null,
         adAccountId: account.id,
       });
-      onCreated({ id: c.id, name: c.name });
+      onCreated({ id: c.id, name: c.name, platform: account.platform });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Couldn't create the draft. Try again.");
     } finally {
@@ -274,7 +284,7 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
       open
       onClose={onClose}
       title="New draft campaign"
-      sub="On Meta. Nothing goes live or spends until it's launched."
+      sub={`On ${both ? "Meta or TikTok" : tiktok ? "TikTok" : "Meta"}. Nothing goes live or spends until it's launched.`}
       footer={
         <>
           <ButtonLink href={MANUAL.campaign} variant="ghost" className="mr-auto">
@@ -304,7 +314,7 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
         </div>
       ) : !accounts.length ? (
         <p className="m-0 text-sm text-ink-2">
-          There&apos;s no connected Meta ad account{clientId ? " for this client" : ""}.{" "}
+          There&apos;s no connected Meta or TikTok ad account{clientId ? " for this client" : ""}.{" "}
           <Link href="/connections" className="font-semibold text-brand no-underline hover:underline">
             Connect one in Connections
           </Link>
@@ -323,6 +333,7 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.accountName}
+                    {both ? ` · ${a.platform === "TIKTOK" ? "TikTok" : "Meta"}` : ""}
                   </option>
                 ))}
               </select>
@@ -330,12 +341,13 @@ function NewDraftDialog({ offer, clientId, onClose, onCreated }: { offer: Comman
           ) : (
             <span className="text-sm text-ink-2">
               Ad account: <span className="font-medium text-ink">{account?.accountName}</span>
+              {tiktok ? " (TikTok)" : " (Meta)"}
             </span>
           )}
           <div className="flex flex-col gap-1.5">
             <span className="text-sm font-medium">Goal</span>
-            <Segmented label="Goal" stretch value={goal} onChange={setGoal} options={GOALS.map((g) => ({ value: g.id, label: g.label }))} />
-            <span className="text-sm text-ink-2">{GOALS.find((g) => g.id === goal)!.hint}</span>
+            <Segmented label="Goal" stretch value={goalNow.id} onChange={setGoal} options={goals.map((g) => ({ value: g.id, label: g.label }))} />
+            <span className="text-sm text-ink-2">{goalNow.hint}</span>
           </div>
           <div className="flex flex-col gap-1.5">
             <span className="text-sm font-medium">Budget</span>
