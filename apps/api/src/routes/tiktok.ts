@@ -345,6 +345,26 @@ router.get("/identities", requireAuth, async (req: Request, res: Response, next:
   }
 });
 
+/**
+ * GET /tiktok/pixels?adAccountId=…: the advertiser's TikTok pixels and the
+ * events each records, for Sales and Leads campaigns (they aim for one).
+ */
+router.get("/pixels", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const acct = await activeAccount(req, res, req.query.adAccountId);
+    if (!acct) return;
+    try {
+      res.json({ pixels: await tiktokService.listPixels(decryptToken(acct.accessToken), acct.accountId) });
+    } catch (err) {
+      const r = uploadRefusal(err, "list the TikTok pixels");
+      console.error(`[tiktok/pixels] list failed: ${r.detail ?? r.error}`);
+      res.status(r.status).json({ error: r.error });
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
 /** POST /tiktok/identities?adAccountId=… (multipart `logo` + `displayName`): a new name and logo for ads. */
 router.post(
   "/identities",

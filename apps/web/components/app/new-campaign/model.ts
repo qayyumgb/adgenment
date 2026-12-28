@@ -22,7 +22,7 @@ export const GOALS: { id: GoalId; value: string; name: string; desc: string; ico
     name: "Leads",
     desc: "Collect enquiries and contact details",
     icon: UserPlus,
-    explainer: "Looks for people likely to fill in your form, not just click. Needs the Meta Pixel on your site.",
+    explainer: "Looks for people likely to fill in your form, not just click. Needs the Meta Pixel on your site (the TikTok pixel for TikTok).",
     needsPixel: true,
   },
   {
@@ -31,7 +31,7 @@ export const GOALS: { id: GoalId; value: string; name: string; desc: string; ico
     name: "Sales",
     desc: "Drive purchases and sign-ups",
     icon: ShoppingBag,
-    explainer: "Finds people likely to buy, learning from past purchasers. The Pixel must be installed and recording purchases.",
+    explainer: "Finds people likely to buy, learning from past purchasers. The Meta Pixel (the TikTok pixel for TikTok) must be installed and recording purchases.",
     needsPixel: true,
   },
   {
@@ -80,6 +80,9 @@ export type TikTokDraft = {
   landingUrl: string;
   /** The saved audience these countries, ages and gender came from (cleared when they're changed by hand). */
   libraryAudienceId?: string | null;
+  /** Sales and Leads: the TikTok pixel on the website, and the event the campaign aims for. */
+  pixelId?: string;
+  optimizationEvent?: string;
 };
 
 export const emptyTikTok = (): TikTokDraft => ({
@@ -94,6 +97,8 @@ export const emptyTikTok = (): TikTokDraft => ({
   callToAction: "LEARN_MORE",
   landingUrl: "",
   libraryAudienceId: null,
+  pixelId: "",
+  optimizationEvent: "",
 });
 
 /** TikTok's longest ad text. */
@@ -153,8 +158,38 @@ export const TIKTOK_CTAS: { id: string; label: string }[] = [
   { id: "VISIT_STORE", label: "Visit store" },
 ];
 
-/** Goals TikTok campaigns publish with from Advertix. Sales and Leads need Smart+ on TikTok and come later. */
-export const TIKTOK_GOALS: GoalId[] = ["traffic", "awareness", "video"];
+/** Goals TikTok campaigns publish with from Advertix. Sales and Leads go to TikTok as Smart+ campaigns. */
+export const TIKTOK_GOALS: GoalId[] = ["traffic", "conversions", "leads", "awareness", "video"];
+
+/** Sales and Leads on TikTok learn from the TikTok pixel on the website. */
+export const tiktokNeedsPixel = (goal: GoalId | null) => goal === "conversions" || goal === "leads";
+
+/** The website events a Sales or Leads campaign can aim for (TikTok's optimization events), the usual one first. */
+export const TIKTOK_PIXEL_EVENTS: Record<"conversions" | "leads", { id: string; label: string }[]> = {
+  conversions: [
+    { id: "SHOPPING", label: "Complete payment" },
+    { id: "ON_WEB_ORDER", label: "Place an order" },
+    { id: "INITIATE_ORDER", label: "Initiate checkout" },
+    { id: "ADD_BILLING", label: "Add payment info" },
+    { id: "ON_WEB_CART", label: "Add to cart" },
+    { id: "ON_WEB_REGISTER", label: "Complete registration" },
+    { id: "ON_WEB_SUBSCRIBE", label: "Subscribe" },
+  ],
+  leads: [
+    { id: "FORM", label: "Submit form" },
+    { id: "ON_WEB_REGISTER", label: "Complete registration" },
+    { id: "CONSULT", label: "Contact" },
+    { id: "ON_WEB_SUBSCRIBE", label: "Subscribe" },
+    { id: "BUTTON", label: "Click button" },
+  ],
+};
+
+/** The event a Sales or Leads campaign aims for: the one picked, else the usual one. */
+export function tiktokEvent(goal: GoalId | null, picked: string | undefined): string | null {
+  if (goal !== "conversions" && goal !== "leads") return null;
+  const list = TIKTOK_PIXEL_EVENTS[goal];
+  return list.find((e) => e.id === picked)?.id ?? list[0].id;
+}
 /** TikTok's smallest daily budget (an ad group's), for US dollar accounts. */
 export const TIKTOK_MIN_DAILY_USD = 20;
 
@@ -314,12 +349,14 @@ export function buildTikTokPayload(d: Draft): TikTokPublishPayload {
           kind: "post",
           post: { itemId: t.post!.itemId, identityId: t.post!.identityId ?? "", identityType: t.post!.identityType, text: t.post!.text, posterUrl: t.post!.posterUrl, accountName: t.post!.accountName },
         };
+  const event = tiktokEvent(d.goal, t.optimizationEvent);
   return {
     countries: t.countries,
     ages: t.ages,
     gender: t.gender,
     ...ad,
     ...(url ? { landingUrl: url, callToAction: t.callToAction } : {}),
+    ...(event ? { pixelId: t.pixelId ?? "", optimizationEvent: event } : {}),
   };
 }
 
@@ -329,8 +366,10 @@ export function tiktokCheck(d: Draft): { audience: string | null; ads: string | 
   const t = d.tiktok;
   const audience = t.countries.length ? null : "Pick at least one country for TikTok";
   const text = t.adText.trim();
+  const pixel = tiktokNeedsPixel(d.goal) && !t.pixelId ? "Pick the TikTok pixel on your website" : null;
   const ads =
-    t.adKind === "video"
+    pixel ??
+    (t.adKind === "video"
       ? !t.video
         ? "Upload the video for the TikTok ad"
         : !t.identity
@@ -348,11 +387,11 @@ export function tiktokCheck(d: Draft): { audience: string | null; ads: string | 
         ? "Pick the TikTok post this ad runs"
         : !t.post.usable
           ? "That TikTok post can't run as an ad. Pick another"
-          : d.goal === "traffic" && !t.landingUrl.trim()
+          : (d.goal === "traffic" || tiktokNeedsPixel(d.goal)) && !t.landingUrl.trim()
             ? "Add the website people go to from the TikTok ad"
             : t.landingUrl.trim() && !isWebUrl(t.landingUrl)
               ? "The TikTok ad's website needs a full address starting with https://"
-              : null;
+              : null);
   return { audience, ads };
 }
 

@@ -128,6 +128,16 @@ export interface TikTokVideo {
   previewUrl?: string | null;
 }
 
+/** A TikTok pixel on the advertiser's website (Sales and Leads campaigns learn from it). */
+export interface TikTokPixel {
+  pixelId: string;
+  /** The code in the website's snippet. */
+  code: string | null;
+  name: string;
+  /** The events it's set up to record, as TikTok's optimization events (SHOPPING, FORM…). Empty when TikTok didn't say. */
+  events: string[];
+}
+
 /** A name and logo an ad shows instead of a TikTok profile (CUSTOMIZED_USER). */
 export interface TikTokIdentity {
   identityId: string;
@@ -482,8 +492,15 @@ class TikTokAdsService {
   }
 
   /** Who an ad group reaches (a saved audience, or Undo): locations, age groups and gender. */
-  async setAdGroupTargeting(accessToken: string, advertiserId: string, adgroupId: string, t: { location_ids: string[]; age_groups: string[]; gender: string }): Promise<void> {
-    await this.post("/adgroup/update/", accessToken, { advertiser_id: advertiserId, adgroup_id: adgroupId, ...t });
+  async setAdGroupTargeting(
+    accessToken: string,
+    advertiserId: string,
+    adgroupId: string,
+    t: { location_ids: string[]; age_groups: string[]; gender: string },
+    smartPlus = false
+  ): Promise<void> {
+    // Smart+ ad groups keep who they reach in targeting_spec.
+    await this.post(`${smartPlus ? "/smart_plus" : ""}/adgroup/update/`, accessToken, { advertiser_id: advertiserId, adgroup_id: adgroupId, ...(smartPlus ? { targeting_spec: t } : t) });
   }
 
   /** An ad group's delivery hours (smart hours): the 336-character dayparting string. */
@@ -686,6 +703,59 @@ class TikTokAdsService {
     return id;
   }
 
+  /*
+   * Upgraded Smart+ (Sales and Leads from 2027): the same three levels under
+   * /smart_plus/. The campaign and ad group take a request_id, which TikTok
+   * uses to spot a repeated create.
+   */
+
+  async createSmartPlusCampaign(accessToken: string, body: Record<string, unknown>): Promise<string> {
+    const d = await this.postData("/smart_plus/campaign/create/", accessToken, { request_id: requestId(), ...body });
+    const id = str(d.campaign_id);
+    if (!id) throw new Error("TikTok API: no campaign id came back (code: NO_ID)");
+    return id;
+  }
+
+  async createSmartPlusAdGroup(accessToken: string, body: Record<string, unknown>): Promise<string> {
+    const d = await this.postData("/smart_plus/adgroup/create/", accessToken, { request_id: requestId(), ...body });
+    const id = str(d.adgroup_id);
+    if (!id) throw new Error("TikTok API: no ad group id came back (code: NO_ID)");
+    return id;
+  }
+
+  async createSmartPlusAd(accessToken: string, body: Record<string, unknown>): Promise<string> {
+    const d = await this.postData("/smart_plus/ad/create/", accessToken, body);
+    const id = str(d.smart_plus_ad_id) ?? str(d.ad_id);
+    if (!id) throw new Error("TikTok API: no ad id came back (code: NO_ID)");
+    return id;
+  }
+
+  /** The advertiser's pixels and the events each records (first 100). */
+  async listPixels(accessToken: string, advertiserId: string): Promise<TikTokPixel[]> {
+    const qs = new URLSearchParams({ advertiser_id: advertiserId, page: "1", page_size: "20" });
+    const out: TikTokPixel[] = [];
+    for (let page = 1; page <= 5; page++) {
+      qs.set("page", String(page));
+      const res = await this.tiktokFetch<TikTokEnvelope<{ pixels?: Array<Record<string, unknown>>; list?: Array<Record<string, unknown>>; page_info?: { total_page?: number } }>>(
+        `${API}/pixel/list/?${qs}`,
+        { method: "GET", headers: { "Access-Token": accessToken } }
+      );
+      for (const p of res.data?.pixels ?? res.data?.list ?? []) {
+        const pixelId = str(p.pixel_id);
+        if (!pixelId) continue;
+        const events = Array.isArray(p.events) ? (p.events as Array<Record<string, unknown>>) : [];
+        out.push({
+          pixelId,
+          code: str(p.pixel_code) ?? null,
+          name: str(p.pixel_name) ?? str(p.name) ?? `Pixel ${pixelId}`,
+          events: [...new Set(events.map((e) => str(e.optimization_event) ?? str(e.event_type) ?? str(e.type)).filter((e): e is string => !!e))],
+        });
+      }
+      if (page >= (res.data?.page_info?.total_page ?? 1)) break;
+    }
+    return out;
+  }
+
   private async post(path: string, accessToken: string, body: Record<string, unknown>): Promise<void> {
     await this.postData(path, accessToken, body);
   }
@@ -794,6 +864,13 @@ function uniqueName(name: string, fallback: string): string {
   return `${base} ${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
 }
 
+/** A numeric id for one create call (Smart+ wants one so a repeated call isn't made twice). */
+function requestId(): string {
+  return `${Date.now()}${Math.floor(Math.random() * 10_000)
+    .toString()
+    .padStart(4, "0")}`;
+}
+
 /** An ad row from /ad/get/. */
 function adOf(a: Record<string, unknown>): TikTokAd | null {
   const ad_id = str(a.ad_id);
@@ -846,6 +923,9 @@ function adGroupOf(g: Record<string, unknown>): TikTokAdGroup | null {
   const adgroup_id = str(g.adgroup_id);
   const campaign_id = str(g.campaign_id);
   if (!adgroup_id || !campaign_id) return null;
+  // Smart+ ad groups keep who they reach in targeting_spec.
+  const spec = g.targeting_spec && typeof g.targeting_spec === "object" ? (g.targeting_spec as Record<string, unknown>) : null;
+  if (spec) g = { ...g, location_ids: g.location_ids ?? spec.location_ids, age_groups: g.age_groups ?? spec.age_groups, gender: g.gender ?? spec.gender };
   return {
     adgroup_id,
     campaign_id,

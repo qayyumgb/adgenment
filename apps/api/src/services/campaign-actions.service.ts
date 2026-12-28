@@ -113,10 +113,12 @@ export async function editOnTikTok(
  * Who a TikTok campaign reaches (a saved audience from Command or the
  * campaign page, or Undo): its one ad group's countries, ages and gender.
  * Returns the targeting written, in our terms, and the ad group it went to.
- * Smart+ ad groups keep their own targeting (set in TikTok Ads Manager).
+ * A Smart+ campaign made in TikTok keeps its own targeting (set in TikTok Ads
+ * Manager); one published from Advertix (Sales, Leads) has only countries,
+ * ages and gender, so those can change.
  */
 export async function tiktokAudienceTarget(c: CampaignWithAccount): Promise<{ adSetId: string } | { blocker: string }> {
-  if (isSmartPlus(c)) return { blocker: "Smart+ campaigns pick their own audience. Change it in TikTok Ads Manager." };
+  if (isSmartPlus(c) && !c.publishedAt) return { blocker: "Smart+ campaigns pick their own audience. Change it in TikTok Ads Manager." };
   return datesAdSet(c, "audience");
 }
 
@@ -124,7 +126,7 @@ export async function setTikTokAudience(c: CampaignWithAccount, adGroupId: strin
   const { targeting: t, unknownCountries } = tiktokFromAudience(targeting);
   if (unknownCountries.length) throw new ActionError(409, `Advertix can't target ${unknownCountries.join(", ")} on TikTok yet.`);
   if (!t.locationIds.length) throw new ActionError(409, "This audience has no country TikTok can use. Add a country to it first.");
-  await onTikTok(c, `audience ${c.id}`, (tok, adv) => tiktokService.setAdGroupTargeting(tok, adv, adGroupId, tiktokTargetingBody(t)));
+  await onTikTok(c, `audience ${c.id}`, (tok, adv, sp) => tiktokService.setAdGroupTargeting(tok, adv, adGroupId, tiktokTargetingBody(t), sp));
   await prisma.adSet.updateMany({ where: { campaignId: c.id, externalId: adGroupId }, data: { targeting: t as unknown as Prisma.InputJsonValue } });
   return t;
 }

@@ -4,12 +4,24 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import toast from "react-hot-toast";
 import { Check, Copy, Film, ImagePlus, KeyRound, Library, Loader2, Plus, RefreshCw, Save, Upload, X } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
-import { useApiClient, type Creative, type TikTokIdentity, type TikTokPost } from "@/lib/api";
+import { useApiClient, type Creative, type TikTokIdentity, type TikTokPixel, type TikTokPost } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, PlatformBadge, Segmented } from "@/components/app/ui";
 import { CountryPicker } from "@/components/app/targeting/pickers";
 import { useClientScope } from "@/components/app/shell/ClientContext";
-import { TIKTOK_AD_TEXT_MAX, TIKTOK_AGES, TIKTOK_CTAS, isWebUrl, metaSpecFromTikTok, tiktokAudienceFromMeta, type Draft, type TikTokDraft } from "./model";
+import {
+  TIKTOK_AD_TEXT_MAX,
+  TIKTOK_AGES,
+  TIKTOK_CTAS,
+  TIKTOK_PIXEL_EVENTS,
+  isWebUrl,
+  metaSpecFromTikTok,
+  tiktokAudienceFromMeta,
+  tiktokEvent,
+  tiktokNeedsPixel,
+  type Draft,
+  type TikTokDraft,
+} from "./model";
 
 /**
  * TikTok's Audience and Ads cards in the wizard (phase 3). The ad is either
@@ -203,8 +215,9 @@ const why = (p: TikTokPost) => (p.itemType === "CAROUSEL" ? "Photo posts can't r
 export function TikTokAdCard({ draft, patch }: { draft: Draft; patch: PatchTikTok }) {
   const t = draft.tiktok;
   const isVideo = t.adKind === "video";
-  // An uploaded video has no TikTok profile to send people to, so its button needs a website.
-  const urlRequired = isVideo || draft.goal === "traffic";
+  const smartPlus = tiktokNeedsPixel(draft.goal);
+  // An uploaded video has no TikTok profile to send people to, so its button needs a website; so do visits, sales and leads.
+  const urlRequired = isVideo || draft.goal === "traffic" || smartPlus;
   const urlError = t.landingUrl.trim() && !isWebUrl(t.landingUrl) ? "Use a full address starting with https://, for example https://yoursite.com/offer" : null;
 
   return (
@@ -229,6 +242,8 @@ export function TikTokAdCard({ draft, patch }: { draft: Draft; patch: PatchTikTo
       />
 
       {isVideo ? <VideoAd draft={draft} patch={patch} /> : <PostAd draft={draft} patch={patch} />}
+
+      {smartPlus && <PixelPicker draft={draft} patch={patch} />}
 
       <div className="grid gap-4 min-[600px]:grid-cols-[1fr_200px]">
         <label className="flex flex-col gap-1.5 text-sm font-medium">
@@ -264,8 +279,89 @@ export function TikTokAdCard({ draft, patch }: { draft: Draft; patch: PatchTikTo
       </div>
       <p className="m-0 text-xs text-ink-2">
         {isVideo ? "TikTok reviews the ad before it runs." : "The ad shows the post's own caption and sound. TikTok reviews it before it runs."}
+        {smartPlus && " TikTok runs Sales and Leads as Smart+ campaigns: it picks where the ad shows and finds the people most likely to act within your countries, ages and gender."}
       </p>
     </Card>
+  );
+}
+
+/* ── Sales and Leads: the TikTok pixel and the event to aim for ───────────── */
+
+const ALL_PIXEL_EVENTS = new Set([...TIKTOK_PIXEL_EVENTS.conversions, ...TIKTOK_PIXEL_EVENTS.leads].map((e) => e.id));
+
+function PixelPicker({ draft, patch }: { draft: Draft; patch: PatchTikTok }) {
+  const t = draft.tiktok;
+  const goal = draft.goal === "leads" ? "leads" : "conversions";
+  const adAccountId = draft.accountIds.TIKTOK ?? "";
+  const q = useApi((c) => (adAccountId ? c.getTikTokPixels(adAccountId) : Promise.resolve({ pixels: [] as TikTokPixel[] })), [adAccountId], { key: "tiktok-pixels" });
+  const pixels = q.data?.pixels ?? [];
+  const picked = pixels.find((p) => p.pixelId === t.pixelId) ?? null;
+  const events = TIKTOK_PIXEL_EVENTS[goal];
+  const event = tiktokEvent(goal, t.optimizationEvent) ?? events[0].id;
+  const eventLabel = events.find((e) => e.id === event)?.label ?? event;
+  // Only warn when TikTok listed the pixel's events in the words Advertix knows.
+  const notRecorded = !!picked && picked.events.some((e) => ALL_PIXEL_EVENTS.has(e)) && !picked.events.includes(event);
+
+  // One pixel: that's the one.
+  const onlyPixel = pixels.length === 1 ? pixels[0].pixelId : null;
+  useEffect(() => {
+    if (!t.pixelId && onlyPixel) patch({ pixelId: onlyPixel });
+  }, [onlyPixel, t.pixelId, patch]);
+
+  return (
+    <div className="flex flex-col gap-3 rounded-ctl border border-line-2 p-4">
+      <div className="flex flex-col gap-0.5">
+        <span className="text-sm font-semibold">{goal === "leads" ? "What counts as a lead" : "What counts as a sale"}</span>
+        <span className="text-xs text-ink-2">TikTok learns from the TikTok pixel on your website and shows the ad to people most likely to do this there.</span>
+      </div>
+      <div className="grid gap-4 min-[600px]:grid-cols-2">
+        <label className="flex flex-col gap-1.5 text-sm font-medium">
+          TikTok pixel
+          {q.loading && !pixels.length ? (
+            <span className="text-[13px] font-normal text-ink-3">Loading…</span>
+          ) : q.error && !pixels.length ? (
+            <span className="flex flex-wrap items-center gap-2 text-[13px] font-normal text-neg">
+              {q.error}
+              <Button variant="ghost" size="sm" icon={<RefreshCw size={13} />} onClick={() => void q.refetch()}>
+                Try again
+              </Button>
+            </span>
+          ) : !pixels.length ? (
+            <span className="flex flex-col items-start gap-1.5 text-[13px] font-normal text-warn">
+              This TikTok ad account has no pixel yet. Set one up on your website in TikTok Events Manager, then refresh.
+              <Button variant="secondary" size="sm" icon={<RefreshCw size={13} />} onClick={() => void q.refetch()}>
+                Refresh
+              </Button>
+            </span>
+          ) : (
+            <select value={t.pixelId ?? ""} onChange={(e) => patch({ pixelId: e.target.value })} className={input}>
+              <option value="">Pick a pixel</option>
+              {pixels.map((p) => (
+                <option key={p.pixelId} value={p.pixelId}>
+                  {p.name}
+                  {p.code ? ` (${p.code})` : ""}
+                </option>
+              ))}
+            </select>
+          )}
+        </label>
+        <label className="flex flex-col gap-1.5 text-sm font-medium">
+          Aim for
+          <select value={event} onChange={(e) => patch({ optimizationEvent: e.target.value })} className={input}>
+            {events.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.label}
+              </option>
+            ))}
+          </select>
+          {notRecorded && (
+            <span className="text-xs font-medium text-warn">
+              This pixel doesn&apos;t record “{eventLabel}” yet. Set the event up in TikTok Events Manager, or TikTok has nothing to learn from.
+            </span>
+          )}
+        </label>
+      </div>
+    </div>
   );
 }
 

@@ -15,8 +15,12 @@
  * campaign minimum); the campaign keeps BUDGET_MODE_INFINITE and our row
  * stores the ad group as `externalAdSetId`, so budget changes go there.
  *
- * Goals in v1: Traffic, Awareness (REACH) and Video views. Sales and Leads
- * need Smart+ on TikTok from 2027 and come later.
+ * Goals: Traffic, Awareness (REACH) and Video views on the regular API;
+ * Sales (WEB_CONVERSIONS) and Leads (LEAD_GENERATION) as Upgraded Smart+
+ * campaigns, because from 1 January 2027 TikTok only creates those through
+ * /smart_plus/. A Smart+ campaign aims for an event the advertiser's TikTok
+ * pixel records (a purchase, a form sent…) on their website. Leads go to a
+ * form on the website; TikTok's instant forms aren't offered yet.
  */
 
 import { Prisma } from "@prisma/client";
@@ -55,6 +59,9 @@ export interface TikTokPublishPayload {
   adText?: unknown;
   callToAction?: unknown;
   landingUrl?: unknown;
+  /** Sales and Leads: the TikTok pixel on the website, and the event the campaign aims for. */
+  pixelId?: unknown;
+  optimizationEvent?: unknown;
 }
 
 /** TikTok's longest ad text. */
@@ -83,22 +90,55 @@ export class TikTokPublishError extends Error {
 export const TIKTOK_AGES = ["AGE_18_24", "AGE_25_34", "AGE_35_44", "AGE_45_54", "AGE_55_100"] as const;
 export const TIKTOK_CTAS = ["LEARN_MORE", "SHOP_NOW", "SIGN_UP", "CONTACT_US", "ORDER_NOW", "BOOK_NOW", "DOWNLOAD", "APPLY_NOW", "GET_QUOTE", "SUBSCRIBE", "WATCH_NOW", "VISIT_STORE"] as const;
 
-type Objective = "TRAFFIC" | "REACH" | "VIDEO_VIEWS";
+type RegularObjective = "TRAFFIC" | "REACH" | "VIDEO_VIEWS";
+type SmartPlusObjective = "WEB_CONVERSIONS" | "LEAD_GENERATION";
+type Objective = RegularObjective | SmartPlusObjective;
 /** Our goal (the wizard's words, or TikTok's) → TikTok's objective. */
 export function tiktokObjective(goal: string): Objective | null {
   const g = goal.trim().toLowerCase().replace(/[_-]+/g, " ");
   if (g === "traffic") return "TRAFFIC";
   if (g === "awareness" || g === "reach") return "REACH";
   if (g === "video views" || g === "video view" || g === "video") return "VIDEO_VIEWS";
+  if (g === "conversions" || g === "sales" || g === "web conversions") return "WEB_CONVERSIONS";
+  if (g === "lead generation" || g === "leads") return "LEAD_GENERATION";
   return null;
 }
+
+/** Sales and Leads are Upgraded Smart+ campaigns on TikTok. */
+export const isSmartPlusObjective = (o: Objective | null): o is SmartPlusObjective => o === "WEB_CONVERSIONS" || o === "LEAD_GENERATION";
+
+/**
+ * The website events a Sales or Leads campaign can aim for, as TikTok's
+ * optimization events (the pixel's standard events), the usual one first.
+ */
+export const TIKTOK_PIXEL_EVENTS: Record<SmartPlusObjective, ReadonlyArray<{ event: string; label: string }>> = {
+  WEB_CONVERSIONS: [
+    { event: "SHOPPING", label: "Complete payment" },
+    { event: "ON_WEB_ORDER", label: "Place an order" },
+    { event: "INITIATE_ORDER", label: "Initiate checkout" },
+    { event: "ADD_BILLING", label: "Add payment info" },
+    { event: "ON_WEB_CART", label: "Add to cart" },
+    { event: "ON_WEB_REGISTER", label: "Complete registration" },
+    { event: "ON_WEB_SUBSCRIBE", label: "Subscribe" },
+  ],
+  LEAD_GENERATION: [
+    { event: "FORM", label: "Submit form" },
+    { event: "ON_WEB_REGISTER", label: "Complete registration" },
+    { event: "CONSULT", label: "Contact" },
+    { event: "ON_WEB_SUBSCRIBE", label: "Subscribe" },
+    { event: "BUTTON", label: "Click button" },
+  ],
+};
+
+/** Smart+ names two buttons differently. */
+const SMART_PLUS_CTA: Record<string, string> = { DOWNLOAD: "DOWNLOAD_NOW" };
 
 /**
  * What the ad group is optimized and charged for, best first. TikTok has
  * changed these over time, so a refusal naming the goal or billing moves to
  * the next pair.
  */
-const GOAL_PAIRS: Record<Objective, Array<{ optimization_goal: string; billing_event: string }>> = {
+const GOAL_PAIRS: Record<RegularObjective, Array<{ optimization_goal: string; billing_event: string }>> = {
   REACH: [{ optimization_goal: "REACH", billing_event: "CPM" }],
   TRAFFIC: [
     { optimization_goal: "CLICK", billing_event: "CPC" },
@@ -137,7 +177,7 @@ export function checkTikTokPublish(c: CampaignWithAccount, p: TikTokPublishPaylo
   if (!objective) {
     throw new TikTokPublishError(
       400,
-      "TikTok campaigns from Advertix can be Traffic, Awareness or Video views for now. Sales and Leads come later (TikTok runs them as Smart+). Pick one of those goals, or make this campaign in TikTok Ads Manager.",
+      "TikTok campaigns from Advertix can be Website visits, Sales, Leads, Awareness or Video views. Pick one of those goals, or make this campaign in TikTok Ads Manager.",
       "goal"
     );
   }
@@ -192,8 +232,22 @@ export function checkTikTokPublish(c: CampaignWithAccount, p: TikTokPublishPaylo
     post = { itemId, identityId, identityType, text: text(pp.text, 2200), posterUrl: text(pp.posterUrl, 2000), accountName: text(pp.accountName, 100) };
   }
 
+  // Sales and Leads learn from the TikTok pixel on the website: which pixel, and the event to aim for.
+  const smartPlus = isSmartPlusObjective(objective);
+  let pixel: { pixelId: string; optimizationEvent: string } | null = null;
+  if (smartPlus) {
+    const pixelId = text(p.pixelId, 64);
+    if (!pixelId || !/^\d+$/.test(pixelId)) {
+      throw new TikTokPublishError(400, `Pick the TikTok pixel on your website in the Ads step. ${objective === "WEB_CONVERSIONS" ? "Sales" : "Leads"} campaigns on TikTok learn from it.`, "ads");
+    }
+    const events = TIKTOK_PIXEL_EVENTS[objective];
+    const optimizationEvent = events.find((e) => e.event === p.optimizationEvent)?.event ?? (p.optimizationEvent === undefined || p.optimizationEvent === null || p.optimizationEvent === "" ? events[0].event : null);
+    if (!optimizationEvent) throw new TikTokPublishError(400, "Pick what the campaign aims for (the website event) in the Ads step.", "ads");
+    pixel = { pixelId, optimizationEvent };
+  }
+
   const landingUrl = text(p.landingUrl, 1000);
-  if (objective === "TRAFFIC" && !landingUrl) throw new TikTokPublishError(400, "Add the website people go to when they tap the ad.", "ads");
+  if ((objective === "TRAFFIC" || smartPlus) && !landingUrl) throw new TikTokPublishError(400, "Add the website people go to when they tap the ad.", "ads");
   // An uploaded video has no TikTok profile to send people to, so its button needs a website.
   if (isVideo && !landingUrl) throw new TikTokPublishError(400, "Add the website people go to when they tap the ad's button.", "ads");
   if (landingUrl && !validUrl(landingUrl)) {
@@ -212,6 +266,8 @@ export function checkTikTokPublish(c: CampaignWithAccount, p: TikTokPublishPaylo
     video,
     landingUrl,
     callToAction: landingUrl ? callToAction : undefined,
+    smartPlus,
+    pixel,
   };
 }
 
@@ -227,6 +283,7 @@ export async function publishToTikTok(c: CampaignWithAccount, payload: TikTokPub
   const v = checkTikTokPublish(c, payload);
   const token = decryptToken(c.adAccount.accessToken);
   const adv = c.adAccount.accountId;
+  if (v.smartPlus) return publishSmartPlus(c, v, token, adv, now);
   let step = "prepare video";
   let campaignId: string | null = null;
 
@@ -248,9 +305,8 @@ export async function publishToTikTok(c: CampaignWithAccount, payload: TikTokPub
     });
 
     step = "create ad group";
-    let schedule = tiktokSchedule(c.startDate, c.endDate, c.adAccount.timezone, now);
     // An exact start time that has passed: start soon instead (TikTok refuses a past start).
-    if (new Date(`${schedule.start.replace(" ", "T")}Z`).getTime() < now.getTime()) schedule = tiktokSchedule(null, c.endDate, c.adAccount.timezone, now);
+    const schedule = scheduleOf(c, now);
     const base: Record<string, unknown> = {
       advertiser_id: adv,
       campaign_id: campaignId,
@@ -270,7 +326,7 @@ export async function publishToTikTok(c: CampaignWithAccount, payload: TikTokPub
       ...(v.objective === "TRAFFIC" ? { promotion_type: "WEBSITE" } : {}),
       operation_status: "ENABLE",
     };
-    const adGroup = await createAdGroupWithFallbacks(token, base, v.objective);
+    const adGroup = await createAdGroupWithFallbacks(token, base, v.objective as RegularObjective);
 
     step = "create ad";
     const creative: Record<string, unknown> = v.video
@@ -305,7 +361,7 @@ export async function publishToTikTok(c: CampaignWithAccount, payload: TikTokPub
       adId = await tiktokService.createAd(token, { advertiser_id: adv, adgroup_id: adGroup.id, creatives: [{ ...creative, ad_text: caption }] });
     }
 
-    return { campaignId, adGroupId: adGroup.id, adId, optimizationGoal: adGroup.goal, schedule, v };
+    return { campaignId, adGroupId: adGroup.id, adId, optimizationGoal: adGroup.goal, schedule, v, smartPlus: false };
   } catch (err) {
     if (campaignId) {
       // Deleting the campaign takes its ad group and ad with it.
@@ -317,8 +373,145 @@ export async function publishToTikTok(c: CampaignWithAccount, payload: TikTokPub
   }
 }
 
+/** The ad group's start and end in TikTok's terms; a start that has passed becomes "soon". */
+function scheduleOf(c: CampaignWithAccount, now: Date) {
+  let schedule = tiktokSchedule(c.startDate, c.endDate, c.adAccount.timezone, now);
+  if (new Date(`${schedule.start.replace(" ", "T")}Z`).getTime() < now.getTime()) schedule = tiktokSchedule(null, c.endDate, c.adAccount.timezone, now);
+  return schedule;
+}
+
+/**
+ * A Sales or Leads campaign as an Upgraded Smart+ campaign: campaign, ad
+ * group (budget, schedule, who it reaches, the pixel event it aims for) and
+ * one ad. TikTok picks placements and finds the people most likely to act
+ * within the countries, ages and gender given. Same answer as a regular
+ * publish; any failure deletes what was made.
+ */
+async function publishSmartPlus(c: CampaignWithAccount, v: ReturnType<typeof checkTikTokPublish>, token: string, adv: string, now: Date) {
+  const objective = v.objective as SmartPlusObjective;
+  let step = "prepare video";
+  let campaignId: string | null = null;
+  try {
+    if (v.video && !v.video.coverImageId) {
+      const cover = await tiktokService.videoCoverImage(token, adv, { videoId: v.video.videoId, coverUrl: null });
+      v.video.coverImageId = cover.imageId;
+      v.video.coverUrl = v.video.coverUrl ?? cover.url ?? undefined;
+    }
+
+    step = "create campaign";
+    campaignId = await tiktokService.createSmartPlusCampaign(token, {
+      advertiser_id: adv,
+      campaign_name: c.name.slice(0, 512),
+      objective_type: objective,
+      ...(objective === "WEB_CONVERSIONS" ? { sales_destination: "WEBSITE" } : {}),
+      // The budget is on the ad group, as for our other TikTok campaigns.
+      budget_optimize_on: false,
+      operation_status: "DISABLE",
+    });
+
+    step = "create ad group";
+    const schedule = scheduleOf(c, now);
+    const base: Record<string, unknown> = {
+      advertiser_id: adv,
+      campaign_id: campaignId,
+      adgroup_name: `${c.name} — Ad group`.slice(0, 512),
+      ...(objective === "WEB_CONVERSIONS" ? { promotion_type: "WEBSITE" } : { promotion_type: "LEAD_GENERATION", promotion_target_type: "EXTERNAL_WEBSITE" }),
+      optimization_goal: "CONVERT",
+      billing_event: "OCPM",
+      bid_type: "BID_TYPE_NO_BID",
+      pixel_id: v.pixel!.pixelId,
+      optimization_event: v.pixel!.optimizationEvent,
+      budget_mode: c.budgetType === "LIFETIME" ? "BUDGET_MODE_TOTAL" : "BUDGET_MODE_DAY",
+      budget: v.budget,
+      ...(schedule.end
+        ? { schedule_type: "SCHEDULE_START_END", schedule_start_time: schedule.start, schedule_end_time: schedule.end }
+        : { schedule_type: "SCHEDULE_FROM_NOW", schedule_start_time: schedule.start }),
+      placement_type: "PLACEMENT_TYPE_NORMAL",
+      placements: ["PLACEMENT_TIKTOK"],
+      targeting_spec: {
+        location_ids: v.locationIds,
+        ...(v.ages.length && v.ages.length < TIKTOK_AGES.length ? { age_groups: v.ages } : {}),
+        gender: v.gender,
+      },
+      operation_status: "ENABLE",
+    };
+    const adGroupId = await createSmartPlusAdGroupWithFallbacks(token, base);
+
+    step = "create ad";
+    const callToAction = SMART_PLUS_CTA[v.callToAction ?? "LEARN_MORE"] ?? v.callToAction ?? "LEARN_MORE";
+    const creativeInfo: Record<string, unknown> = v.video
+      ? {
+          ad_format: "SINGLE_VIDEO",
+          video_info: { video_id: v.video.videoId },
+          image_info: [{ web_uri: v.video.coverImageId }],
+          identity_type: "CUSTOMIZED_USER",
+          identity_id: v.video.identityId,
+        }
+      : { ad_format: "SINGLE_VIDEO", tiktok_item_id: v.post!.itemId, identity_type: v.post!.identityType, identity_id: v.post!.identityId };
+    const adBody: Record<string, unknown> = {
+      advertiser_id: adv,
+      adgroup_id: adGroupId,
+      ad_name: `${c.name} — Ad`.slice(0, 512),
+      creative_list: [{ creative_info: creativeInfo }],
+      // A Spark Ad shows the post's own caption.
+      ...(v.video ? { ad_text_list: [{ ad_text: v.video.adText }], ad_configuration: { identity_type: "CUSTOMIZED_USER", identity_id: v.video.identityId } } : {}),
+      call_to_action_list: [{ call_to_action: callToAction }],
+      landing_page_url_list: [{ landing_page_url: v.landingUrl }],
+      operation_status: "ENABLE",
+    };
+    let adId: string;
+    try {
+      adId = await tiktokService.createSmartPlusAd(token, adBody);
+    } catch (err) {
+      const said = err instanceof Error ? err.message : "";
+      if (v.video || !/ad_?text/i.test(said)) throw err;
+      adId = await tiktokService.createSmartPlusAd(token, { ...adBody, ad_text_list: [{ ad_text: (v.post!.text ?? c.name).slice(0, TIKTOK_AD_TEXT_MAX) }] });
+    }
+
+    return { campaignId, adGroupId, adId, optimizationGoal: "CONVERT", schedule, v, smartPlus: true };
+  } catch (err) {
+    if (campaignId) {
+      await tiktokService.setStatus(token, adv, "campaign", campaignId, "DELETE", true).catch((e) => {
+        console.error(`[tiktok-publish] rollback of Smart+ campaign ${campaignId} failed: ${e instanceof Error ? e.message : e}`);
+      });
+    }
+    throw publishError(err, step, Boolean(campaignId), adv);
+  }
+}
+
+/** A Smart+ ad group; adds or changes what TikTok says it wants (placements, lead destination, daily budget mode). */
+async function createSmartPlusAdGroupWithFallbacks(token: string, base: Record<string, unknown>): Promise<string> {
+  let body = { ...base };
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      return await tiktokService.createSmartPlusAdGroup(token, body);
+    } catch (err) {
+      lastErr = err;
+      const said = err instanceof Error ? err.message : "";
+      if (/\(code: NETWORK\)/.test(said)) throw err;
+      if (/placement/i.test(said) && body.placement_type === "PLACEMENT_TYPE_NORMAL") {
+        const { placements: _drop, ...rest } = body;
+        body = { ...rest, placement_type: "PLACEMENT_TYPE_AUTOMATIC" };
+        continue;
+      }
+      if (/promotion.?(target.?)?type/i.test(said) && body.promotion_target_type !== undefined) {
+        const { promotion_target_type: _drop, ...rest } = body;
+        body = { ...rest, promotion_type: "WEBSITE" };
+        continue;
+      }
+      if (/budget.?mode/i.test(said) && body.budget_mode === "BUDGET_MODE_DAY") {
+        body = { ...body, budget_mode: "BUDGET_MODE_DYNAMIC_DAILY_BUDGET" };
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 /** Try the goal/billing pairs in order; also adds what TikTok says is missing (frequency cap, promotion type). */
-async function createAdGroupWithFallbacks(token: string, base: Record<string, unknown>, objective: Objective): Promise<{ id: string; goal: string }> {
+async function createAdGroupWithFallbacks(token: string, base: Record<string, unknown>, objective: RegularObjective): Promise<{ id: string; goal: string }> {
   const pairs = GOAL_PAIRS[objective];
   let body = { ...base };
   let i = 0;
@@ -379,7 +572,7 @@ function publishError(err: unknown, step: string, createdSomething: boolean, adv
     ? "audience"
     : /\b(budget|schedule|start time|end time|bid)\b/.test(lower)
       ? "budget"
-      : step === "create ad" || step === "prepare video" || /\b(post|video|item|identity|landing|url|call.?to.?action|auth|ad.?text|image)/.test(lower)
+      : step === "create ad" || step === "prepare video" || /\b(post|video|item|identity|landing|url|call.?to.?action|auth|ad.?text|image|pixel|optimi[sz]ation.?event|event)/.test(lower)
         ? "ads"
         : null;
   return new TikTokPublishError(400, `TikTok didn't accept this campaign while Advertix was ${doing}: ${said || "it gave no reason"}. ${left}.`, fixStep, raw, step);
@@ -391,6 +584,15 @@ export async function saveTikTokPublish(c: CampaignWithAccount, r: Awaited<Retur
   const amount = new Prisma.Decimal(r.v.budget.toFixed(2));
   const targeting = { countries: r.v.countries, ages: r.v.ages, gender: r.v.gender, locationIds: r.v.locationIds } as Prisma.InputJsonValue;
   return prisma.$transaction(async (tx) => {
+    if (r.smartPlus) {
+      // Changes to a Smart+ campaign go to /smart_plus/ (sync keeps this list; note it now so Launch works straight away).
+      const acct = await tx.adAccount.findUnique({ where: { id: c.adAccountId }, select: { metadata: true } });
+      const meta = acct?.metadata && typeof acct.metadata === "object" && !Array.isArray(acct.metadata) ? (acct.metadata as Record<string, unknown>) : {};
+      const ids = Array.isArray(meta.tiktokSmartPlus) ? (meta.tiktokSmartPlus as string[]) : [];
+      if (!ids.includes(r.campaignId)) {
+        await tx.adAccount.update({ where: { id: c.adAccountId }, data: { metadata: { ...meta, tiktokSmartPlus: [...ids, r.campaignId] } as Prisma.InputJsonValue } });
+      }
+    }
     const updated = await tx.campaign.update({
       where: { id: c.id },
       data: {

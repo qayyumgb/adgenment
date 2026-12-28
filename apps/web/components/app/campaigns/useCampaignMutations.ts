@@ -17,8 +17,8 @@ export const isLive = (c: Campaign) => WRITABLE.has(c.platform) && Boolean(c.ext
 /** What the platform calls its ad sets, plural: "ad sets", "ad groups". */
 export const setsWord = (c: Campaign) => (c.platform === "TIKTOK" ? "ad groups" : "ad sets");
 
-/** Goals TikTok campaigns publish with from Advertix (Sales and Leads need Smart+ and come later). */
-const TIKTOK_PUBLISH_GOALS = new Set(["traffic", "awareness", "video views"]);
+/** Goals TikTok campaigns publish with from Advertix (Sales and Leads as Smart+ campaigns). */
+const TIKTOK_PUBLISH_GOALS = new Set(["traffic", "awareness", "video views", "conversions", "lead generation"]);
 
 /**
  * A Meta or TikTok campaign that was never published has nothing on the

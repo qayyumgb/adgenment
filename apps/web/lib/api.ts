@@ -2726,6 +2726,7 @@ export function useApiClient() {
     tiktokVideoFromLibrary: (adAccountId: string, creativeId: string) =>
       apiFetch<{ video: TikTokVideo }>("/tiktok/videos/from-library", { method: "POST", body: JSON.stringify({ adAccountId, creativeId }) }),
     /** Names and logos made for this TikTok account's ads. */
+    getTikTokPixels: (adAccountId: string) => apiFetch<{ pixels: TikTokPixel[] }>(`/tiktok/pixels?adAccountId=${encodeURIComponent(adAccountId)}`),
     getTikTokIdentities: (adAccountId: string) => apiFetch<{ identities: TikTokIdentity[] }>(`/tiktok/identities?adAccountId=${encodeURIComponent(adAccountId)}`),
     /** A new name and logo for TikTok ads (the logo is a square PNG or JPG). */
     createTikTokIdentity: async (adAccountId: string, displayName: string, logo: Blob): Promise<{ identity: TikTokIdentity }> => {
@@ -3152,6 +3153,17 @@ export interface TikTokPublishPayload {
   adText?: string;
   callToAction?: string;
   landingUrl?: string;
+  /** Sales and Leads (Smart+ on TikTok): the pixel on the website and the event to aim for. */
+  pixelId?: string;
+  optimizationEvent?: string;
+}
+
+/** A TikTok pixel and the events it records (TikTok's optimization events, e.g. SHOPPING, FORM). */
+export interface TikTokPixel {
+  pixelId: string;
+  code: string | null;
+  name: string;
+  events: string[];
 }
 
 export interface PublishCampaignResult {

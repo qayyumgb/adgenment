@@ -9,7 +9,22 @@ import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { AiMark, ButtonLink, Card, PlatformBadge, type PlatformKey } from "@/components/app/ui";
 import { CTA_OPTIONS, DESTINATIONS, buildPublishPayload } from "@/components/app/new-campaign/metaSteps";
-import { GOALS, TIKTOK_AGES, TIKTOK_CTAS, WIZARD_PLATFORMS, forecast, hasMeta, scheduleCheck, strength, tiktokPublishes, todayStr, type Draft, type LaunchMode } from "./model";
+import {
+  GOALS,
+  TIKTOK_AGES,
+  TIKTOK_CTAS,
+  TIKTOK_PIXEL_EVENTS,
+  WIZARD_PLATFORMS,
+  forecast,
+  hasMeta,
+  scheduleCheck,
+  strength,
+  tiktokEvent,
+  tiktokPublishes,
+  todayStr,
+  type Draft,
+  type LaunchMode,
+} from "./model";
 
 const platformWord = (p: string) => WIZARD_PLATFORMS.find((x) => x.id === p)?.name ?? p;
 /** "Meta", "Meta and TikTok". */
@@ -258,6 +273,11 @@ export function ReviewStep({
                     </span>
                     <span className="line-clamp-2 text-ink-2">{(t.adKind === "video" ? t.adText.trim() : t.post?.text) || "No caption"}</span>
                     {t.landingUrl.trim() && <span className="truncate text-xs text-ink-3">{t.landingUrl}</span>}
+                    {(draft.goal === "conversions" || draft.goal === "leads") && (
+                      <span className="text-xs text-ink-2">
+                        Smart+ · aims for {TIKTOK_PIXEL_EVENTS[draft.goal].find((e) => e.id === tiktokEvent(draft.goal, t.optimizationEvent))?.label ?? "the pixel event"}
+                      </span>
+                    )}
                   </span>
                 }
               />
