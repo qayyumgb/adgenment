@@ -20,7 +20,7 @@ import {
   GOALS,
   TIKTOK_MIN_DAILY_USD,
   WIZARD_PLATFORMS,
-  budgetOf,
+  budgetFor,
   buildTikTokPayload,
   emptyDraft,
   emptyTikTok,
@@ -186,10 +186,19 @@ export default function NewCampaignPage() {
   const budgetPlatform = draft.platforms.includes("META") ? "META" : draft.platforms[0];
   const budgetAccount = accounts.find((a) => a.id === (budgetPlatform ? draft.accountIds[budgetPlatform] : undefined)) ?? accounts[0] ?? null;
   const currency = budgetAccount?.currency ?? null;
-  // TikTok's ad group minimum ($20 a day) applies to the shared budget when TikTok publishes in dollars.
-  const tiktokAccount = accounts.find((a) => a.id === draft.accountIds.TIKTOK);
-  const tiktokFloor = tiktokPublishes(draft) && (tiktokAccount?.currency ?? "USD").toUpperCase() === "USD" && (currency ?? "USD").toUpperCase() === "USD" ? TIKTOK_MIN_DAILY_USD : 0;
-  const minDailyBudget = Math.max(budgetAccount?.minDailyBudget ?? 0, tiktokFloor) || null;
+  // Each platform's budget is checked against its own account's minimum, in its own currency.
+  // TikTok's ad group minimum ($20 a day) is a hard floor when TikTok publishes in dollars.
+  const { minDailyBudget, currencies } = useMemo(() => {
+    const floors: Partial<Record<Platform, number | null>> = {};
+    const money: Partial<Record<Platform, string | null>> = {};
+    for (const p of draft.platforms) {
+      const a = accounts.find((x) => x.id === draft.accountIds[p]) ?? null;
+      const tiktokFloor = p === "TIKTOK" && tiktokPublishes(draft) && (a?.currency ?? "USD").toUpperCase() === "USD" ? TIKTOK_MIN_DAILY_USD : 0;
+      floors[p] = Math.max(a?.minDailyBudget ?? 0, tiktokFloor) || null;
+      money[p] = a?.currency ?? null;
+    }
+    return { minDailyBudget: floors, currencies: money };
+  }, [accounts, draft]);
   // The budget check counts a total budget by the hour in this zone (see scheduleCheck).
   const budgetTz = budgetAccount?.timezone ?? null;
   useEffect(() => {
@@ -238,7 +247,6 @@ export default function NewCampaignPage() {
     const created: Partial<Record<Platform, string>> = { ...draft.createdIds };
     const base = {
       objective: goal.value,
-      budget: budgetOf(draft),
       budgetType: draft.budgetType,
       startDate: draft.startDate || null,
       endDate: draft.runContinuously ? null : draft.endDate || null,
@@ -256,7 +264,7 @@ export default function NewCampaignPage() {
           // Reusing a row from a failed attempt or `?from=`: bring it up to date first (local only — not published yet).
           await api.updateCampaign(created[p]!, {
             name: nameFor(p),
-            budget: base.budget,
+            budget: budgetFor(draft, p),
             budgetType: base.budgetType,
             startDate: base.startDate,
             endDate: base.endDate,
@@ -264,7 +272,7 @@ export default function NewCampaignPage() {
             ...(p === "TIKTOK" && tiktokSaved ? { targeting: tiktokSaved } : {}),
           });
         } else {
-          const c = await api.createCampaign({ ...base, name: nameFor(p), platform: p, adAccountId: draft.accountIds[p]!, targeting: p === "TIKTOK" ? tiktokSaved : null, audienceId: audienceFor(p) });
+          const c = await api.createCampaign({ ...base, budget: budgetFor(draft, p), name: nameFor(p), platform: p, adAccountId: draft.accountIds[p]!, targeting: p === "TIKTOK" ? tiktokSaved : null, audienceId: audienceFor(p) });
           created[p] = c.id;
           setDraft((d) => ({ ...d, createdIds: { ...d.createdIds, [p]: c.id } }));
         }
@@ -458,7 +466,7 @@ export default function NewCampaignPage() {
             ) : step === 4 ? (
               <AdsStep draft={draft} patchMeta={patchMeta} patchTikTok={patchTikTok} />
             ) : (
-              <ReviewStep draft={draft} patch={patch} onEdit={go} accounts={accounts} minDailyBudget={minDailyBudget} currency={currency} preflight={preflight} />
+              <ReviewStep draft={draft} patch={patch} onEdit={go} accounts={accounts} minDailyBudget={minDailyBudget} currency={currency} currencies={currencies} preflight={preflight} />
             )}
 
             {error && (
@@ -505,7 +513,7 @@ export default function NewCampaignPage() {
             </div>
           </div>
           <aside className="min-w-0 flex-[1_1_300px] min-[1100px]:sticky min-[1100px]:top-[200px]">
-            <SidePanel draft={draft} step={step} minDailyBudget={minDailyBudget} currency={currency} history={history.data} historyLabel={historyLabel} />
+            <SidePanel draft={draft} step={step} minDailyBudget={minDailyBudget} currency={currency} currencies={currencies} history={history.data} historyLabel={historyLabel} />
           </aside>
         </div>
       </PageBody>

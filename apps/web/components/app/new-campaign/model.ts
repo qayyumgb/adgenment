@@ -248,6 +248,8 @@ export type Draft = {
   budgetType: "DAILY" | "LIFETIME";
   /** Raw text so the field can be emptied (a number state snaps back to 0). */
   budgetInput: string;
+  /** With several platforms, each campaign's own budget (raw text, its account's currency); a missing one is `budgetInput`. */
+  budgetInputs?: Partial<Record<Platform, string>>;
   startDate: string;
   endDate: string;
   runContinuously: boolean;
@@ -298,6 +300,26 @@ export const budgetOf = (d: Draft) => {
   return d.budgetInput.trim() !== "" && Number.isFinite(n) ? n : 0;
 };
 
+/** More than one platform: one campaign on each, each with its own budget. */
+export const multiPlatform = (d: Pick<Draft, "platforms">) => d.platforms.length > 1;
+
+/** The platform the single budget field belongs to: Meta's if picked, else the first. */
+export const mainPlatform = (d: Pick<Draft, "platforms">): Platform | undefined => (d.platforms.includes("META") ? "META" : d.platforms[0]);
+
+/** The raw budget text for one platform's campaign. */
+export const budgetInputFor = (d: Draft, p: Platform) => (multiPlatform(d) ? d.budgetInputs?.[p] ?? d.budgetInput : d.budgetInput);
+
+/** One platform's budget: its own when there are several, else the one budget. */
+export const budgetFor = (d: Draft, p: Platform) => {
+  const raw = budgetInputFor(d, p);
+  const n = Number(raw);
+  return raw.trim() !== "" && Number.isFinite(n) ? n : 0;
+};
+
+/** Each platform's smallest daily budget (its ad account's; TikTok's in dollars), or one number for all. */
+export type Floors = number | null | Partial<Record<Platform, number | null>>;
+const floorOf = (f: Floors, p: Platform | undefined) => (f === null || typeof f === "number" ? f : p ? f[p] ?? null : null);
+
 /** Minutes the zone is ahead of UTC at instant t. */
 function offsetMinutes(t: number, tz: string) {
   const p = Object.fromEntries(
@@ -335,8 +357,10 @@ export function scheduleHours(start: string, end: string, tz: string | null | un
  * more than that, not equal); start not in the past; end on or after start;
  * a lifetime budget needs an end date.
  */
-export function scheduleCheck(d: Draft, minDailyBudget: number | null, sym = "") {
-  const amount = budgetOf(d);
+export function scheduleCheck(d: Draft, floors: Floors, sym = "", platform?: Platform) {
+  const p = platform ?? mainPlatform(d);
+  const amount = p ? budgetFor(d, p) : budgetOf(d);
+  const minDailyBudget = floorOf(floors, p);
   const dailyFloor = Math.max(1, minDailyBudget && minDailyBudget > 0 ? minDailyBudget : 1);
   const dated = !d.runContinuously && !!d.endDate && !!d.startDate && d.endDate >= d.startDate;
   const days = dated ? Math.max(1, Math.round((new Date(d.endDate).getTime() - new Date(d.startDate).getTime()) / 86_400_000) + 1) : null;
@@ -360,6 +384,12 @@ export function scheduleCheck(d: Draft, minDailyBudget: number | null, sym = "")
   }
   if (d.budgetType === "LIFETIME" && d.runContinuously) end = "A total budget needs an end date so the platform can spread it.";
   return { amount, budget, start, end, days, hours, clockChange, floor, dailyFloor, ok: !budget && !start && !end };
+}
+
+/** The budget and dates checked for every platform's campaign (one check when there's one platform). */
+export function budgetChecks(d: Draft, floors: Floors, sym: (p: Platform) => string = () => "") {
+  if (!multiPlatform(d)) return [{ platform: mainPlatform(d), ...scheduleCheck(d, floors, mainPlatform(d) ? sym(mainPlatform(d)!) : "") }];
+  return d.platforms.map((p) => ({ platform: p as Platform | undefined, ...scheduleCheck(d, floors, sym(p), p) }));
 }
 
 export const hasMeta = (d: Draft) => d.platforms.includes("META");
@@ -454,12 +484,12 @@ export function tiktokCheck(d: Draft): { audience: string | null; ads: string | 
 }
 
 /** Which steps are complete (1-based). */
-export function stepValid(d: Draft, step: number, minDailyBudget: number | null): boolean {
+export function stepValid(d: Draft, step: number, minDailyBudget: Floors): boolean {
   switch (step) {
     case 1:
       return d.goal !== null;
     case 2:
-      return d.platforms.length > 0 && d.platforms.every((p) => !!d.accountIds[p]) && scheduleCheck(d, minDailyBudget).ok && (!hasMeta(d) || autoPauseCheck(d.autoPause).ok);
+      return d.platforms.length > 0 && d.platforms.every((p) => !!d.accountIds[p]) && budgetChecks(d, minDailyBudget).every((x) => x.ok) && (!hasMeta(d) || autoPauseCheck(d.autoPause).ok);
     case 3:
       return (!hasMeta(d) || validateAudience(d.meta).ok) && !tiktokCheck(d).audience;
     case 4:
@@ -471,7 +501,7 @@ export function stepValid(d: Draft, step: number, minDailyBudget: number | null)
 }
 
 /** Setup strength (0–100) and what's still missing, from the real fields. */
-export function strength(d: Draft, minDailyBudget: number | null): { score: number; missing: string[] } {
+export function strength(d: Draft, minDailyBudget: Floors): { score: number; missing: string[] } {
   const m = d.meta;
   const meta = hasMeta(d);
   // Until a platform is picked, the Meta-only checks aren't "done" either.
@@ -481,7 +511,7 @@ export function strength(d: Draft, minDailyBudget: number | null): { score: numb
   const checks: [boolean, number, string][] = [
     [d.goal !== null, 15, "Pick a goal"],
     [d.platforms.length > 0, 10, "Choose where it runs"],
-    [scheduleCheck(d, minDailyBudget).ok, 15, "Set a valid budget and dates"],
+    [budgetChecks(d, minDailyBudget).every((x) => x.ok), 15, "Set a valid budget and dates"],
     [ok(validateAudience(m).ok) && !tk.audience, 15, !meta && tk.audience ? tk.audience : "Add a location or audience"],
     [ok(m.interests.length > 0 || m.customAudiences.length > 0 || m.savedAudiences.length > 0), 5, "Add interests or an audience (optional)"],
     [ok(m.pageId !== ""), 10, "Pick the Facebook Page"],
@@ -502,13 +532,17 @@ export function strength(d: Draft, minDailyBudget: number | null): { score: numb
  * conversion rate applied to the daily budget. Without history there's no
  * honest estimate, so it says so instead of inventing one.
  */
-export function forecast(d: Draft, minDailyBudget: number | null, history: AnalyticsOverview | null) {
+export function forecast(d: Draft, minDailyBudget: Floors, history: AnalyticsOverview | null, currencies: Partial<Record<Platform, string | null>> = {}) {
   const s = scheduleCheck(d, minDailyBudget);
-  const daily = d.budgetType === "LIFETIME" && s.days ? s.amount / s.days : s.amount;
   const days = d.runContinuously ? 30 : s.days ?? 30;
+  const perDay = (amount: number) => (d.budgetType === "LIFETIME" && s.days ? amount / s.days : amount);
+  // Several platforms: each campaign spends its own budget, so the total adds them up (when they're in one currency).
+  const parts = multiPlatform(d) ? d.platforms.map((p) => ({ platform: p, daily: perDay(budgetFor(d, p)), total: perDay(budgetFor(d, p)) * days, currency: currencies[p] ?? null })) : [];
+  const mixed = new Set(parts.map((x) => (x.currency ?? "").toUpperCase())).size > 1;
+  const daily = parts.length ? (mixed ? 0 : parts.reduce((n, x) => n + x.daily, 0)) : perDay(s.amount);
   const h = history;
-  const based = !!h && h.impressions > 1000 && h.spend > 0;
-  if (!based || !(daily > 0)) return { based: false as const, daily, days, total: daily * days };
+  const based = !mixed && !!h && h.impressions > 1000 && h.spend > 0;
+  if (!based || !(daily > 0)) return { based: false as const, daily, days, total: daily * days, parts, mixed };
   const cpm = (h.spend / h.impressions) * 1000;
   const ctr = h.clicks / h.impressions;
   const cvr = h.clicks > 0 ? h.conversions / h.clicks : 0;
@@ -518,6 +552,8 @@ export function forecast(d: Draft, minDailyBudget: number | null, history: Analy
     daily,
     days,
     total: daily * days,
+    parts,
+    mixed,
     cpm,
     ctr,
     // Unique people per day, assuming an average frequency of ~1.6.

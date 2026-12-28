@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { AlertCircle, Check, CircleDashed, ExternalLink, Info, Loader2, Sparkles } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
-import type { AdAccount, AnalyticsOverview, MetaPublishCheck } from "@/lib/api";
+import type { AdAccount, AnalyticsOverview, MetaPublishCheck, Platform } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { AiMark, ButtonLink, Card, PlatformBadge, type PlatformKey } from "@/components/app/ui";
@@ -15,16 +15,22 @@ import {
   TIKTOK_CTAS,
   TIKTOK_PIXEL_EVENTS,
   WIZARD_PLATFORMS,
+  budgetFor,
   forecast,
   hasMeta,
+  multiPlatform,
   scheduleCheck,
   strength,
   tiktokEvent,
   tiktokPublishes,
   todayStr,
   type Draft,
+  type Floors,
   type LaunchMode,
 } from "./model";
+
+type Currencies = Partial<Record<Platform, string | null>>;
+const platformName = (p: Platform) => WIZARD_PLATFORMS.find((x) => x.id === p)?.name ?? p;
 
 const platformWord = (p: string) => WIZARD_PLATFORMS.find((x) => x.id === p)?.name ?? p;
 /** "Meta", "Meta and TikTok". */
@@ -143,14 +149,17 @@ export function ReviewStep({
   accounts,
   minDailyBudget,
   currency,
+  currencies,
   preflight,
 }: {
   draft: Draft;
   patch: (p: Partial<Draft>) => void;
   onEdit: (step: number) => void;
   accounts: AdAccount[];
-  minDailyBudget: number | null;
+  minDailyBudget: Floors;
   currency: string | null;
+  /** Each platform's account currency (several platforms each spend their own budget). */
+  currencies: Currencies;
   /** The server's pre-publish check (Meta, not draft). */
   preflight: Preflight;
 }) {
@@ -213,7 +222,11 @@ export function ReviewStep({
             label="Budget"
             step={2}
             onEdit={onEdit}
-            value={`${fmtMoney(s.amount, currency)} ${draft.budgetType === "DAILY" ? "per day" : "in total"} · from ${fmtDate(draft.startDate)}${draft.runContinuously ? ", no end date" : ` to ${fmtDate(draft.endDate)}`}`}
+            value={`${
+              multiPlatform(draft)
+                ? draft.platforms.map((p) => `${fmtMoney(budgetFor(draft, p), currencies[p] ?? null)} on ${platformName(p)}`).join(" + ")
+                : fmtMoney(s.amount, currency)
+            } ${draft.budgetType === "DAILY" ? "per day" : "in total"} · from ${fmtDate(draft.startDate)}${draft.runContinuously ? ", no end date" : ` to ${fmtDate(draft.endDate)}`}`}
           />
           {meta && (
             <>
@@ -356,29 +369,37 @@ export function SidePanel({
   step,
   minDailyBudget,
   currency,
+  currencies,
   history,
   historyLabel,
 }: {
   draft: Draft;
   step: number;
-  minDailyBudget: number | null;
+  minDailyBudget: Floors;
   currency: string | null;
+  currencies: Currencies;
   history: AnalyticsOverview | null;
   historyLabel: string;
 }) {
-  const f = forecast(draft, minDailyBudget, history);
+  const f = forecast(draft, minDailyBudget, history, currencies);
+  const spendLabel = draft.runContinuously ? "Spend / 30 days" : "Total spend";
+  // Accounts in different currencies can't be added up: one tile per platform instead.
+  const spendTiles = f.mixed
+    ? f.parts.map((x) => ({ label: `${spendLabel} · ${platformName(x.platform)}`, value: x.total > 0 ? fmtMoney(x.total, x.currency, { whole: true }) : "—" }))
+    : [{ label: spendLabel, value: f.total > 0 ? fmtMoney(f.total, currency, { whole: true }) : "—" }];
+  const split = !f.mixed && f.parts.length > 1 && f.total > 0 ? f.parts.map((x) => `${fmtMoney(x.total, x.currency, { whole: true })} on ${platformName(x.platform)}`).join(" + ") : null;
   const st = strength(draft, minDailyBudget);
   const goal = draft.goal;
   const tiles: { label: string; value: string }[] = f.based
     ? [
-        { label: draft.runContinuously ? "Spend / 30 days" : "Total spend", value: fmtMoney(f.total, currency, { whole: true }) },
+        ...spendTiles,
         { label: "Est. reach / day", value: `${compact(f.reachPerDay)} people` },
         goal === "conversions" && f.roas !== null
           ? { label: "Est. ROAS", value: `${f.roas.toFixed(2)}x` }
           : { label: goal === "leads" || goal === "conversions" ? "Est. results / day" : "Est. clicks / day", value: compact(goal === "leads" || goal === "conversions" ? f.conversionsPerDay : f.clicksPerDay) },
         { label: "Cost / 1,000 views", value: fmtMoney(f.cpm, currency) },
       ]
-    : [{ label: draft.runContinuously ? "Spend / 30 days" : "Total spend", value: f.total > 0 ? fmtMoney(f.total, currency, { whole: true }) : "—" }];
+    : spendTiles;
 
   return (
     <Card className="flex flex-col gap-4 p-5">
@@ -397,8 +418,11 @@ export function SidePanel({
           </span>
         ))}
       </div>
+      {split && <p className="-mt-2 text-xs text-ink-2 tabular-nums">{split}</p>}
       <p className="-mt-1 text-xs text-ink-3">
-        {f.based
+        {f.mixed
+          ? "Each platform spends its own budget in its own currency. Reach estimates need one currency, so they're left out."
+          : f.based
           ? `Based on ${historyLabel}'s last 30 days. Estimates, not promises.`
           : !(f.daily > 0)
             ? "Add a budget to see reach and results estimates."

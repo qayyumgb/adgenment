@@ -23,7 +23,7 @@ const DESTINATION_ICON: Record<MetaDestination, LucideIcon> = {
   PAGE_LIKES: ThumbsUp,
   ON_POST: Heart,
 };
-import { GOALS, TIKTOK_GOALS, WIZARD_PLATFORMS, hasMeta, hasTikTok, scheduleCheck, tiktokPublishes, todayStr, type Draft, type TikTokDraft } from "./model";
+import { GOALS, TIKTOK_GOALS, WIZARD_PLATFORMS, budgetFor, budgetInputFor, hasMeta, hasTikTok, mainPlatform, multiPlatform, scheduleCheck, type Floors, tiktokPublishes, todayStr, type Draft, type TikTokDraft } from "./model";
 import { TikTokAdCard, TikTokAudienceCard } from "./tiktokSteps";
 
 export const fieldInput =
@@ -215,6 +215,62 @@ function MetaDestinationCard({ draft, patch, metaConnected }: { draft: Draft; pa
   );
 }
 
+const platformName = (p: Platform) => WIZARD_PLATFORMS.find((x) => x.id === p)?.name ?? p;
+
+/**
+ * One budget field: the campaign's budget, or with several platforms one
+ * platform's, in its ad account's currency and checked against its minimum
+ * (Meta's account floor; TikTok's US$20 ad group minimum, a warning outside USD).
+ */
+function BudgetField({ draft, patch, accounts, floors, platform }: { draft: Draft; patch: Patch; accounts: AdAccount[]; floors: Floors; platform: Platform | undefined }) {
+  const multi = multiPlatform(draft);
+  const account = accounts.find((a) => a.id === (platform ? draft.accountIds[platform] : undefined)) ?? null;
+  const sym = currencySymbol(account?.currency ?? null);
+  const s = scheduleCheck(draft, floors, sym, platform);
+  const raw = platform ? budgetInputFor(draft, platform) : draft.budgetInput;
+  const error = raw.trim() ? s.budget : null;
+  // TikTok outside USD: its local minimum is about $20 converted. A warning, since TikTok's own figure can be lower.
+  const tiktok = platform === "TIKTOK" && tiktokPublishes(draft);
+  const tiktokAbout = tiktok && draft.budgetType === "DAILY" && (account?.currency ?? "USD").toUpperCase() !== "USD" && account?.tiktokMinDaily ? account.tiktokMinDaily : null;
+  const tiktokLow = !!tiktokAbout && s.amount > 0 && s.amount < tiktokAbout;
+  const about = tiktokAbout ? `${sym}${/[A-Za-z]$/.test(sym) ? " " : ""}${tiktokAbout.toLocaleString()}` : "";
+  const floorSet = s.dailyFloor > 1;
+  const hint = floorSet
+    ? draft.budgetType === "DAILY"
+      ? `This account's minimum is ${sym}${s.floor.toLocaleString()} a day.`
+      : `This account's minimum is ${sym}${s.floor.toLocaleString()} in total${s.clockChange ? ` (${s.hours} hours: the clocks change during it)` : ""}.`
+    : tiktokAbout && !tiktokLow
+      ? `TikTok's smallest ad group budget is about ${about} a day (US$20). Advertix puts this budget on the ad group.`
+      : multi && account?.currency
+        ? `In ${account.currency}.`
+        : undefined;
+  const kind = draft.budgetType === "DAILY" ? "Daily budget" : "Total budget";
+  return (
+    <Field label={multi && platform ? `${kind} on ${platformName(platform)}` : kind} error={error} hint={hint}>
+      <span className="relative">
+        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">{sym}</span>
+        <input
+          type="number"
+          inputMode="decimal"
+          min={s.floor}
+          value={raw}
+          onChange={(e) => patch(multi && platform ? { budgetInputs: { ...draft.budgetInputs, [platform]: e.target.value } } : { budgetInput: e.target.value })}
+          placeholder="e.g. 50"
+          aria-invalid={!!error}
+          aria-label={multi && platform ? `${kind} on ${platformName(platform)}` : undefined}
+          className={cn(fieldInput, "pl-12 tabular-nums", error && "border-neg")}
+        />
+      </span>
+      {tiktokLow && !error && (
+        <span className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-warn">
+          <AlertTriangle size={13} className="mt-px shrink-0" />
+          TikTok&apos;s smallest ad group budget is about {about} a day (US$20). Advertix puts this budget on the ad group, so TikTok may refuse it when you publish.
+        </span>
+      )}
+    </Field>
+  );
+}
+
 /* ── 2 · Platforms & budget ─────────────────────────────────────────────── */
 
 export function PlatformsStep({
@@ -232,25 +288,15 @@ export function PlatformsStep({
   accounts: AdAccount[];
   accountsLoading: boolean;
   clientName: (id: string | null | undefined) => string | null;
-  minDailyBudget: number | null;
+  minDailyBudget: Floors;
   currency: string | null;
   /** Resuming an existing campaign: its platform and account can't change. */
   lockedPlatform?: Platform;
 }) {
   const sym = currencySymbol(currency);
-  const s = scheduleCheck(draft, minDailyBudget, sym);
-  // TikTok outside USD: its local minimum is about $20 converted. A warning, since TikTok's own figure can be lower.
-  const tiktokAccount = accounts.find((a) => a.id === draft.accountIds.TIKTOK) ?? null;
-  const tiktokAbout =
-    tiktokPublishes(draft) && draft.budgetType === "DAILY" && (tiktokAccount?.currency ?? "USD").toUpperCase() !== "USD" && tiktokAccount?.tiktokMinDaily ? tiktokAccount.tiktokMinDaily : null;
-  const tiktokLow = !!tiktokAbout && s.amount > 0 && s.amount < tiktokAbout;
-  const budgetHint = minDailyBudget
-    ? draft.budgetType === "DAILY"
-      ? `This account's minimum is ${sym}${s.floor.toLocaleString()} a day.`
-      : `This account's minimum is ${sym}${s.floor.toLocaleString()} in total${s.clockChange ? ` (${s.hours} hours: the clocks change during it)` : ""}.`
-    : tiktokAbout && !tiktokLow
-      ? `TikTok's smallest ad group budget is about ${sym}${/[A-Za-z]$/.test(sym) ? " " : ""}${tiktokAbout.toLocaleString()} a day (US$20). Advertix puts this budget on the ad group.`
-      : undefined;
+  // Smart hours is Meta's: its budget (Meta's own when there are several platforms).
+  const s = scheduleCheck(draft, minDailyBudget, sym, hasMeta(draft) ? "META" : undefined);
+  const multi = multiPlatform(draft);
   const goal = GOALS.find((g) => g.id === draft.goal);
   const meta = hasMeta(draft);
   const metaAccount = accounts.find((a) => a.id === draft.accountIds.META) ?? null;
@@ -265,7 +311,6 @@ export function PlatformsStep({
   const safety = useApi((c) => (meta ? c.getSafetySettings() : Promise.resolve(null)), [meta], { key: "safety-settings" }).data;
   const metaClient = safety?.clients.find((c) => c.id === metaAccount?.clientId);
   // An empty field isn't an error yet; the footer still says what's missing.
-  const budgetError = draft.budgetInput.trim() ? s.budget : null;
   const byPlatform = (p: Platform) => accounts.filter((a) => a.platform === p && a.isActive);
 
   const toggle = (p: Platform) => {
@@ -277,7 +322,9 @@ export function PlatformsStep({
     const accountIds = { ...draft.accountIds };
     if (on) delete accountIds[p];
     else accountIds[p] = accountIds[p] ?? list[0].id;
-    patch({ platforms, accountIds });
+    // Back to one platform: its own budget becomes the budget. Several: each starts from the budget typed so far.
+    const one = platforms.length === 1 && multi ? { budgetInput: budgetInputFor(draft, platforms[0]), budgetInputs: {} } : {};
+    patch({ platforms, accountIds, ...one });
   };
 
   // Custom and saved audiences live in one Meta ad account; picked under
@@ -406,34 +453,24 @@ export function PlatformsStep({
               ]}
             />
           </div>
-          <div className="min-w-[200px] flex-1">
-            <Field
-              label={draft.budgetType === "DAILY" ? "Daily budget" : "Total budget"}
-              error={budgetError}
-              hint={budgetHint}
-            >
-              <span className="relative">
-                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">{sym}</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min={s.floor}
-                  value={draft.budgetInput}
-                  onChange={(e) => patch({ budgetInput: e.target.value })}
-                  placeholder="e.g. 50"
-                  aria-invalid={!!budgetError}
-                  className={cn(fieldInput, "pl-12 tabular-nums", budgetError && "border-neg")}
-                />
-              </span>
-              {tiktokLow && !budgetError && (
-                <span className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-warn">
-                  <AlertTriangle size={13} className="mt-px shrink-0" />
-                  TikTok&apos;s smallest ad group budget is about {`${sym}${/[A-Za-z]$/.test(sym) ? " " : ""}${tiktokAbout!.toLocaleString()}`} a day (US$20). Advertix puts this budget on the ad group, so TikTok may refuse it when you publish.
-                </span>
-              )}
-            </Field>
-          </div>
+          {!multi && (
+            <div className="min-w-[200px] flex-1">
+              <BudgetField draft={draft} patch={patch} accounts={accounts} floors={minDailyBudget} platform={mainPlatform(draft)} />
+            </div>
+          )}
         </div>
+        {multi && (
+          <div className="flex flex-col gap-3">
+            <p className="m-0 rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">
+              Advertix makes one campaign on each platform, named {draft.platforms.map((p) => `\u201c${draft.name.trim() || "Campaign"} (${platformName(p)})\u201d`).join(" and ")}. Each spends its own budget, in its ad account&apos;s currency.
+            </p>
+            <div className="grid gap-4 min-[640px]:grid-cols-2">
+              {draft.platforms.map((p) => (
+                <BudgetField key={p} draft={draft} patch={patch} accounts={accounts} floors={minDailyBudget} platform={p} />
+              ))}
+            </div>
+          </div>
+        )}
         <div className="flex flex-col gap-1.5 text-sm font-medium">
           Schedule
           <Segmented
@@ -521,7 +558,18 @@ export function PlatformsStep({
                       : "Switch to a total budget so Advertix can change its hours in one click."}
                 </span>
                 {!draft.runContinuously && s.amount > 0 && s.days && (
-                  <Button variant="secondary" size="sm" onClick={() => patch({ budgetType: "LIFETIME", budgetInput: String(Math.round(s.amount * s.days! * 100) / 100) })}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      patch({
+                        budgetType: "LIFETIME",
+                        ...(multi
+                          ? { budgetInputs: Object.fromEntries(draft.platforms.map((p) => [p, String(Math.round(budgetFor(draft, p) * s.days! * 100) / 100)])) }
+                          : { budgetInput: String(Math.round(s.amount * s.days! * 100) / 100) }),
+                      })
+                    }
+                  >
                     Use {sym}
                     {(s.amount * s.days).toLocaleString()} in total
                   </Button>
