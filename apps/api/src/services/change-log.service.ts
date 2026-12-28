@@ -23,6 +23,7 @@ import {
   ownStatus,
   setAdSchedule,
   setDailyBudget,
+  setDates,
   setName,
   setStatus,
   getAdSchedule,
@@ -32,7 +33,7 @@ import type { MetaScheduleBlock } from "./meta.service";
 import { ALL_HOURS, sameSchedule } from "../lib/schedule-grid";
 
 export const CHANGE_UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-const UNDOABLE = new Set(["campaign.budget", "campaign.status", "campaign.rename", "adset.status", "adset.budget", "ad.status", "adset.schedule", "experiment.scale"]);
+const UNDOABLE = new Set(["campaign.budget", "campaign.status", "campaign.rename", "campaign.schedule", "adset.status", "adset.budget", "ad.status", "adset.schedule", "experiment.scale"]);
 
 type CampaignLike = {
   id: string;
@@ -68,8 +69,15 @@ export function describe(action: string, before: Record<string, unknown> | null,
       return `Changed status from ${STATUS_WORD[String(before?.status)] ?? before?.status} to ${STATUS_WORD[String(after?.status)] ?? after?.status}`;
     case "campaign.rename":
       return `Renamed from “${before?.name}” to “${after?.name}”`;
-    case "campaign.schedule":
-      return "Changed the schedule";
+    case "campaign.schedule": {
+      const d = (v: unknown) => (typeof v === "string" && v ? new Date(`${v}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }) : null);
+      const range = (x: Record<string, unknown> | null | undefined) => {
+        const s = d(x?.startDate);
+        const e = d(x?.endDate);
+        return s && e ? `${s} → ${e}` : s ? `from ${s}, no end date` : e ? `until ${e}` : "no dates";
+      };
+      return `Changed the dates from ${range(before)} to ${range(after)}`;
+    }
     case "campaign.targeting":
       return "Changed targeting";
     case "campaign.create":
@@ -313,6 +321,14 @@ class ChangeLogService {
       if (!sameSchedule(current, (after.schedule ?? []) as MetaScheduleBlock[])) throw changed();
       const target = (before.schedule ?? []) as MetaScheduleBlock[];
       await setAdSchedule(c as CampaignWithAccount, target.length ? target : ALL_HOURS);
+    } else if (e.action === "campaign.schedule") {
+      if (day(c.startDate) !== (after.startDate ?? null) || day(c.endDate) !== (after.endDate ?? null)) throw changed();
+      const at = (v: unknown) => (typeof v === "string" && v ? new Date(`${v}T00:00:00Z`) : null);
+      const start = at(before.startDate);
+      const end = at(before.endDate);
+      if (start && end && end < start) throw new ActionError(400, "The earlier dates don't fit together any more. Edit them in Settings.");
+      if (live) await setDates(c as CampaignWithAccount, start, end);
+      else await prisma.campaign.update({ where: { id: c.id }, data: { startDate: start, endDate: end } });
     } else if (e.action === "campaign.rename") {
       if (c.name !== after.name) throw changed();
       const target = String(before.name ?? "").trim();

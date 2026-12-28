@@ -504,6 +504,16 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
     if (isBudgetType(budgetType)) data.budgetType = budgetType;
     if (startDate !== undefined) data.startDate = parseDate(startDate);
     if (endDate !== undefined) data.endDate = parseDate(endDate);
+    // A lifetime budget is spread over the days to the end date, so it needs one.
+    const nextType = isBudgetType(budgetType) ? budgetType : existing.budgetType;
+    if (nextType === "LIFETIME" && existing.externalId && (endDate !== undefined ? !parseDate(endDate) : budgetType !== undefined && !existing.endDate)) {
+      return res.status(400).json({ error: "A lifetime budget needs an end date. Set one, or switch to a daily budget." });
+    }
+    const s0 = startDate !== undefined ? parseDate(startDate) : existing.startDate;
+    const e0 = endDate !== undefined ? parseDate(endDate) : existing.endDate;
+    if ((startDate !== undefined || endDate !== undefined) && s0 && e0 && e0 < s0) {
+      return res.status(400).json({ error: "The end date is before the start date." });
+    }
     if (targeting !== undefined) {
       // A TikTok campaign keeps TikTok's terms (countries, age groups, gender), also when a saved audience is applied to a draft.
       // An unpublished TikTok draft from the wizard also keeps its ad (video, name and logo, text, link) for the next try.
@@ -611,7 +621,7 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
               ? { startTime: metaStartTime(parseDate(startDate), existing.adAccount.timezone) }
               : {}),
             ...(endChanged
-              ? { endTime: metaEndTime(parseDate(endDate), existing.adAccount.timezone) }
+              ? { endTime: metaEndTime(parseDate(endDate), existing.adAccount.timezone) ?? "0" }
               : {}),
             ...(newTargeting ? { targeting: newTargeting } : {}),
           });
@@ -622,7 +632,7 @@ router.put("/:id", async (req: Request, res: Response, next: NextFunction) => {
               ? { startTime: metaStartTime(parseDate(startDate), existing.adAccount.timezone) }
               : {}),
             ...(endChanged
-              ? { endTime: metaEndTime(parseDate(endDate), existing.adAccount.timezone) }
+              ? { endTime: metaEndTime(parseDate(endDate), existing.adAccount.timezone) ?? "0" }
               : {}),
           });
         }

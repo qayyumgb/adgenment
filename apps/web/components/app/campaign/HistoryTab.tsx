@@ -8,6 +8,7 @@ import { useApiClient, type Campaign, type ChangeLogEntry } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button, Card, CardHeader, Skeleton } from "@/components/app/ui";
 import { dayLabel } from "./metrics";
+import { platformWord } from "./structure";
 
 const PAGE = 30;
 
@@ -90,7 +91,7 @@ export function HistoryTab({ campaign: c, onChanged }: { campaign: Campaign; onC
     setBusy(e.id);
     try {
       await api.undoChange(e.id);
-      toast.success(e.platformPushed ? "Undone here and on the platform" : "Undone");
+      toast.success(e.platformPushed ? `Undone here and on ${platformWord(c.platform)}` : "Undone");
       setOlder([]);
       setHasMore(true);
       await q.refetch();
@@ -129,8 +130,8 @@ export function HistoryTab({ campaign: c, onChanged }: { campaign: Campaign; onC
                 <span className={cn("font-medium [text-wrap:pretty]", e.undoneAt && "line-through decoration-ink-3")}>{e.summary}</span>
                 <span className="text-xs text-ink-2">
                   {who(e)} · {when(e.createdAt)}
-                  {e.actorType !== "SYNC" && ["campaign.budget", "campaign.status", "campaign.rename"].includes(e.action) && (
-                    <> · {e.platformPushed ? "on the platform" : "in Advertix only"}</>
+                  {e.actorType !== "SYNC" && ["campaign.budget", "campaign.status", "campaign.rename", "campaign.schedule"].includes(e.action) && (
+                    <> · {e.platformPushed ? `on ${platformWord(c.platform)}` : "in Advertix only"}</>
                   )}
                 </span>
                 {e.undoneAt && (

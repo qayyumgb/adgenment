@@ -18,7 +18,8 @@ import { useCampaignStructure } from "@/components/app/campaign/structure";
 import { AdSetsTab, AdsTab } from "@/components/app/campaign/StructureViews";
 import { objectiveLabel } from "@/components/app/campaigns/CampaignsGrid";
 import { canToggle, isLive, isReadOnlySync, needsPublish, publishLabel, setsWord, useCampaignMutations } from "@/components/app/campaigns/useCampaignMutations";
-import { dailySeries, dayLabel } from "@/components/app/campaign/metrics";
+import { dailySeries } from "@/components/app/campaign/metrics";
+import { daysBetween, daysRunning, scheduleOf, todayYmd, type Range } from "@/components/app/campaign/schedule";
 import { OverviewTab } from "@/components/app/campaign/OverviewTab";
 import { SettingsTab } from "@/components/app/campaign/SettingsTab";
 import { HistoryTab } from "@/components/app/campaign/HistoryTab";
@@ -39,7 +40,28 @@ const TABS = ["overview", "adsets", "ads", "hours", "log", "settings"] as const;
 type Tab = (typeof TABS)[number];
 const STATUS_LABEL: Record<Campaign["status"], string> = { ACTIVE: "Active", PAUSED: "Paused", DRAFT: "Draft", ENDED: "Ended" };
 
-const shortDate = (iso: string) => dayLabel(iso.slice(0, 10));
+/**
+ * The days a range covers: `n` days ending `offset` days ago. The whole
+ * campaign runs from its start to its end (or today), up to a year.
+ */
+function windowOf(c: Campaign, range: Range): { n: number; offset: number } {
+  if (range !== "all") return { n: range, offset: 0 };
+  const today = todayYmd();
+  const end = c.endDate && c.endDate.slice(0, 10) < today ? c.endDate.slice(0, 10) : today;
+  const offset = Math.max(0, daysBetween(end, today));
+  return { n: Math.max(1, Math.min(365 - offset, daysRunning(c) - offset)), offset };
+}
+
+/** The place an error says to fix things, when it's on the platform's own site. */
+function fixLink(c: Campaign): { label: string; href: string } | null {
+  const e = c.publishError ?? "";
+  if (c.platform === "TIKTOK" && c.adAccount?.accountId && /billing|payment|balance/i.test(e)) {
+    return { label: "Open TikTok billing", href: `https://ads.tiktok.com/i18n/account/payment?aadvid=${encodeURIComponent(c.adAccount.accountId)}` };
+  }
+  if (c.platform === "META" && /WhatsApp/i.test(e)) return { label: "Open WhatsApp accounts in Business Suite", href: "https://business.facebook.com/latest/settings/whatsapp_account" };
+  if (c.platform === "META" && /Business Suite|Business Manager|Instagram account|Page's Linked accounts/i.test(e)) return { label: "Open Business Suite settings", href: "https://business.facebook.com/latest/settings" };
+  return null;
+}
 
 // Ads Manager keys off the platform's own account id (Meta's ad account, TikTok's advertiser), not our internal id.
 const adsManagerUrl = (c: Campaign) =>
@@ -60,20 +82,26 @@ export default function CampaignDetailPage() {
   const tab: Tab = (TABS as readonly string[]).includes(tabParam ?? "") ? (tabParam as Tab) : "overview";
 
   const campaignQ = useApi((c) => c.getCampaign(id), [id], { key: "campaign" });
-  const metricsQ = useApi((c) => c.getCampaignMetrics(id, 60), [id], { key: "campaign-metrics" });
+  const c = campaignQ.data;
+  // Results period: ended campaigns open on their whole run, others on the last 30 days.
+  const [rangePick, setRange] = useState<Range | null>(null);
+  const range: Range = rangePick ?? (c?.status === "ENDED" ? "all" : 30);
+  const win = c ? windowOf(c, range) : { n: 30, offset: 0 };
+  // A number of days also loads the same number before it, for the comparison.
+  const fetchDays = Math.min(365, range === "all" ? win.n + win.offset : win.n * 2);
+  const metricsQ = useApi((x) => x.getCampaignMetrics(id, fetchDays), [id, fetchDays], { key: "campaign-metrics" });
   const refetch = () => {
     void campaignQ.refetch();
     void metricsQ.refetch();
   };
   const mutations = useCampaignMutations(refetch);
-  const structure = useCampaignStructure(id, () => void campaignQ.refetch());
+  const structure = useCampaignStructure(id, () => void campaignQ.refetch(), Math.min(365, win.n + win.offset));
   const [duplicateOpen, setDuplicateOpen] = useState(false);
   const { confirm, dialog: confirmDialog } = useConfirm();
 
-  const c = campaignQ.data;
   const rows = metricsQ.data;
-  const current = useMemo(() => dailySeries(rows ?? [], 30), [rows]);
-  const previous = useMemo(() => dailySeries(rows ?? [], 30, 30), [rows]);
+  const current = useMemo(() => dailySeries(rows ?? [], win.n, win.offset), [rows, win.n, win.offset]);
+  const previous = useMemo(() => (range === "all" ? [] : dailySeries(rows ?? [], win.n, win.n)), [rows, range, win.n]);
 
   // Old `?publish=1` links: publishing now happens in the New campaign wizard.
   const autoPublish = searchParams.get("publish") === "1";
@@ -117,13 +145,15 @@ export default function CampaignDetailPage() {
   const client = clients.find((x) => x.id === c.adAccount?.clientId);
   const live = isLive(c);
   const platformName = PLATFORM_META[c.platform as PlatformKey]?.name ?? c.platform;
-  const since = c.startDate ?? c.publishedAt;
   const budget = Number(c.budget) || 0;
+  const sched = scheduleOf(c);
+  const fix = fixLink(c);
+  // Goal, dates (and what they mean today), budget. The account and its id are in the details card.
   const summary = [
     [platformName, objectiveLabel(c.objective)].filter(Boolean).join(" · "),
-    since && c.status !== "DRAFT" ? `${c.status === "ENDED" ? "Ran from" : "Live since"} ${shortDate(since)}` : null,
-    c.adAccount ? `${c.adAccount.accountName}${c.adAccount.accountId ? ` · ${c.adAccount.accountId}` : ""}` : null,
-    budget > 0 ? `${fmtMoney(budget, currency, { whole: true })}${c.budgetType === "DAILY" ? "/day" : " lifetime"}` : null,
+    sched.range === "No dates set" && c.status !== "DRAFT" ? null : sched.note && sched.note !== "Runs until you stop it" ? `${sched.range} (${sched.note.replace(/\.$/, "")})` : sched.range,
+    budget > 0 ? `${fmtMoney(budget, currency, { whole: true })}${c.budgetType === "DAILY" ? "/day" : " total"}` : null,
+    c.adAccount?.accountName ?? null,
   ]
     .filter(Boolean)
     .join(" • ");
@@ -195,7 +225,7 @@ export default function CampaignDetailPage() {
         summary={summary}
         actions={
           <>
-            <Button
+            {c.status !== "DRAFT" && c.status !== "ENDED" && <Button
               variant="secondary"
               role="switch"
               aria-checked={c.status === "ACTIVE"}
@@ -208,7 +238,7 @@ export default function CampaignDetailPage() {
                 <span className={cn("absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,.2)] transition-transform", c.status === "ACTIVE" && "translate-x-[14px]")} />
               </span>
               {c.status === "ACTIVE" ? "Pause" : live && c.status === "PAUSED" ? `Resume on ${platformName}` : "Resume"}
-            </Button>
+            </Button>}
             <Button variant="secondary" icon={<Copy size={16} />} onClick={() => setDuplicateOpen(true)} disabled={!canEdit} title={canEdit ? undefined : access.why("edit")}>
               Duplicate
             </Button>
@@ -280,15 +310,18 @@ export default function CampaignDetailPage() {
             <div className="min-w-0 flex-1 text-sm">
               <div className="font-semibold text-neg">The last publish attempt failed</div>
               <div className="mt-0.5 text-ink-2">{c.publishError}</div>
-              <div className="mt-1 text-xs text-ink-2">Anything created on {platformName} during that attempt was rolled back. Use {publishLabel(c)} to try again.</div>
-              {c.platform === "TIKTOK" && c.adAccount?.accountId && /billing|payment|balance/i.test(c.publishError) && (
+              <div className="mt-1 text-xs text-ink-2">
+                {/nothing was (made|created|changed)/i.test(c.publishError) ? "" : `Anything created on ${platformName} during that attempt was rolled back. `}
+                Fix it, then use {publishLabel(c)} to try again.
+              </div>
+              {fix && (
                 <a
-                  href={`https://ads.tiktok.com/i18n/account/payment?aadvid=${encodeURIComponent(c.adAccount.accountId)}`}
+                  href={fix.href}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="mt-2 inline-flex min-h-[36px] items-center gap-1.5 text-sm font-semibold text-brand no-underline hover:underline"
                 >
-                  Open TikTok billing
+                  {fix.label}
                   <ExternalLink size={14} aria-hidden="true" />
                 </a>
               )}
@@ -296,7 +329,19 @@ export default function CampaignDetailPage() {
           </Card>
         )}
 
-        {tab === "overview" && <OverviewTab campaign={c} current={current} previous={previous} loading={metricsQ.loading} onChanged={refetch} structure={structure} />}
+        {tab === "overview" && (
+          <OverviewTab
+            campaign={c}
+            current={current}
+            previous={previous}
+            loading={metricsQ.loading}
+            onChanged={refetch}
+            structure={structure}
+            range={range}
+            onRange={setRange}
+            clientName={client && !client.isDefault ? client.name : null}
+          />
+        )}
         {tab === "adsets" && <AdSetsTab campaign={c} st={structure} onSynced={() => (refetch(), void structure.refetch())} />}
         {tab === "ads" && <AdsTab campaign={c} st={structure} adSetFilter={searchParams.get("adset")} onSynced={() => (refetch(), void structure.refetch())} />}
         {tab === "hours" && <HoursTab campaign={c} />}

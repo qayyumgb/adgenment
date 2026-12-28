@@ -51,6 +51,28 @@ export function deliveryLabel(row: Pick<CampaignAdSet, "status" | "effectiveStat
   return row.status === "PAUSED" ? "Paused" : row.status === "DRAFT" ? "Draft" : "Ended";
 }
 
+/** Meta names a boosted post's ad 'Post: "<caption>"'; one with no caption reads 'Post: ""'. */
+export function adDisplayName(name: string): string {
+  return /^Post:\s*(""|“”)?\s*$/.test(name.trim()) ? "Post (no caption)" : name;
+}
+
+/** What a problem status means and where to deal with it, for the ad tiles and grid. */
+export function deliveryHelp(label: string, platform: string): string | null {
+  const where = platformWord(platform);
+  const manager = `${where} Ads Manager`;
+  switch (label) {
+    case "Has issues":
+      return `${where} flagged a problem with this ad. Open it in ${manager} to see what to fix.`;
+    case "Rejected":
+      return `${where} rejected this ad. ${manager} shows the reason and lets you edit it or ask for another review.`;
+    case "In review":
+      return `${where} is reviewing this ad. It usually takes up to a day.`;
+    case "Billing issue":
+      return `The ad account's payment method needs attention in ${manager}.`;
+  }
+  return null;
+}
+
 export const DELIVERY_TONE: Record<string, PillTone> = {
   Active: "pos",
   Learning: "brand",
@@ -110,9 +132,9 @@ export function adSetRead(s: CampaignAdSet, all: CampaignAdSet[], currency: stri
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : "That didn't work. Try again.");
 
 /** Structure data + actions. `onChanged` refreshes the campaign (budget / status shown in its header). */
-export function useCampaignStructure(campaignId: string, onChanged?: () => void) {
+export function useCampaignStructure(campaignId: string, onChanged?: () => void, days = 30) {
   const api = useApiClient();
-  const q = useApi((c) => c.getCampaignStructure(campaignId, 30), [campaignId], { key: "campaign-structure" });
+  const q = useApi((c) => c.getCampaignStructure(campaignId, days), [campaignId, days], { key: "campaign-structure" });
   const [busy, setBusy] = useState<string | null>(null);
 
   const run = async (id: string, fn: () => Promise<unknown>, done: string) => {

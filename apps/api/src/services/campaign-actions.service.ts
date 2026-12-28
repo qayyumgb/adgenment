@@ -17,6 +17,7 @@ import { tiktokService, type TikTokLevel } from "./tiktok.service";
 import { decryptToken } from "../lib/crypto";
 import { ALL_HOURS, blocksFromDayparting, tiktokDayparting } from "../lib/schedule-grid";
 import { tiktokFromAudience, tiktokTargetingBody, type TikTokTargeting } from "../lib/tiktok-audience";
+import { metaEndTime, metaStartTime, tiktokSchedule } from "../lib/schedule-time";
 
 export type CampaignWithAccount = Campaign & { adAccount: AdAccount };
 
@@ -328,6 +329,51 @@ export async function setAdSchedule(c: CampaignWithAccount, schedule: MetaSchedu
   }
   // A write that worked clears an earlier Meta security-check flag.
   await noteMetaWrite(c.adAccount, null);
+}
+
+/**
+ * New start / end days (Undo of a schedule change), as PUT /campaigns/:id
+ * sends them: on the campaign's ad set (Meta) or ad group (TikTok) first,
+ * then locally. A null end means it runs until stopped.
+ */
+export async function setDates(c: CampaignWithAccount, start: Date | null, end: Date | null): Promise<void> {
+  const startChanged = (start?.getTime() ?? null) !== (c.startDate?.getTime() ?? null);
+  const endChanged = (end?.getTime() ?? null) !== (c.endDate?.getTime() ?? null);
+  if (!startChanged && !endChanged) return;
+  if (!end && c.budgetType === "LIFETIME") throw new ActionError(409, "A lifetime budget needs an end date, so this can't go back to none.");
+  const d = await datesAdSet(c, "dates");
+  if ("blocker" in d) throw new ActionError(409, d.blocker);
+  const tz = c.adAccount.timezone;
+  if (c.platform === "TIKTOK") {
+    const group = await prisma.adSet.findFirst({ where: { campaignId: c.id, externalId: d.adSetId }, select: { startTime: true, endTime: true } });
+    const s = tiktokSchedule(startChanged ? start : (group?.startTime ?? c.startDate), endChanged ? end : (group?.endTime ?? null), tz);
+    await onTikTok(c, `dates ${c.id}`, (t, adv, sp) => tiktokService.updateAdGroup(t, adv, d.adSetId, { schedule: s }, sp));
+    const at = (x: string) => new Date(`${x.replace(" ", "T")}Z`);
+    await prisma.adSet.updateMany({
+      where: { campaignId: c.id, externalId: d.adSetId },
+      data: { ...(startChanged ? { startTime: at(s.start) } : {}), ...(endChanged ? { endTime: s.end ? at(s.end) : null } : {}) },
+    });
+  } else {
+    const token = metaService.decryptToken(c.adAccount.accessToken);
+    try {
+      await metaService.updateAdSet(token, d.adSetId, {
+        ...(startChanged ? { startTime: metaStartTime(start, tz) } : {}),
+        // "0" takes the end date off (a daily budget runs on).
+        ...(endChanged ? { endTime: metaEndTime(end, tz) ?? "0" } : {}),
+      });
+    } catch (err) {
+      const e = platformError(err);
+      await noteMetaWrite(c.adAccount, err);
+      console.error(`[campaign-actions] dates ${c.id} failed: ${e.detail ?? e.message}`);
+      throw e;
+    }
+    await noteMetaWrite(c.adAccount, null);
+    await prisma.adSet.updateMany({
+      where: { campaignId: c.id, externalId: d.adSetId },
+      data: { ...(startChanged ? { startTime: start } : {}), ...(endChanged ? { endTime: end } : {}) },
+    });
+  }
+  await prisma.campaign.update({ where: { id: c.id }, data: { ...(startChanged ? { startDate: start } : {}), ...(endChanged ? { endDate: end } : {}) } });
 }
 
 /** Rename on Meta (campaign + our single ad set, as PUT /campaigns/:id does), then locally. */

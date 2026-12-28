@@ -1,11 +1,14 @@
 "use client";
 
+import { useState } from "react";
+import toast from "react-hot-toast";
+import { CalendarRange, CircleOff, PauseCircle, RefreshCw } from "lucide-react";
 import { useAppRouter } from "@/hooks/useAppRouter";
 import { useApi } from "@/hooks/useApi";
-import type { Campaign } from "@/lib/api";
+import { useApiClient, type Campaign } from "@/lib/api";
 import { fmtMoney } from "@/lib/money";
 import { DataGrid, type GridColumn } from "@/components/app/grid";
-import { AiMark, AiNote, AiSuggestion, Card, EmptyState, KpiCard, Skeleton } from "@/components/app/ui";
+import { AiMark, AiNote, AiSuggestion, Button, Card, KpiCard, Segmented, Skeleton } from "@/components/app/ui";
 import { suggestionState, useSuggestions } from "@/components/app/suggestions/useSuggestions";
 import { AskCampaign } from "./AskCampaign";
 import { useAccess } from "@/components/app/team/access";
@@ -13,6 +16,17 @@ import type { CampaignStructureState } from "./structure";
 import { OverviewStructure } from "./StructureViews";
 import { DailyMetricChart, type ChartMarker } from "./DailyMetricChart";
 import { campaignOutcome, costPerResult, ctr, dayLabel, isEngagement, outcomeLabels, pct, results, roas, sum, type Day, type Outcome, type Totals } from "./metrics";
+import { DetailsCard, DraftChecklist } from "./DetailsCard";
+import { platformWord } from "./structure";
+import { dateWord, todayYmd, type Range } from "./schedule";
+
+const RANGE_WORD = (r: Range) => (r === "all" ? "the whole campaign" : `the last ${r} days`);
+const RANGES: { value: Range; label: string }[] = [
+  { value: 7, label: "7 days" },
+  { value: 30, label: "30 days" },
+  { value: 90, label: "90 days" },
+  { value: "all", label: "Whole campaign" },
+];
 
 /**
  * Plain observations from the campaign's own numbers (carried over from the
@@ -62,11 +76,13 @@ function observations(c: Campaign, t: Totals, days: Day[], currency: string | nu
   return out.slice(0, 3);
 }
 
-function CampaignSuggestions({ campaignId, onChanged }: { campaignId: string; onChanged: () => void }) {
+function CampaignSuggestions({ campaignId, onChanged, hideEmpty = false }: { campaignId: string; onChanged: () => void; hideEmpty?: boolean }) {
   const router = useAppRouter();
   const sg = useSuggestions({ clientId: null, campaignId, onChanged });
   const canEdit = useAccess().can("edit");
   const open = sg.list.filter((s) => s.status === "OPEN").length;
+  // Nothing to suggest on a campaign without results: leave the space to what is there.
+  if (hideEmpty && !sg.loading && sg.list.length === 0) return null;
   return (
     <Card padded={false} className="flex flex-col gap-2.5 px-5 pb-2 pt-5">
       <div className="flex items-center gap-2.5">
@@ -116,17 +132,25 @@ export function OverviewTab({
   loading,
   onChanged,
   structure,
+  range,
+  onRange,
+  clientName,
 }: {
   campaign: Campaign;
-  /** Last 30 days, oldest first. */
+  /** The chosen period, oldest first. */
   current: Day[];
-  /** The 30 days before that. */
+  /** The same number of days before it (empty for the whole campaign). */
   previous: Day[];
   loading: boolean;
   onChanged: () => void;
   /** Ad sets and ads (B4); the grid and tiles show once they have synced. */
   structure: CampaignStructureState;
+  range: Range;
+  onRange: (r: Range) => void;
+  clientName: string | null;
 }) {
+  const api = useApiClient();
+  const [syncing, setSyncing] = useState(false);
   const currency = c.adAccount?.currency ?? null;
   const t = sum(current);
   const p = sum(previous);
@@ -142,6 +166,24 @@ export function OverviewTab({
   const lbl = outcomeLabels(outcome);
   const cpr = (x: Totals) => costPerResult(x, outcome);
   const notes = hasData ? observations(c, t, current, currency, outcome) : [];
+  // Ever had results (any day, not just this period).
+  const everRan = (c.totals?.spend ?? 0) > 0 || (c.totals?.impressions ?? 0) > 0;
+  const draft = !c.externalId;
+  const where = platformWord(c.platform);
+  const sync = async () => {
+    setSyncing(true);
+    try {
+      if (c.platform === "META") await api.syncMeta();
+      else await api.syncAdAccount(c.adAccountId);
+      toast.success(`Synced with ${where}`);
+      onChanged();
+      void structure.refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Sync failed");
+    } finally {
+      setSyncing(false);
+    }
+  };
   // Budget / status / publish events from the change log, as chart markers.
   const log = useApi((a) => a.getChangeLog({ campaignId: c.id, limit: 30 }), [c.id], { key: "change-log" });
   const markers: ChartMarker[] = (log.data?.entries ?? [])
@@ -172,8 +214,84 @@ export function OverviewTab({
     { id: "impr", label: "Impressions", width: 104, align: "right", defaultHidden: true, sortValue: (x) => x.impressions, render: (x) => x.impressions.toLocaleString("en-US"), footer: t.impressions.toLocaleString("en-US") },
   ];
 
+  const details = <DetailsCard campaign={c} structure={structure} clientName={clientName} />;
+
+  // A draft has no results to show: what is saved and what is left to do.
+  if (draft) {
+    return (
+      <div className="flex flex-col gap-5">
+        <DraftChecklist campaign={c} />
+        {details}
+      </div>
+    );
+  }
+
+  const today = todayYmd();
+  const lifetime = c.totals?.spend ?? 0;
+  const rangeBar = (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <span className="mr-auto text-sm text-ink-2">
+        Results for {RANGE_WORD(range)}
+        {range === "all" && c.startDate ? ` (since ${dateWord(c.startDate, today)})` : ""}
+        {range !== "all" && hasData ? ", compared with the period before" : ""}
+      </span>
+      <Segmented size="sm" label="Results period" options={RANGES} value={range} onChange={onRange} />
+    </div>
+  );
+
+  // Published, nothing reported in this period: one message for the state it is in.
+  if (!loading && !hasData) {
+    const startsLater = !!c.startDate && c.startDate.slice(0, 10) > today;
+    const ended = c.status === "ENDED" || (!!c.endDate && c.endDate.slice(0, 10) < today);
+    const before = everRan ? ` It spent ${fmtMoney(lifetime, currency)} in total before that.` : "";
+    const [Icon, title, body] = ended
+      ? [CircleOff, `No delivery in ${RANGE_WORD(range)}`, everRan ? `The campaign has ended.${before}` : "The campaign ended without delivering."]
+      : c.status === "PAUSED"
+        ? [PauseCircle, `Paused, nothing delivered in ${RANGE_WORD(range)}`, everRan ? `Turn it back on with Resume at the top.${before}` : "It hasn't delivered yet. Use Resume at the top to start it."]
+        : startsLater
+          ? [CalendarRange, `Starts ${dateWord(c.startDate!, today)}`, `It is published and will start delivering then. Results show here a few hours after.`]
+          : [
+              RefreshCw,
+              range === "all" || !everRan ? "No results reported yet" : `No delivery in ${RANGE_WORD(range)}`,
+              `${where} reports results a few hours after delivery starts. If it has been on for more than a day, check the ads below aren't in review or rejected.${before}`,
+            ];
+    return (
+      <div className="flex flex-col gap-5">
+        {rangeBar}
+        <Card className="flex flex-wrap items-center gap-4">
+          <span className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-surface-2 text-ink-2">
+            <Icon size={20} aria-hidden="true" />
+          </span>
+          <span className="flex min-w-[220px] flex-1 flex-col gap-0.5">
+            <span className="text-base font-semibold">{title}</span>
+            <span className="text-sm text-ink-2">{body}</span>
+          </span>
+          <span className="flex flex-wrap gap-2">
+            {everRan && range !== "all" && (
+              <Button variant="secondary" size="sm" icon={<CalendarRange size={14} />} onClick={() => onRange("all")}>
+                Show whole campaign
+              </Button>
+            )}
+            {!ended && (
+              <Button variant="ghost" size="sm" icon={<RefreshCw size={14} />} loading={syncing} onClick={() => void sync()}>
+                Sync now
+              </Button>
+            )}
+          </span>
+        </Card>
+        {details}
+        <div className="grid gap-4 empty:hidden lg:grid-cols-2">
+          <CampaignSuggestions campaignId={c.id} onChanged={onChanged} hideEmpty />
+          {everRan && <AskCampaign campaignId={c.id} campaignName={c.name} />}
+        </div>
+        <OverviewStructure campaign={c} st={structure} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-5">
+      {rangeBar}
       <div className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3">
         <KpiCard label="Spend" loading={loading} value={hasData ? money(t.spend) : "—"} delta={d(t.spend, p.spend)} />
         <KpiCard label="Revenue" loading={loading} value={t.revenue ? money(t.revenue) : "—"} delta={d(t.revenue || null, p.revenue || null)} />
@@ -195,17 +313,6 @@ export function OverviewTab({
         />
       </div>
 
-      {!loading && !hasData && (
-        <EmptyState
-          title={c.externalId ? "No performance data yet" : "This campaign hasn’t run yet"}
-          body={
-            c.externalId
-              ? "Platforms report results a few hours after delivery starts. Sync from the Campaigns page once it has been live for a day."
-              : "Publish it and let it deliver. Spend, clicks and conversions show up here once the platform starts reporting."
-          }
-        />
-      )}
-
       {notes.length > 0 && (
         <AiNote>
           <ul className="flex list-disc flex-col gap-1 pl-4">
@@ -217,12 +324,14 @@ export function OverviewTab({
       )}
 
       <div className="flex flex-wrap items-start gap-4">
-        {(loading || hasData) && <DailyMetricChart days={current} currency={currency} markers={markers} loading={loading} className="min-w-0 flex-[1.6_1_520px]" />}
+        <DailyMetricChart days={current} currency={currency} markers={markers} loading={loading} className="min-w-0 flex-[1.6_1_520px]" />
         <aside className="flex min-w-0 flex-[1_1_320px] flex-col gap-4">
           <CampaignSuggestions campaignId={c.id} onChanged={onChanged} />
           <AskCampaign campaignId={c.id} campaignName={c.name} />
         </aside>
       </div>
+
+      {details}
 
       <OverviewStructure campaign={c} st={structure} />
 
@@ -240,7 +349,7 @@ export function OverviewTab({
             <div className="mr-auto flex flex-col leading-tight">
               <span className="text-base font-semibold">Daily breakdown</span>
               <span className="text-[13px] text-ink-2">
-                {rows.length} day{rows.length === 1 ? "" : "s"} with delivery in the last 30 days
+                {rows.length} day{rows.length === 1 ? "" : "s"} with delivery in {RANGE_WORD(range)}
               </span>
             </div>
           }

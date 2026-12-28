@@ -69,3 +69,15 @@ Guide: `docs/TIKTOK_TEST_GUIDE.pdf` part 17.
 Left from the Command spec after V1–V3 (Meta). Done since: background run with live status (command-run job), owner approval of a whole command (one approval request, path /commands/:id/approved-run), launch to every Meta destination (WhatsApp, Messenger, Instagram messages and profile, calls, Page likes, reactions), a wider Undo (pauses a new ad or a launch; deletes drafts, copies, creatives and audiences the command made while nothing else uses them), Edit that brings back the follow-up answers with picked items as chips, bottom sheets for the chip lists on phones, and carousels added as a new ad to a live campaign (built Dec 25 without a live Meta run: the local Meta app is in development mode, which can't create ads; check it on the test ad account in production). Do these after the current round of fixes from live testing.
 
 1. **Other platforms.** TikTok (phases 1 to 3 are built: Command can pause, resume and change budgets and dates of TikTok campaigns; Sales and Leads publish as Smart+ since Dec 28; Command launches TikTok drafts since Dec 28, see below; App campaigns aren't offered), Google (after Ads API access), LinkedIn (after API approval). The preview should show "Connect TikTok" for a platform that isn't connected.
+
+## Campaign pages: dates, details and states (Dec 28)
+
+Found by testing the Campaigns list and campaign pages for Meta and TikTok. Test guide part 18.
+
+1. Dates everywhere: the list shows a date line under each status (full range on hover, optional Dates column), the header shows the range and what it means today, and Settings edits start and end dates (pushed to the ad set / ad group; Undo in the change log, including on the platform). Clearing a Meta end date now sends `end_time=0`; a lifetime budget keeps its end date.
+2. Campaign details card on the Overview: dates, budget, goal, who it reaches, the ad, pixel, account and id, automation, history. Drafts get a checklist with Continue setup.
+3. Results period: 7 / 30 / 90 days or the whole campaign; ended campaigns open on the whole campaign.
+4. A layout per state: drafts (checklist and details only), published with no data (one message for paused / ended / active / starts later), Ask and empty suggestions hidden when it never ran, no Resume switch on drafts and ended campaigns.
+5. Header: account id moved to the details card; Edit campaign opens the Settings form with dates.
+6. List: platform icon in the name cell (Platform column hidden by default so all columns fit), Client column (hidden by default), "Publish failed" under failed drafts, "On ad sets" / "Not set" instead of "—" for budget.
+7. Small fixes: ad status help line (Has issues, Rejected, In review, Billing issue), `Post: ""` shows as "Post (no caption)", ad names wrap, the banner says "rolled back" at most once, links to the WhatsApp / Business Suite settings, change log says "on Meta" / "on TikTok", ad set Total "—" when 0, the Hours tab explains cost per click for campaigns without conversions.

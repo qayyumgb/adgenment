@@ -10,6 +10,7 @@ import { Button, Card, CardHeader } from "@/components/app/ui";
 import { isLive, isReadOnlySync, setsWord } from "@/components/app/campaigns/useCampaignMutations";
 import { platformWord } from "@/components/app/campaign/structure";
 import { AutoPauseCard } from "./AutoPauseCard";
+import { dateWord, scheduleOf, todayYmd } from "./schedule";
 
 const input =
   "h-10 w-full rounded-ctl border bg-surface px-3 text-sm text-ink outline-none transition-colors focus:border-brand focus:ring-[3px] focus:ring-brand-soft";
@@ -30,14 +31,39 @@ export function SettingsTab({ campaign: c, onSaved, onDelete }: { campaign: Camp
   const minDaily = c.adAccount?.minDailyBudget ?? null;
   const readOnly = isReadOnlySync(c);
   const belowMin = budget <= 0 || (c.budgetType === "DAILY" && !!minDaily && minDaily > 0 && budget < minDaily);
-  const dirty = (name.trim() !== "" && name.trim() !== c.name) || budget !== Number(c.budget);
   const sym = currencySymbol(c.adAccount?.currency);
+  // Dates (calendar days). Once a live campaign has started, its start can't move.
+  const today = todayYmd();
+  const savedStart = c.startDate?.slice(0, 10) ?? "";
+  const savedEnd = c.endDate?.slice(0, 10) ?? "";
+  const [start, setStart] = useState(savedStart);
+  const [end, setEnd] = useState(savedEnd);
+  const started = isLive(c) && (!savedStart || savedStart <= today);
+  const lifetime = c.budgetType === "LIFETIME";
+  const dateError =
+    lifetime && !end && isLive(c)
+      ? "A total budget needs an end date, so it can be spread over the days."
+      : end && start && end < start
+      ? "The end date is before the start date."
+      : end && end !== savedEnd && end < today
+        ? "The end date can't be in the past."
+        : start && start !== savedStart && start < today
+          ? "The start date can't be in the past."
+          : null;
+  const datesDirty = start !== savedStart || end !== savedEnd;
+  const dirty = (name.trim() !== "" && name.trim() !== c.name) || budget !== Number(c.budget) || datesDirty;
+  const sched = scheduleOf(c);
 
   const save = async () => {
-    if (busy || !dirty || belowMin || readOnly) return;
+    if (busy || !dirty || belowMin || readOnly || dateError) return;
     setBusy(true);
     try {
-      await api.updateCampaign(c.id, { name: name.trim(), budget });
+      await api.updateCampaign(c.id, {
+        name: name.trim(),
+        budget,
+        ...(start !== savedStart ? { startDate: start || null } : {}),
+        ...(end !== savedEnd ? { endDate: end || null } : {}),
+      });
       toast.success(isLive(c) ? `Saved here and on ${platformWord(c.platform)}` : "Campaign saved");
       onSaved();
     } catch (err) {
@@ -54,7 +80,7 @@ export function SettingsTab({ campaign: c, onSaved, onDelete }: { campaign: Camp
           title="Campaign settings"
           sub={
             readOnly
-              ? "This campaign is synced from the platform. Change its name and budget there; Advertix picks it up on the next sync."
+              ? "This campaign is synced from the platform. Change its name, budget and dates there; Advertix picks them up on the next sync."
               : isLive(c)
                 ? `Changes are applied on ${platformWord(c.platform)} right away.`
                 : "Saved in Advertix. Publish to send it to the platform."
@@ -85,8 +111,51 @@ export function SettingsTab({ campaign: c, onSaved, onDelete }: { campaign: Camp
             </span>
           )}
         </label>
+        <fieldset className="flex flex-col gap-2 border-0 p-0" disabled={readOnly}>
+          <legend className="mb-1.5 text-sm font-medium">Dates</legend>
+          <div className="grid gap-3 min-[560px]:grid-cols-2">
+            <label className="flex flex-col gap-1.5 text-[13px] text-ink-2">
+              Starts
+              <input
+                type="date"
+                value={start}
+                min={started ? undefined : today}
+                disabled={started || readOnly}
+                onChange={(e) => setStart(e.target.value)}
+                className={cn(input, "border-line-2 disabled:opacity-60")}
+              />
+              {started && <span className="text-xs">Already started{savedStart ? ` on ${dateWord(savedStart)}` : ""}, so it stays.</span>}
+              {!started && !start && <span className="text-xs">Empty: starts as soon as it&apos;s published.</span>}
+            </label>
+            <label className="flex flex-col gap-1.5 text-[13px] text-ink-2">
+              Ends
+              <span className="flex items-center gap-2">
+                <input
+                  type="date"
+                  value={end}
+                  min={start && start > today ? start : today}
+                  disabled={readOnly}
+                  onChange={(e) => setEnd(e.target.value)}
+                  aria-invalid={Boolean(dateError)}
+                  className={cn(input, dateError ? "border-neg" : "border-line-2", "disabled:opacity-60")}
+                />
+                {end && !readOnly && !lifetime && (
+                  <Button variant="ghost" size="sm" onClick={() => setEnd("")}>
+                    No end date
+                  </Button>
+                )}
+              </span>
+              {!end && !lifetime && <span className="text-xs">No end date: it runs until you pause it.</span>}
+            </label>
+          </div>
+          {dateError ? (
+            <span className="text-xs font-medium text-neg">{dateError}</span>
+          ) : (
+            !datesDirty && sched.note && <span className={cn("text-xs", sched.tone === "neg" ? "font-medium text-neg" : sched.tone === "warn" ? "font-medium text-warn" : "text-ink-2")}>{sched.note}</span>
+          )}
+        </fieldset>
         <div>
-          <Button variant="primary" onClick={save} loading={busy} disabled={!dirty || belowMin || readOnly}>
+          <Button variant="primary" onClick={save} loading={busy} disabled={!dirty || belowMin || readOnly || Boolean(dateError)}>
             Save changes
           </Button>
         </div>

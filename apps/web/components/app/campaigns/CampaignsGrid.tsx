@@ -13,6 +13,28 @@ import { Button, IconButton, Menu, MenuItem, MenuSeparator, PlatformBadge, Statu
 import { canToggle, isReadOnlySync, needsPublish, publishLabel, type useCampaignMutations } from "./useCampaignMutations";
 import type { useSuggestions } from "@/components/app/suggestions/useSuggestions";
 import { HoursOffPill } from "./HoursOffPill";
+import { dateWord, scheduleOf, todayYmd } from "@/components/app/campaign/schedule";
+
+const TONE_TEXT = { neutral: "text-ink-3", pos: "text-pos", warn: "text-warn", neg: "text-neg" } as const;
+
+/**
+ * The short date line under a campaign's status: "Ends in 3 days", "Since
+ * 24 Dec", "Ended 21 Nov", "Publish failed"… The full range is the tooltip.
+ */
+function scheduleLine(c: Campaign, today: string): { text: string; tone: keyof typeof TONE_TEXT; title: string } | null {
+  const s = scheduleOf(c, today);
+  const title = c.status === "DRAFT" && c.publishError ? `Publish failed: ${c.publishError}` : s.range;
+  if (c.status === "DRAFT") {
+    if (c.publishError) return { text: "Publish failed", tone: "neg", title };
+    if (s.end && s.end < today) return { text: "End date passed", tone: "neg", title };
+    return s.start && s.start >= today ? { text: `Starts ${dateWord(s.start, today)}`, tone: "neutral", title } : null;
+  }
+  if (s.note === "Runs until you stop it") return s.start ? { text: `Since ${dateWord(s.start, today)}`, tone: "neutral", title } : null;
+  return s.note ? { text: s.note, tone: s.tone, title } : null;
+}
+
+/** Sorts by when it ends: soonest first, no end date last. */
+const endKey = (c: Campaign) => c.endDate?.slice(0, 10) ?? "9999-12-31";
 
 export type CampaignRow = {
   c: Campaign;
@@ -96,15 +118,38 @@ export function CampaignsGrid({
   // Switched off overnight by smart hours still counts as live.
   const dailyLive = sum((r) => ((r.c.status === "ACTIVE" || r.c.hoursOff) && r.c.budgetType === "DAILY" ? Number(r.c.budget) || 0 : 0));
 
+  const today = todayYmd();
+  const statusCell = (r: CampaignRow) => {
+    const line = r.c.hoursOff ? null : scheduleLine(r.c, today);
+    return r.c.hoursOff ? (
+      <HoursOffPill off={r.c.hoursOff} timezone={r.c.adAccount?.timezone} />
+    ) : (
+      <span className="flex min-w-0 flex-col items-start gap-0.5">
+        <span title={isReadOnlySync(r.c) ? `Change the status in ${PLATFORM_NAME[r.c.platform] ?? "the platform"}` : undefined}>
+          <StatusPill status={statusLabel(r.c)} />
+        </span>
+        {line && (
+          <span className={cn("max-w-full truncate text-xs", TONE_TEXT[line.tone])} title={line.title}>
+            {line.text}
+          </span>
+        )}
+      </span>
+    );
+  };
+
   const columns: GridColumn<CampaignRow>[] = [
     {
       id: "name",
       label: "Campaign",
-      width: 240,
+      width: 220,
       grow: 1.6,
       sortValue: (r) => r.c.name,
       render: (r) => (
-        <Link href={`/campaigns/${r.c.id}`} className="block min-w-0 text-ink no-underline hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">
+        <Link
+          href={`/campaigns/${r.c.id}`}
+          className="flex min-w-0 items-center gap-2.5 text-ink no-underline hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+        >
+          <PlatformBadge platform={r.c.platform as PlatformKey} size={20} />
           <CellText strong sub={[r.clientName, objectiveLabel(r.c.objective)].filter(Boolean).join(" · ")}>
             {r.c.name}
           </CellText>
@@ -112,8 +157,17 @@ export function CampaignsGrid({
       ),
     },
     {
+      id: "client",
+      label: "Client",
+      width: 130,
+      defaultHidden: true,
+      sortValue: (r) => r.clientName ?? "",
+      render: (r) => (r.clientName ? <CellText>{r.clientName}</CellText> : <span className="text-ink-3">—</span>),
+    },
+    {
       id: "platform",
       label: "Platform",
+      defaultHidden: true,
       width: 110,
       sortValue: (r) => r.c.platform,
       render: (r) => <PlatformBadge platform={r.c.platform as PlatformKey} size={22} withName />,
@@ -133,15 +187,20 @@ export function CampaignsGrid({
               label={`${r.c.status === "ACTIVE" ? "Pause" : "Resume"} ${r.c.name}`}
             />
           )}
-          {r.c.hoursOff ? (
-            <HoursOffPill off={r.c.hoursOff} timezone={r.c.adAccount?.timezone} />
-          ) : (
-            <span title={isReadOnlySync(r.c) ? `Change the status in ${PLATFORM_NAME[r.c.platform] ?? "the platform"}` : undefined}>
-              <StatusPill status={statusLabel(r.c)} />
-            </span>
-          )}
+          {statusCell(r)}
         </span>
       ),
+    },
+    {
+      id: "schedule",
+      label: "Dates",
+      width: 120,
+      defaultHidden: true,
+      sortValue: (r) => endKey(r.c),
+      render: (r) => {
+        const s = scheduleOf(r.c, today);
+        return <CellText sub={s.note ?? undefined}>{s.range}</CellText>;
+      },
     },
     {
       id: "budget",
@@ -153,7 +212,9 @@ export function CampaignsGrid({
         Number(r.c.budget) > 0 ? (
           <CellText sub={r.c.budgetType === "LIFETIME" ? "lifetime" : undefined}>{fmtMoney(Number(r.c.budget), r.currency, { whole: true })}</CellText>
         ) : (
-          <span className="text-ink-3" title="Set on the ad sets">—</span>
+          <span className="text-[13px] text-ink-3" title={r.c.externalId ? "This campaign's budget is set on its ad sets" : "No budget saved yet"}>
+            {r.c.externalId ? "On ad sets" : "Not set"}
+          </span>
         ),
       footer: dailyLive > 0 ? `${fmtMoney(dailyLive, cur, { whole: true })} live` : undefined,
     },
@@ -209,12 +270,12 @@ export function CampaignsGrid({
       id: "sugg",
       label: "Advertix suggests",
       header: (
-        <span className="flex items-center gap-1.5 font-semibold text-brand-ink">
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold text-brand-ink">
           <Sparkles size={13} strokeWidth={2.25} aria-hidden="true" />
           Advertix suggests
         </span>
       ),
-      width: 240,
+      width: 200,
       grow: 2,
       render: (r) => <SuggestionCell s={r.suggestion} />,
     },
@@ -384,6 +445,15 @@ export function CampaignsGrid({
             ? `${fmtMoney(Number(r.c.budget), r.currency, { whole: true })}${r.c.budgetType === "DAILY" ? " / day" : " lifetime"}`
             : "Budget set on the ad sets"}
           {(r.c.reach ?? 0) > 0 && ` · ${(r.c.reach ?? 0).toLocaleString("en-US")} reached`}
+          {(() => {
+            const line = scheduleLine(r.c, today);
+            return line ? (
+              <span className={TONE_TEXT[line.tone]} title={line.title}>
+                {" · "}
+                {line.text}
+              </span>
+            ) : null;
+          })()}
         </div>
         {s && (
           <div

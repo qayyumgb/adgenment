@@ -7,7 +7,7 @@ import type { CampaignAd } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { Button, Card, Dialog, Pill, Toggle } from "@/components/app/ui";
-import { DELIVERY_TONE, FORMAT_LABEL, FREQ_CEILING, ctrOf, deliveryLabel, platformWord, roasOf } from "./structure";
+import { DELIVERY_TONE, FORMAT_LABEL, FREQ_CEILING, adDisplayName, ctrOf, deliveryHelp, deliveryLabel, platformWord, roasOf } from "./structure";
 
 // The wizard's live preview (Facebook / Instagram / Reels mock-ups), loaded only when opened.
 const MetaAdPreview = dynamic(() => import("@/components/app/new-campaign/MetaAdPreview").then((m) => m.MetaAdPreview), {
@@ -78,6 +78,8 @@ export function AdTile({
   const r = roasOf(ad.totals);
   const c = ctrOf(ad.totals);
   const status = deliveryLabel(ad);
+  const help = deliveryHelp(status, platform);
+  const name = adDisplayName(ad.name);
   const fatigued = ad.fatigue.level === "fatigued";
   const freq = ad.frequency30d;
   const freqColor = fatigued ? "bg-neg" : ad.fatigue.level === "watch" ? "bg-warn" : "bg-brand";
@@ -140,13 +142,18 @@ export function AdTile({
       <div className="flex flex-1 flex-col gap-3 px-4 pb-4 pt-3.5">
         <div className="flex items-start gap-2">
           <span className="flex min-w-0 flex-1 flex-col leading-snug">
-            <span className="truncate font-semibold" title={ad.name}>
-              {ad.name}
+            <span className="line-clamp-2 font-semibold [overflow-wrap:anywhere]" title={name}>
+              {name}
             </span>
             <span className="truncate text-xs text-ink-2">{[FORMAT_LABEL[ad.format], adSetName].filter(Boolean).join(" · ")}</span>
           </span>
-          {status !== "Active" && <Pill tone={DELIVERY_TONE[status] ?? "neutral"}>{status}</Pill>}
+          {status !== "Active" && (
+            <span title={help ?? undefined}>
+              <Pill tone={DELIVERY_TONE[status] ?? "neutral"}>{status}</Pill>
+            </span>
+          )}
         </div>
+        {help && !ended && <p className={cn("m-0 rounded-ctl px-3 py-2 text-xs [text-wrap:pretty]", status === "In review" ? "bg-brand-soft text-brand-ink" : "bg-neg-soft text-neg")}>{help}</p>}
 
         {full && (headline || ad.body) && (
           <div className="flex flex-col gap-1 rounded-ctl bg-surface-2 px-3 py-2.5 text-sm">

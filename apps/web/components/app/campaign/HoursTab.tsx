@@ -159,7 +159,10 @@ export function HoursTab({ campaign: c }: { campaign: Campaign }) {
             {!d.eligible.ok && (
               <div className="flex flex-col gap-3 rounded-xl bg-surface-2 px-4 py-3.5">
                 <span className="text-[13px] text-ink-2">
-                  Advertix suggests hour changes once it has <strong className="text-ink">{d.eligible.needDays} days</strong> with spend and <strong className="text-ink">{d.eligible.needConversions} {word === "click" ? "conversion" : word}s</strong>, so the pattern is real and not noise. Until then the heatmap is for reading.
+                  Advertix suggests hour changes once it has <strong className="text-ink">{d.eligible.needDays} days</strong> with spend and <strong className="text-ink">{d.eligible.needConversions} {word === "click" ? "conversion" : word}s</strong>, so the pattern is real and not noise.{" "}
+                  {word === "click"
+                    ? "This campaign has no conversions yet, so the heatmap shows cost per click to read, and smart hours won't change its hours."
+                    : "Until then the heatmap is for reading."}
                 </span>
                 <div className="flex flex-wrap gap-4">
                   <Progress label="Days with spend" value={d.eligible.days} need={d.eligible.needDays} />

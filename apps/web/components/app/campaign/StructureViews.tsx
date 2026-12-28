@@ -80,7 +80,7 @@ export function StructureEmpty({ campaign: c, kind, onSynced }: { campaign: Camp
 }
 
 /** A creative's picture: its image, a video's poster, or a carousel's first card. */
-function creativeThumb(content: unknown): string | null {
+export function creativeThumb(content: unknown): string | null {
   const c = (content ?? {}) as Record<string, unknown>;
   const s = (v: unknown) => (typeof v === "string" && v && !v.startsWith("asset:") ? v : null);
   const card = Array.isArray(c.cards) ? ((c.cards[0] ?? {}) as Record<string, unknown>) : null;
@@ -154,7 +154,7 @@ export function AdSetsGrid({ campaign: c, st, onBudget }: { campaign: Campaign; 
   const totalResults = kinds.size <= 1 ? sets.reduce((a, s) => a + res(s).n, 0) : null;
   const totalCost = totalResults ? t.spend / totalResults : null;
   const columns: GridColumn<CampaignAdSet>[] = [
-    { id: "name", label: "Ad set", width: 220, grow: 2, sortValue: (s) => s.name, render: (s) => <CellText strong sub={s.audience || undefined}>{s.name}</CellText> },
+    { id: "name", label: "Ad set", width: 220, grow: 2, sortValue: (s) => s.name, render: (s) => <CellText strong sub={s.audience || undefined} title={s.audience ? `${s.name}\n${s.audience}` : s.name}>{s.name}</CellText> },
     {
       id: "status",
       label: "Status",
@@ -181,7 +181,7 @@ export function AdSetsGrid({ campaign: c, st, onBudget }: { campaign: Campaign; 
         </span>
       ),
     },
-    { id: "spend", label: "Spend", width: 96, align: "right", sortValue: (s) => s.totals.spend, render: (s) => (s.totals.spend > 0 ? fmtMoney(s.totals.spend, currency) : "—"), footer: fmtMoney(t.spend, currency) },
+    { id: "spend", label: "Spend", width: 96, align: "right", sortValue: (s) => s.totals.spend, render: (s) => (s.totals.spend > 0 ? fmtMoney(s.totals.spend, currency) : "—"), footer: t.spend > 0 ? fmtMoney(t.spend, currency) : "—" },
     { id: "roas", label: "ROAS", width: 80, align: "right", sortValue: (s) => roasOf(s.totals), render: (s) => <span className="font-semibold">{roasText(roasOf(s.totals))}</span>, footer: roasText(roasOf({ ...t })) },
     { id: "cpa", label: lbl.costShort, width: 100, align: "right", sortValue: (s) => res(s).cost, render: (s) => (res(s).cost === null ? "—" : fmtMoney(res(s).cost!, currency)), footer: totalCost === null ? "—" : fmtMoney(totalCost, currency) },
     { id: "conv", label: lbl.label, width: 100, align: "right", defaultHidden: true, sortValue: (s) => res(s).n, render: (s) => res(s).n.toLocaleString("en-US"), footer: totalResults === null ? "—" : totalResults.toLocaleString("en-US") },
