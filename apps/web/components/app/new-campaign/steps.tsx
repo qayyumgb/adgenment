@@ -23,7 +23,7 @@ const DESTINATION_ICON: Record<MetaDestination, LucideIcon> = {
   PAGE_LIKES: ThumbsUp,
   ON_POST: Heart,
 };
-import { GOALS, TIKTOK_GOALS, WIZARD_PLATFORMS, hasMeta, scheduleCheck, tiktokPublishes, todayStr, type Draft, type TikTokDraft } from "./model";
+import { GOALS, TIKTOK_GOALS, WIZARD_PLATFORMS, hasMeta, hasTikTok, scheduleCheck, tiktokPublishes, todayStr, type Draft, type TikTokDraft } from "./model";
 import { TikTokAdCard, TikTokAudienceCard } from "./tiktokSteps";
 
 export const fieldInput =
@@ -58,25 +58,12 @@ function Field({ label, error, hint, children }: { label: string; error?: string
 
 /* ── 1 · Goal ───────────────────────────────────────────────────────────── */
 
-export function GoalStep({ draft, patch, metaConnected }: { draft: Draft; patch: Patch; metaConnected: boolean }) {
+export function GoalStep({ draft, patch }: { draft: Draft; patch: Patch }) {
   const goal = GOALS.find((g) => g.id === draft.goal);
-  // Where the ad sends people: only goals Meta allows more than a website for ask.
-  const destinations = destinationsForGoal(draft.goal);
+  // Where a Meta ad sends people is asked on the Platforms step; a goal that doesn't allow the current one goes back to a website.
   const destination = draft.meta.destination ?? "WEBSITE";
   const pickGoal = (id: (typeof GOALS)[number]["id"]) =>
     patch({ goal: id, ...(destinationsForGoal(id).includes(destination) ? {} : { meta: { ...draft.meta, destination: "WEBSITE" as const } }) });
-  // Conversion goals need a Meta Pixel; warn here, not at publish. WhatsApp
-  // (and the other no-link destinations) optimize for chats, not the pixel.
-  // The account may not be chosen yet on this step; the server then checks the newest one.
-  const needsPixel = !!goal?.needsPixel && destination === "WEBSITE";
-  const metaAccountId = draft.accountIds.META ?? null;
-  const pixels = useApi((c) => (metaConnected && needsPixel ? c.getMetaPixels(metaAccountId) : Promise.resolve([])), [metaConnected, needsPixel, metaAccountId ?? ""], {
-    key: "meta-pixels",
-  });
-  const list = pixels.data ?? [];
-  const known = metaConnected && needsPixel && !pixels.loading && !pixels.error;
-  const missing = known && list.length === 0;
-  const neverFired = known && list.length > 0 && list.every((p) => p.lastFiredTime === null);
 
   return (
     <StepCard title="What should this campaign do?" sub="This decides what the platforms optimize for. You can't change it after publishing.">
@@ -110,12 +97,44 @@ export function GoalStep({ draft, patch, metaConnected }: { draft: Draft; patch:
       </div>
       {goal && <p className="rounded-ctl bg-surface-2 px-3.5 py-3 text-[13px] text-ink-2">{goal.explainer}</p>}
 
+      <Field label="Campaign name (optional)" hint="Only you see it. Leave it empty and Advertix names it from the platform, goal and month.">
+        <input value={draft.name} maxLength={200} onChange={(e) => patch({ name: e.target.value, nameTouched: true })} className={fieldInput} placeholder="e.g. Autumn sale — prospecting" />
+      </Field>
+    </StepCard>
+  );
+}
+
+/**
+ * Meta only: where the ad sends people (website, WhatsApp, Messenger…) and the
+ * Meta Pixel check for conversion goals. Shown once Meta is picked; TikTok
+ * always sends people to the website set on the Ads step.
+ */
+function MetaDestinationCard({ draft, patch, metaConnected }: { draft: Draft; patch: Patch; metaConnected: boolean }) {
+  const goal = GOALS.find((g) => g.id === draft.goal);
+  const destinations = destinationsForGoal(draft.goal);
+  const destination = draft.meta.destination ?? "WEBSITE";
+  // Conversion goals need a Meta Pixel; warn here, not at publish. WhatsApp
+  // (and the other no-link destinations) optimize for chats, not the pixel.
+  // The account may not be chosen yet on this step; the server then checks the newest one.
+  const needsPixel = !!goal?.needsPixel && destination === "WEBSITE";
+  const metaAccountId = draft.accountIds.META ?? null;
+  const pixels = useApi((c) => (metaConnected && needsPixel ? c.getMetaPixels(metaAccountId) : Promise.resolve([])), [metaConnected, needsPixel, metaAccountId ?? ""], {
+    key: "meta-pixels",
+  });
+  const list = pixels.data ?? [];
+  const known = metaConnected && needsPixel && !pixels.loading && !pixels.error;
+  const missing = known && list.length === 0;
+  const neverFired = known && list.length > 0 && list.every((p) => p.lastFiredTime === null);
+  if (destinations.length <= 1 && !missing && !neverFired) return null;
+  const tiktokToo = hasTikTok(draft);
+
+  return (
+    <StepCard
+      title={destinations.length > 1 ? "Where should people go on Meta?" : "Meta Pixel"}
+      sub={tiktokToo ? "Only a website needs a link. On TikTok, people always go to the website you add on the Ads step." : "Only a website needs a link."}
+    >
       {destinations.length > 1 && (
         <div className="flex flex-col gap-2.5">
-          <div>
-            <h3 className="m-0 text-sm font-semibold">Where should people go?</h3>
-            <p className="mt-0.5 text-[13px] text-ink-2">Only a website needs a link. On Meta.</p>
-          </div>
           <div role="radiogroup" aria-label="Where should people go" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-2.5">
             {destinations.map((d) => {
               const on = destination === d;
@@ -187,10 +206,11 @@ export function GoalStep({ draft, patch, metaConnected }: { draft: Draft; patch:
           </div>
         </div>
       )}
-
-      <Field label="Campaign name (optional)" hint="Only you see it. Leave it empty and Advertix names it from the platform, goal and month.">
-        <input value={draft.name} maxLength={200} onChange={(e) => patch({ name: e.target.value, nameTouched: true })} className={fieldInput} placeholder="e.g. Autumn sale — prospecting" />
-      </Field>
+      {tiktokToo && destination !== "WEBSITE" && (
+        <p className="rounded-ctl border border-line bg-surface px-3.5 py-3 text-[13px] text-ink-2">
+          TikTok doesn&apos;t have {DESTINATIONS[destination].label}, so the TikTok ad sends people to a website. Add that link on the Ads step.
+        </p>
+      )}
     </StepCard>
   );
 }
@@ -369,6 +389,8 @@ export function PlatformsStep({
           })}
         </div>
       </StepCard>
+
+      {hasMeta(draft) && <MetaDestinationCard draft={draft} patch={patch} metaConnected={accounts.some((a) => a.platform === "META")} />}
 
       <StepCard title="Budget and schedule" sub={currency ? `In the ad account's currency (${currency}).` : undefined}>
         <div className="flex flex-wrap items-start gap-4">

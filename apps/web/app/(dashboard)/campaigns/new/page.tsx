@@ -441,7 +441,7 @@ export default function NewCampaignPage() {
             {loadingFrom ? (
               <Skeleton className="h-96 rounded-card" />
             ) : step === 1 ? (
-              <GoalStep draft={draft} patch={patch} metaConnected={accounts.some((a) => a.platform === "META")} />
+              <GoalStep draft={draft} patch={patch} />
             ) : step === 2 ? (
               <PlatformsStep
                 draft={draft}
