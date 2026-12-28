@@ -233,15 +233,16 @@ function BudgetField({ draft, patch, accounts, floors, platform }: { draft: Draf
   const tiktok = platform === "TIKTOK" && tiktokPublishes(draft);
   const tiktokAbout = tiktok && draft.budgetType === "DAILY" && (account?.currency ?? "USD").toUpperCase() !== "USD" && account?.tiktokMinDaily ? account.tiktokMinDaily : null;
   const tiktokLow = !!tiktokAbout && s.amount > 0 && s.amount < tiktokAbout;
-  const about = tiktokAbout ? `${sym}${/[A-Za-z]$/.test(sym) ? " " : ""}${tiktokAbout.toLocaleString()}` : "";
+  const cur = /[A-Za-z]$/.test(sym) ? `${sym} ` : sym;
+  const about = tiktokAbout ? `${cur}${tiktokAbout.toLocaleString()}` : "";
   const floorSet = s.dailyFloor > 1;
   const hint = floorSet
     ? draft.budgetType === "DAILY"
-      ? `This account's minimum is ${sym}${s.floor.toLocaleString()} a day.`
-      : `This account's minimum is ${sym}${s.floor.toLocaleString()} in total${s.clockChange ? ` (${s.hours} hours: the clocks change during it)` : ""}.`
+      ? `This account's minimum is ${cur}${s.floor.toLocaleString()} a day.`
+      : `This account's minimum is ${cur}${s.floor.toLocaleString()} in total${s.clockChange ? ` (${s.hours} hours: the clocks change during it)` : ""}.`
     : tiktokAbout && !tiktokLow
       ? `TikTok's smallest ad group budget is about ${about} a day (US$20). Advertix puts this budget on the ad group.`
-      : multi && account?.currency
+      : multi && account?.currency && !tiktokLow
         ? `In ${account.currency}.`
         : undefined;
   const kind = draft.budgetType === "DAILY" ? "Daily budget" : "Total budget";

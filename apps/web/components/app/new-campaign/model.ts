@@ -361,6 +361,8 @@ export function scheduleCheck(d: Draft, floors: Floors, sym = "", platform?: Pla
   const p = platform ?? mainPlatform(d);
   const amount = p ? budgetFor(d, p) : budgetOf(d);
   const minDailyBudget = floorOf(floors, p);
+  // A letter code (PKR) needs a space before the amount; a sign ($) doesn't.
+  const cur = /[A-Za-z]$/.test(sym) ? `${sym} ` : sym;
   const dailyFloor = Math.max(1, minDailyBudget && minDailyBudget > 0 ? minDailyBudget : 1);
   const dated = !d.runContinuously && !!d.endDate && !!d.startDate && d.endDate >= d.startDate;
   const days = dated ? Math.max(1, Math.round((new Date(d.endDate).getTime() - new Date(d.startDate).getTime()) / 86_400_000) + 1) : null;
@@ -372,8 +374,8 @@ export function scheduleCheck(d: Draft, floors: Floors, sym = "", platform?: Pla
   else if (amount < floor)
     budget =
       d.budgetType === "DAILY"
-        ? `The minimum for this account is ${sym}${dailyFloor.toLocaleString()} per day.`
-        : `A ${days ?? 1}-day campaign needs at least ${sym}${floor.toLocaleString()} in total (${sym}${dailyFloor.toLocaleString()} a day${clockChange ? `, counted by the hour: it runs ${hours} hours because the clocks change` : ""}).`;
+        ? `The minimum for this account is ${cur}${dailyFloor.toLocaleString()} per day.`
+        : `A ${days ?? 1}-day campaign needs at least ${cur}${floor.toLocaleString()} in total (${cur}${dailyFloor.toLocaleString()} a day${clockChange ? `, counted by the hour: it runs ${hours} hours because the clocks change` : ""}).`;
   let start: string | null = null;
   if (!d.startDate) start = "Pick a start date.";
   else if (d.startDate < todayStr()) start = "The start date can't be in the past.";
