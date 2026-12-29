@@ -1,33 +1,32 @@
 "use client";
 
-import { useState } from "react";
+import { createContext, useContext, useState } from "react";
 import clsx from "clsx";
 import { Loader2, Play, ExternalLink } from "lucide-react";
-import { useApiClient } from "@/lib/api";
+import { useApiClient, type PlayableVideo } from "@/lib/api";
+
+/** Hands a video lookup to every player inside (e.g. the Meta preview mock-ups of one ad). */
+export const VideoLoadContext = createContext<(() => Promise<PlayableVideo>) | undefined>(undefined);
 
 /**
- * Renders a video creative's thumbnail with a play button overlay. On click
- * we hit `/meta/video-source/:videoId` to get a fresh signed MP4 URL from
- * Meta, then swap the thumbnail for an inline `<video controls autoPlay>`.
+ * A video creative's thumbnail with a play button. On click it asks the API
+ * for a fresh playable form of the video and plays it in place:
+ *  - `load` (preferred): any lookup returning a PlayableVideo, e.g. a
+ *    library creative (Meta or TikTok file) or a campaign's ad (Meta file,
+ *    Meta's own ad preview, or the TikTok file);
+ *  - else `videoId`: Meta's video id, through /meta/video-source;
+ *  - `directSrc` skips the lookup (a pasted public video link).
  *
- * Why fetch on click instead of at mount? Two reasons:
- *   1. The signed URL Meta returns rotates every few hours — caching it
- *      in state at mount time would break replay later in the session.
- *   2. Each fetch is a real Graph API call (cost / rate-limit). Lazy
- *      fetch keeps the library grid cheap to render.
- *
- * If `directSrc` is provided (e.g. user pasted a public video URL), we
- * skip the fetch entirely and use it directly. Useful for the URL-paste
- * code path where we already have a streamable URL.
- *
- * If the fetch fails (Meta rate-limited us, video not yet transcoded, etc),
- * we fall back to the Facebook permalink — opens in a new tab. Better than
- * a dead play button.
+ * Links are fetched per play, not at mount: Meta's and TikTok's file links
+ * are signed and expire, and each lookup is a real platform call. If the
+ * file stops loading (an expired link), it looks it up once more; after
+ * that it offers the Facebook link when there is one.
  */
 export function VideoThumbnailPlayer({
   thumbnailUrl,
   videoId,
   directSrc,
+  load: loadProp,
   alt,
   className,
   buttonSize = "md",
@@ -36,8 +35,10 @@ export function VideoThumbnailPlayer({
   thumbnailUrl: string | null;
   /** Meta's video_id — used to fetch the signed source URL on demand. */
   videoId: string | null;
-  /** Bypasses the Meta source fetch when we already have a streamable URL. */
+  /** Bypasses the lookup when we already have a streamable URL. */
   directSrc?: string | null;
+  /** Finds the video to play (wins over videoId). */
+  load?: () => Promise<PlayableVideo>;
   alt?: string;
   className?: string;
   buttonSize?: "sm" | "md" | "lg";
@@ -46,34 +47,63 @@ export function VideoThumbnailPlayer({
   showBadge?: boolean;
 }) {
   const api = useApiClient();
+  const fromContext = useContext(VideoLoadContext);
+  const load = loadProp ?? fromContext;
   const [src, setSrc] = useState<string | null>(directSrc ?? null);
+  const [frame, setFrame] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [permalink, setPermalink] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retried, setRetried] = useState(false);
+
+  async function lookup(): Promise<PlayableVideo | null> {
+    if (load) return load();
+    if (videoId) return { ...(await api.getMetaVideoSource(videoId)), iframeUrl: null, reason: null };
+    return null;
+  }
 
   async function handlePlay() {
-    if (src || loading) return;
+    if (src || frame || loading) return;
     if (directSrc) {
       setSrc(directSrc);
-      return;
-    }
-    if (!videoId) {
-      setError("This video has no playable preview");
       return;
     }
     setLoading(true);
     setError(null);
     try {
-      const result = await api.getMetaVideoSource(videoId);
-      if (result.source) {
-        setSrc(result.source);
-      } else if (result.permalinkUrl) {
-        // Meta withheld the source — surface the FB permalink so the user
-        // can still see it. Cleaner than a broken player.
-        setPermalink(result.permalinkUrl);
+      const r = await lookup();
+      if (!r) setError("This video has no playable preview");
+      else if (r.source) setSrc(r.source);
+      else if (r.iframeUrl) setFrame(r.iframeUrl);
+      else if (r.permalinkUrl) {
+        // The file isn't shared: the Facebook link still shows it.
+        setPermalink(r.permalinkUrl);
         setError("Open on Facebook to play");
-      } else {
-        setError("Video is still processing — try again in a minute");
+      } else setError(r.reason ?? "Video is still processing — try again in a minute");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load video");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  /** The file stopped loading (an expired link, usually): look it up once more. */
+  async function handleBroken() {
+    const canRetry = !retried && !directSrc && (load || videoId);
+    setSrc(null);
+    if (!canRetry) {
+      setError("This video couldn't be played here");
+      return;
+    }
+    setRetried(true);
+    setLoading(true);
+    try {
+      const r = await lookup();
+      if (r?.source && r.source !== src) setSrc(r.source);
+      else if (r?.iframeUrl) setFrame(r.iframeUrl);
+      else {
+        setPermalink(r?.permalinkUrl ?? null);
+        setError(r?.permalinkUrl ? "Open on Facebook to play" : r?.reason ?? "This video couldn't be played here");
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load video");
@@ -95,7 +125,6 @@ export function VideoThumbnailPlayer({
     lg: "h-7 w-7",
   }[buttonSize];
 
-  // Playback state — `<video>` element directly.
   if (src) {
     return (
       <video
@@ -104,82 +133,79 @@ export function VideoThumbnailPlayer({
         controls
         autoPlay
         playsInline
+        onError={handleBroken}
         className={clsx("bg-slate-900 object-contain", className)}
       />
     );
   }
 
-  // Idle / loading / error state — thumbnail + clickable overlay.
-  return (
-    <button
-      type="button"
-      onClick={handlePlay}
-      disabled={loading}
-      className={clsx(
-        "group relative block w-full overflow-hidden bg-slate-900",
-        className
-      )}
-      aria-label={alt ?? "Play video"}
-    >
-      {thumbnailUrl ? (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img
-          src={thumbnailUrl}
-          alt={alt ?? "Video thumbnail"}
-          className="h-full w-full object-contain"
+  // Meta's own preview of the ad (boosted posts, files Meta won't share).
+  if (frame) {
+    return (
+      <div className="w-full overflow-auto bg-white">
+        <iframe
+          src={frame}
+          title={alt ?? "Ad preview"}
+          className="mx-auto block h-[560px] w-full max-w-[400px] border-0"
+          allow="autoplay; encrypted-media; fullscreen"
+          referrerPolicy="no-referrer-when-downgrade"
         />
-      ) : (
-        <div className="flex h-full w-full items-center justify-center bg-slate-800 text-xs text-slate-500">
-          No thumbnail
-        </div>
-      )}
-
-      {/* Dim + play button overlay. Brighter on hover. */}
-      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/20 transition group-hover:bg-black/30">
-        <div
-          className={clsx(
-            "flex items-center justify-center rounded-full bg-white/95 shadow-xl transition group-hover:scale-105",
-            btnClass
-          )}
-        >
-          {loading ? (
-            <Loader2
-              className={clsx("animate-spin text-slate-900", iconClass)}
-            />
-          ) : (
-            <Play
-              className={clsx("ml-0.5 text-slate-900", iconClass)}
-              fill="currentColor"
-              strokeWidth={0}
-            />
-          )}
-        </div>
       </div>
+    );
+  }
 
-      {showBadge && (
-        <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-900/85 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white shadow-sm backdrop-blur">
-          Video
-        </span>
-      )}
+  return (
+    <div className={clsx("relative w-full overflow-hidden bg-slate-900", className)}>
+      <button
+        type="button"
+        onClick={handlePlay}
+        disabled={loading}
+        className="group absolute inset-0 block h-full w-full"
+        aria-label={alt ?? "Play video"}
+      >
+        {thumbnailUrl ? (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img src={thumbnailUrl} alt={alt ?? "Video thumbnail"} className="h-full w-full object-contain" />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center bg-slate-800 text-xs text-slate-500">
+            No thumbnail
+          </div>
+        )}
 
-      {/* Error footer — only visible when Meta declined the source. The
-          permalink (when present) lets users still see the video on FB. */}
+        {/* Dim + play button overlay. Brighter on hover. */}
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/20 transition group-hover:bg-black/30">
+          <div className={clsx("flex items-center justify-center rounded-full bg-white/95 shadow-xl transition group-hover:scale-105", btnClass)}>
+            {loading ? (
+              <Loader2 className={clsx("animate-spin text-slate-900", iconClass)} />
+            ) : (
+              <Play className={clsx("ml-0.5 text-slate-900", iconClass)} fill="currentColor" strokeWidth={0} />
+            )}
+          </div>
+        </div>
+
+        {showBadge && (
+          <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-900/85 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white shadow-sm backdrop-blur">
+            Video
+          </span>
+        )}
+      </button>
+
+      {/* Why it can't play here, and the Facebook link when there is one. */}
       {error && (
         <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-slate-900/85 px-3 py-1.5 text-[10px] font-semibold text-white backdrop-blur">
-          <span className="truncate">{error}</span>
+          <span className="line-clamp-2">{error}</span>
           {permalink && (
             <a
               href={permalink}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="pointer-events-auto inline-flex items-center gap-1 rounded-md bg-white/15 px-1.5 py-0.5 hover:bg-white/25"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/15 px-1.5 py-0.5 hover:bg-white/25"
             >
               Open <ExternalLink className="h-2.5 w-2.5" />
             </a>
           )}
         </div>
       )}
-    </button>
+    </div>
   );
 }

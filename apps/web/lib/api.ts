@@ -761,6 +761,14 @@ export interface DesignExport {
 /* Superadmin: Unmet requests (what Command couldn't do) */
 export type UnmetGap = "unsupported" | "blocked" | "question";
 /** The daily lesson review's verdict on an unmet command. */
+/** A video found fresh for one play: the file, Meta's ad preview, a Facebook link, or why it can't play. */
+export type PlayableVideo = {
+  source: string | null;
+  iframeUrl: string | null;
+  permalinkUrl: string | null;
+  reason: string | null;
+};
+
 export type CommandReview = "not_ads" | "doable" | "new_feature" | "unclear";
 export type AiFeature = "planner" | "ask" | "ad_copy" | "carousel_copy" | "audience" | "image" | "design_copy" | "budget" | "insights" | "command" | "command_ad_text" | "command_review";
 export type AiOutcome = "ok" | "question" | "unanswered" | "refused" | "failed";
@@ -2936,6 +2944,11 @@ export function useApiClient() {
      * cache the result — the URL rotates. Call this on demand right before
      * playback (eg. when the user clicks the play overlay).
      */
+    /** A fresh playable link for a library video creative (Meta or TikTok). */
+    getCreativePlay: (id: string) => apiFetch<PlayableVideo>(`/creatives/${encodeURIComponent(id)}/play`),
+    /** A fresh playable link for a campaign's video ad (Meta or TikTok). */
+    getAdPlay: (campaignId: string, adId: string) =>
+      apiFetch<PlayableVideo>(`/campaigns/${encodeURIComponent(campaignId)}/ads/${encodeURIComponent(adId)}/play`),
     getMetaVideoSource: (videoId: string) =>
       apiFetch<{ source: string | null; permalinkUrl: string | null }>(
         `/meta/video-source/${encodeURIComponent(videoId)}`

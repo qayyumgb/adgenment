@@ -126,8 +126,17 @@ export function CreativeDrawer({
     >
       <div className="flex flex-col gap-[18px]">
         <div className="relative">
-          {item.videoId ? (
-            <VideoThumbnailPlayer thumbnailUrl={item.imageUrl} videoId={item.videoId} alt={item.name} className="aspect-[4/5] max-h-[360px] w-full rounded-[14px]" />
+          {item.format === "VIDEO" && (item.creativeId || (item.campaignId && item.adId)) ? (
+            <VideoThumbnailPlayer
+              key={item.key}
+              thumbnailUrl={item.imageUrl}
+              videoId={item.videoId}
+              load={() =>
+                item.creativeId ? api.getCreativePlay(item.creativeId) : api.getAdPlay(item.campaignId!, item.adId!)
+              }
+              alt={item.name}
+              className="aspect-[4/5] max-h-[360px] w-full rounded-[14px]"
+            />
           ) : (
             <CreativeArt item={item} large className="aspect-[4/5] max-h-[360px] w-full rounded-[14px]" />
           )}

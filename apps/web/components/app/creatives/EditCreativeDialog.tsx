@@ -381,6 +381,7 @@ export function EditCreativeDialog({
               <VideoThumbnailPlayer
                 thumbnailUrl={creative.url ?? null}
                 videoId={creative.videoId ?? null}
+                load={() => api.getCreativePlay(creative.id)}
                 alt={creative.name}
                 className="aspect-video w-full"
                 buttonSize="lg"

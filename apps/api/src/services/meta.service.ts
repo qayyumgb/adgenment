@@ -322,7 +322,7 @@ export interface MetaAdCreativeInfo {
     titles?: Array<{ text?: string }>;
     bodies?: Array<{ text?: string }>;
     images?: Array<{ url?: string }>;
-    videos?: Array<{ thumbnail_url?: string }>;
+    videos?: Array<{ thumbnail_url?: string; video_id?: string }>;
     link_urls?: Array<{ website_url?: string }>;
     call_to_action_types?: string[];
   };
@@ -1754,10 +1754,33 @@ class MetaAdsService {
       source?: string;
       permalink_url?: string;
     }>(url);
+    // Meta often returns the permalink as a path ("/reel/123/"): make it a full link.
+    const permalink = data.permalink_url ?? null;
     return {
       source: data.source ?? null,
-      permalinkUrl: data.permalink_url ?? null,
+      permalinkUrl: permalink?.startsWith("/") ? `https://www.facebook.com${permalink}` : permalink,
     };
+  }
+
+  /**
+   * Meta's own preview of an ad (mobile feed), as the iframe link Meta
+   * renders it at. Plays boosted posts and videos whose file Meta won't
+   * share. Only an https link on facebook.com is returned.
+   */
+  async getAdPreviewIframe(accessToken: string, adId: string): Promise<string | null> {
+    if (!/^\d+$/.test(adId)) return null;
+    const url = `${GRAPH_BASE}/${adId}/previews?ad_format=MOBILE_FEED_STANDARD&access_token=${encodeURIComponent(accessToken)}`;
+    const data = await this.graphFetch<{ data?: Array<{ body?: string }> }>(url);
+    const body = data.data?.[0]?.body ?? "";
+    const m = body.match(/src="([^"]+)"/);
+    if (!m) return null;
+    const src = m[1].replace(/&amp;/g, "&");
+    try {
+      const u = new URL(src);
+      return u.protocol === "https:" && (u.hostname === "facebook.com" || u.hostname.endsWith(".facebook.com")) ? u.toString() : null;
+    } catch {
+      return null;
+    }
   }
 
   /**

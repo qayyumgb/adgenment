@@ -3,7 +3,8 @@
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { ChevronLeft, ChevronRight, Eye, TrendingUp } from "lucide-react";
-import type { CampaignAd } from "@/lib/api";
+import { useApiClient, type CampaignAd, type PlayableVideo } from "@/lib/api";
+import { VideoLoadContext, VideoThumbnailPlayer } from "@/components/app/creatives/VideoThumbnailPlayer";
 import { cn } from "@/lib/cn";
 import { fmtMoney } from "@/lib/money";
 import { Button, Card, Dialog, Pill, Toggle } from "@/components/app/ui";
@@ -19,22 +20,19 @@ const MetaAdPreview = dynamic(() => import("@/components/app/new-campaign/MetaAd
 const ctaLabel = (v: string | null) => (v && v !== "NO_BUTTON" ? v.toLowerCase().split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : "");
 
 /** A full-screen vertical ad as TikTok shows it: the cover, the account, the text and the button. */
-function FeedPreview({ imageUrl, name, text, cta, video }: { imageUrl: string | null; name: string; text: string; cta: string; video: boolean }) {
+function FeedPreview({ imageUrl, name, text, cta, play }: { imageUrl: string | null; name: string; text: string; cta: string; play: (() => Promise<PlayableVideo>) | null }) {
   const [broken, setBroken] = useState(false);
   return (
     <div className="relative mx-auto aspect-[9/16] w-full max-w-[300px] overflow-hidden rounded-2xl bg-[#111] text-white">
-      {imageUrl && !broken ? (
+      {play ? (
+        <VideoThumbnailPlayer thumbnailUrl={imageUrl} videoId={null} load={play} alt={name} showBadge={false} className="absolute inset-0 h-full w-full" />
+      ) : imageUrl && !broken ? (
         /* eslint-disable-next-line @next/next/no-img-element -- TikTok CDN URLs, not optimisable */
         <img src={imageUrl} alt="" onError={() => setBroken(true)} className="absolute inset-0 h-full w-full object-cover" />
       ) : (
         <span className="absolute inset-0 flex items-center justify-center text-sm text-white/60">No preview image</span>
       )}
-      {video && (
-        <span className="absolute left-1/2 top-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/40" aria-hidden="true">
-          <span className="ml-1 h-0 w-0 border-y-[11px] border-l-[18px] border-y-transparent border-l-white" />
-        </span>
-      )}
-      <div className="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-3.5 pt-16">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-3.5 pt-16">
         <span className="text-sm font-semibold">{name}</span>
         {text && <span className="line-clamp-3 text-[13px] leading-snug [text-wrap:pretty]">{text}</span>}
         <span className="text-[11px] text-white/70">Sponsored</span>
@@ -58,8 +56,11 @@ export function AdTile({
   busy = false,
   onToggle,
   platform = "META",
+  campaignId,
 }: {
   ad: CampaignAd;
+  /** Lets a video ad play in its preview. */
+  campaignId?: string;
   /** Where it runs: TikTok ads get a TikTok-style preview and "on TikTok" wording. */
   platform?: string;
   currency: string | null;
@@ -71,6 +72,8 @@ export function AdTile({
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   const [card, setCard] = useState(0);
   const [previewing, setPreviewing] = useState(false);
+  const api = useApiClient();
+  const play = ad.format === "VIDEO" && campaignId ? () => api.getAdPlay(campaignId, ad.id) : null;
   const cards = ad.format === "CAROUSEL" && ad.cards && ad.cards.length > 1 ? ad.cards : null;
   const current = cards ? cards[Math.min(card, cards.length - 1)] : null;
   const src = current ? current.imageUrl ?? ad.imageUrl : ad.imageUrl;
@@ -193,7 +196,7 @@ export function AdTile({
           open={previewing}
           onClose={() => setPreviewing(false)}
           title={ad.name}
-          sub={meta ? "How the ad looks on Meta. Switch between Facebook, Instagram and Reels / Stories." : `How the ad looks on ${where}. The cover stands in for the video, which plays on ${where}.`}
+          sub={meta ? "How the ad looks on Meta. Switch between Facebook, Instagram and Reels / Stories." : play ? `How the ad looks on ${where}. Press play to watch the video.` : `How the ad looks on ${where}.`}
           width={meta ? 560 : 420}
           footer={
             <Button variant="secondary" onClick={() => setPreviewing(false)}>
@@ -201,8 +204,9 @@ export function AdTile({
             </Button>
           }
         >
-          {previewing && !meta && <FeedPreview imageUrl={ad.imageUrl} name={ad.pageName || where} text={ad.body ?? ""} cta={ctaLabel(ad.callToAction)} video={ad.format === "VIDEO"} />}
+          {previewing && !meta && <FeedPreview imageUrl={ad.imageUrl} name={ad.pageName || where} text={ad.body ?? ""} cta={ctaLabel(ad.callToAction)} play={play} />}
           {previewing && meta && (
+            <VideoLoadContext.Provider value={play ?? undefined}>
             <MetaAdPreview
               pageName={ad.pageName || "Your Page"}
               imageUrl={ad.format === "VIDEO" ? null : ad.imageUrl}
@@ -215,6 +219,7 @@ export function AdTile({
               linkUrl={ad.linkUrl ?? ""}
               callToAction={ctaLabel(ad.callToAction)}
             />
+            </VideoLoadContext.Provider>
           )}
         </Dialog>
 

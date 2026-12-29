@@ -262,7 +262,7 @@ export function OverviewStructure({ campaign: c, st }: { campaign: Campaign; st:
           </div>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
             {ads.slice(0, 4).map((a) => (
-              <AdTile key={a.id} ad={a} currency={currency} platform={c.platform} adSetName={data.adSets.length > 1 ? names.get(a.adSetId) : undefined} />
+              <AdTile key={a.id} ad={a} campaignId={c.id} currency={currency} platform={c.platform} adSetName={data.adSets.length > 1 ? names.get(a.adSetId) : undefined} />
             ))}
           </div>
         </section>
@@ -383,7 +383,7 @@ export function AdsTab({ campaign: c, st, adSetFilter, onSynced }: { campaign: C
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
         {shown.map((a) => (
-          <AdTile key={a.id} ad={a} currency={currency} platform={c.platform} adSetName={withAds.length > 1 ? names.get(a.adSetId) : undefined} full busy={st.busy(a.id)} onToggle={() => void st.toggleAd(a)} />
+          <AdTile key={a.id} ad={a} campaignId={c.id} currency={currency} platform={c.platform} adSetName={withAds.length > 1 ? names.get(a.adSetId) : undefined} full busy={st.busy(a.id)} onToggle={() => void st.toggleAd(a)} />
         ))}
       </div>
     </div>

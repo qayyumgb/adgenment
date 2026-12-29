@@ -271,7 +271,7 @@ export function creativeFields(c: MetaAdCreativeInfo | undefined, images: Map<st
     callToAction: pick(c?.call_to_action_type, ld?.call_to_action?.type, vd?.call_to_action?.type, af?.call_to_action_types?.[0]),
     linkUrl: pick(ld?.link, vd?.call_to_action?.value?.link, af?.link_urls?.[0]?.website_url, children[0]?.link),
     description: format === "CAROUSEL" ? pick(cards?.[0]?.description) : pick(ld?.description, vd?.link_description),
-    videoId: format === "VIDEO" ? pick(c?.video_id, vd?.video_id) : null,
+    videoId: format === "VIDEO" ? pick(c?.video_id, vd?.video_id, af?.videos?.find((v) => v.video_id)?.video_id) : null,
     pageName: pageId ? pages.get(pageId) ?? null : null,
     cards: cards ? (cards as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
   };

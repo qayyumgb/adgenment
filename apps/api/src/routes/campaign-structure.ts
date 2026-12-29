@@ -12,6 +12,7 @@ import { noteMetaWrite } from "../services/meta-security.service";
 import { syncService } from "../services/sync.service";
 import { baseAdFor, campaignPageId, createLibraryAd } from "../services/library-ad.service";
 import { apiBase } from "../services/assets.service";
+import { PlayError, playAd } from "../services/video-play.service";
 import {
   ActionError,
   adSetBudgetBlocker,
@@ -185,6 +186,18 @@ router.post("/:id/adsets/:adSetId/budget", async (req: Request, res: Response, n
     });
     res.json({ ok: true });
   } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /campaigns/:id/ads/:adId/play — a fresh playable link for a video ad (Meta or TikTok). */
+router.get("/:id/ads/:adId/play", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const c = await loadCampaign(req);
+    res.set("Cache-Control", "no-store");
+    res.json(await playAd(c.workspaceId, c.id, req.params.adId));
+  } catch (err) {
+    if (err instanceof PlayError) return res.status(err.status).json({ error: err.message });
     next(err);
   }
 });

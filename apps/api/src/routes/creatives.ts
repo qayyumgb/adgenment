@@ -16,6 +16,7 @@ import { onCreativeDeleted, withAssetUrls } from "../services/designs.service";
 import multer from "multer";
 import { apiBase, assetUrl, createAsset, MAX_UPLOAD_BYTES } from "../services/assets.service";
 import { storageConfigured } from "../lib/storage";
+import { PlayError, playCreative } from "../services/video-play.service";
 
 const router = Router();
 router.use(requireAuth);
@@ -249,6 +250,21 @@ router.post("/", async (req: Request, res: Response, next: NextFunction) => {
     });
     res.status(201).json(creative);
   } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /creatives/:id/play — a fresh playable link for a video creative
+ * (Meta or TikTok file, or why it can't play). Links expire: not cached.
+ */
+router.get("/:id/play", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const workspace = await requireWorkspace(req.dbUserId!);
+    res.set("Cache-Control", "no-store");
+    res.json(await playCreative(workspace.id, req.params.id));
+  } catch (err) {
+    if (err instanceof PlayError) return res.status(err.status).json({ error: err.message });
     next(err);
   }
 });
