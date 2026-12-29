@@ -109,6 +109,8 @@ export interface TikTokPost {
   authCode: string | null;
   /** Cover image; TikTok's link lasts about an hour. */
   posterUrl: string | null;
+  /** The video file, when TikTok shares it; the link expires. */
+  videoUrl: string | null;
   authStatus: string | null;
   /** "YYYY-MM-DD HH:MM:SS" UTC: when the ad permission ends. */
   authEnd: string | null;
@@ -349,6 +351,7 @@ class TikTokAdsService {
           landing_page_url: str(first<Record<string, unknown>>(a.landing_page_url_list)?.landing_page_url),
           video_id: str(video.video_id),
           image_ids: image && str(image.web_uri) ? [str(image.web_uri)!] : [],
+          tiktok_item_id: str(info.tiktok_item_id),
         });
       }
     }
@@ -844,6 +847,7 @@ function postOf(p: Record<string, unknown> | undefined): TikTokPost | null {
     itemType: str(item.item_type) ?? "VIDEO",
     authCode: str(item.auth_code) ?? null,
     posterUrl: str(video.poster_url) ?? str(video.video_cover_url) ?? null,
+    videoUrl: str(video.preview_url) ?? str(video.url) ?? null,
     authStatus: str(auth.ad_auth_status) ?? null,
     authEnd: str(auth.auth_end_time) ?? null,
   };

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import clsx from "clsx";
 import { Loader2, Play, ExternalLink } from "lucide-react";
 import { useApiClient, type PlayableVideo } from "@/lib/api";
@@ -27,6 +27,7 @@ export function VideoThumbnailPlayer({
   videoId,
   directSrc,
   load: loadProp,
+  onStart,
   alt,
   className,
   buttonSize = "md",
@@ -39,6 +40,8 @@ export function VideoThumbnailPlayer({
   directSrc?: string | null;
   /** Finds the video to play (wins over videoId). */
   load?: () => Promise<PlayableVideo>;
+  /** Called once the video (or the platform's player) shows, e.g. to hide an overlay. */
+  onStart?: () => void;
   alt?: string;
   className?: string;
   buttonSize?: "sm" | "md" | "lg";
@@ -50,15 +53,20 @@ export function VideoThumbnailPlayer({
   const fromContext = useContext(VideoLoadContext);
   const load = loadProp ?? fromContext;
   const [src, setSrc] = useState<string | null>(directSrc ?? null);
-  const [frame, setFrame] = useState<string | null>(null);
+  const [frame, setFrame] = useState<{ url: string; kind: "meta" | "tiktok" } | null>(null);
+  const [frameReady, setFrameReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [permalink, setPermalink] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retried, setRetried] = useState(false);
+  const started = Boolean(src || frame);
+  useEffect(() => {
+    if (started) onStart?.();
+  }, [started, onStart]);
 
   async function lookup(): Promise<PlayableVideo | null> {
     if (load) return load();
-    if (videoId) return { ...(await api.getMetaVideoSource(videoId)), iframeUrl: null, reason: null };
+    if (videoId) return { ...(await api.getMetaVideoSource(videoId)), iframeUrl: null, iframeKind: null, reason: null };
     return null;
   }
 
@@ -74,7 +82,7 @@ export function VideoThumbnailPlayer({
       const r = await lookup();
       if (!r) setError("This video has no playable preview");
       else if (r.source) setSrc(r.source);
-      else if (r.iframeUrl) setFrame(r.iframeUrl);
+      else if (r.iframeUrl) setFrame({ url: r.iframeUrl, kind: r.iframeKind ?? "meta" });
       else if (r.permalinkUrl) {
         // The file isn't shared: the Facebook link still shows it.
         setPermalink(r.permalinkUrl);
@@ -100,7 +108,7 @@ export function VideoThumbnailPlayer({
     try {
       const r = await lookup();
       if (r?.source && r.source !== src) setSrc(r.source);
-      else if (r?.iframeUrl) setFrame(r.iframeUrl);
+      else if (r?.iframeUrl) setFrame({ url: r.iframeUrl, kind: r.iframeKind ?? "meta" });
       else {
         setPermalink(r?.permalinkUrl ?? null);
         setError(r?.permalinkUrl ? "Open on Facebook to play" : r?.reason ?? "This video couldn't be played here");
@@ -139,17 +147,45 @@ export function VideoThumbnailPlayer({
     );
   }
 
-  // Meta's own preview of the ad (boosted posts, files Meta won't share).
+  // The platform's own player, when the file isn't shared. The thumbnail
+  // and a spinner stay on top until it has loaded, so it never shows blank.
   if (frame) {
+    const waiting = !frameReady && (
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900">
+        {thumbnailUrl && (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img src={thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-contain opacity-60" />
+        )}
+        <span className={clsx("relative flex items-center justify-center rounded-full bg-white/95 shadow-xl", btnClass)}>
+          <Loader2 className={clsx("animate-spin text-slate-900", iconClass)} />
+        </span>
+      </div>
+    );
+    const iframe = (cls: string) => (
+      <iframe
+        src={frame.url}
+        title={alt ?? "Video"}
+        onLoad={() => setFrameReady(true)}
+        className={clsx("border-0", cls)}
+        allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+        allowFullScreen
+        referrerPolicy="strict-origin-when-cross-origin"
+      />
+    );
+    // TikTok's post player fills the frame it's given (it needs 325×578 or more).
+    if (frame.kind === "tiktok") {
+      return (
+        <div className={clsx("relative w-full overflow-hidden bg-black", className)}>
+          {iframe("absolute inset-0 h-full w-full")}
+          {waiting}
+        </div>
+      );
+    }
+    // Meta's ad preview is a whole feed post (text, video, button): full height, no inner scroll.
     return (
-      <div className="w-full overflow-auto bg-white">
-        <iframe
-          src={frame}
-          title={alt ?? "Ad preview"}
-          className="mx-auto block h-[560px] w-full max-w-[400px] border-0"
-          allow="autoplay; encrypted-media; fullscreen"
-          referrerPolicy="no-referrer-when-downgrade"
-        />
+      <div className="relative w-full overflow-hidden rounded-[14px] bg-white">
+        {iframe("mx-auto block h-[720px] w-full max-w-[420px]")}
+        {waiting}
       </div>
     );
   }

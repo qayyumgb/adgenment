@@ -765,6 +765,8 @@ export type UnmetGap = "unsupported" | "blocked" | "question";
 export type PlayableVideo = {
   source: string | null;
   iframeUrl: string | null;
+  /** Whose player the iframe is: Meta's ad preview or TikTok's post player. */
+  iframeKind: "meta" | "tiktok" | null;
   permalinkUrl: string | null;
   reason: string | null;
 };

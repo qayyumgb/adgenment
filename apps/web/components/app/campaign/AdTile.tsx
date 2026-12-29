@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import dynamic from "next/dynamic";
 import { ChevronLeft, ChevronRight, Eye, TrendingUp } from "lucide-react";
 import { useApiClient, type CampaignAd, type PlayableVideo } from "@/lib/api";
@@ -22,22 +22,27 @@ const ctaLabel = (v: string | null) => (v && v !== "NO_BUTTON" ? v.toLowerCase()
 /** A full-screen vertical ad as TikTok shows it: the cover, the account, the text and the button. */
 function FeedPreview({ imageUrl, name, text, cta, play }: { imageUrl: string | null; name: string; text: string; cta: string; play: (() => Promise<PlayableVideo>) | null }) {
   const [broken, setBroken] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const onStart = useCallback(() => setPlaying(true), []);
   return (
-    <div className="relative mx-auto aspect-[9/16] w-full max-w-[300px] overflow-hidden rounded-2xl bg-[#111] text-white">
+    // 340 wide: TikTok's post player (Spark Ads) needs at least 325×578.
+    <div className="relative mx-auto aspect-[9/16] w-full max-w-[340px] overflow-hidden rounded-2xl bg-[#111] text-white">
       {play ? (
-        <VideoThumbnailPlayer thumbnailUrl={imageUrl} videoId={null} load={play} alt={name} showBadge={false} className="absolute inset-0 h-full w-full" />
+        <VideoThumbnailPlayer thumbnailUrl={imageUrl} videoId={null} load={play} onStart={onStart} alt={name} showBadge={false} className="absolute inset-0 h-full w-full" />
       ) : imageUrl && !broken ? (
         /* eslint-disable-next-line @next/next/no-img-element -- TikTok CDN URLs, not optimisable */
         <img src={imageUrl} alt="" onError={() => setBroken(true)} className="absolute inset-0 h-full w-full object-cover" />
       ) : (
         <span className="absolute inset-0 flex items-center justify-center text-sm text-white/60">No preview image</span>
       )}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-3.5 pt-16">
-        <span className="text-sm font-semibold">{name}</span>
-        {text && <span className="line-clamp-3 text-[13px] leading-snug [text-wrap:pretty]">{text}</span>}
-        <span className="text-[11px] text-white/70">Sponsored</span>
-        {cta && <span className="mt-1 rounded-md bg-[#fe2c55] py-2 text-center text-[13px] font-semibold">{cta}</span>}
-      </div>
+      {!playing && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-3.5 pt-16">
+          <span className="text-sm font-semibold">{name}</span>
+          {text && <span className="line-clamp-3 text-[13px] leading-snug [text-wrap:pretty]">{text}</span>}
+          <span className="text-[11px] text-white/70">Sponsored</span>
+          {cta && <span className="mt-1 rounded-md bg-[#fe2c55] py-2 text-center text-[13px] font-semibold">{cta}</span>}
+        </div>
+      )}
     </div>
   );
 }

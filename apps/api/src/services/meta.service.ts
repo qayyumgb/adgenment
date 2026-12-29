@@ -1763,6 +1763,51 @@ class MetaAdsService {
   }
 
   /**
+   * Where an ad's video lives: its Page, its video id and, for a boosted
+   * post, the post. Used to play videos whose file Meta won't share with
+   * the ad account (videos on the Page).
+   */
+  async getAdVideoRef(accessToken: string, adId: string): Promise<{ pageId: string | null; videoId: string | null; postId: string | null }> {
+    if (!/^\d+$/.test(adId)) return { pageId: null, videoId: null, postId: null };
+    const fields = "creative{video_id,effective_object_story_id,object_story_id,object_story_spec{page_id,video_data{video_id}},asset_feed_spec{videos{video_id}}}";
+    const r = await this.graphFetch<{
+      creative?: {
+        video_id?: string;
+        effective_object_story_id?: string;
+        object_story_id?: string;
+        object_story_spec?: { page_id?: string; video_data?: { video_id?: string } };
+        asset_feed_spec?: { videos?: Array<{ video_id?: string }> };
+      };
+    }>(`${GRAPH_BASE}/${adId}?fields=${encodeURIComponent(fields)}&access_token=${encodeURIComponent(accessToken)}`);
+    const c = r.creative ?? {};
+    const postId = c.effective_object_story_id ?? c.object_story_id ?? null;
+    const pageId = c.object_story_spec?.page_id ?? (postId?.includes("_") ? postId.split("_")[0] : null);
+    const videoId = c.video_id ?? c.object_story_spec?.video_data?.video_id ?? c.asset_feed_spec?.videos?.find((v) => v.video_id)?.video_id ?? null;
+    return { pageId: pageId && /^\d+$/.test(pageId) ? pageId : null, videoId: videoId && /^\d+$/.test(videoId) ? videoId : null, postId };
+  }
+
+  /**
+   * A Page's token, for one server-side read of the Page's own video. It is
+   * never stored, logged or sent to the browser (see getPages' security
+   * note); null when the user can't act for the Page.
+   */
+  async getPageTokenForRead(userToken: string, pageId: string): Promise<string | null> {
+    if (!/^\d+$/.test(pageId)) return null;
+    const r = await this.graphFetch<{ access_token?: string }>(`${GRAPH_BASE}/${pageId}?fields=access_token&access_token=${encodeURIComponent(userToken)}`);
+    return r.access_token ?? null;
+  }
+
+  /** The video file of a Page post (a boosted video post), read with the Page's token. */
+  async getPostVideo(pageToken: string, postId: string): Promise<{ source: string | null; videoId: string | null }> {
+    if (!/^\d+(_\d+)?$/.test(postId)) return { source: null, videoId: null };
+    const r = await this.graphFetch<{
+      attachments?: { data?: Array<{ media_type?: string; media?: { source?: string }; target?: { id?: string } }> };
+    }>(`${GRAPH_BASE}/${postId}?fields=attachments{media_type,media,target}&access_token=${encodeURIComponent(pageToken)}`);
+    const a = r.attachments?.data?.find((x) => x.media?.source || /video/i.test(x.media_type ?? "")) ?? null;
+    return { source: a?.media?.source ?? null, videoId: a?.target?.id && /^\d+$/.test(a.target.id) ? a.target.id : null };
+  }
+
+  /**
    * Meta's own preview of an ad (mobile feed), as the iframe link Meta
    * renders it at. Plays boosted posts and videos whose file Meta won't
    * share. Only an https link on facebook.com is returned.
