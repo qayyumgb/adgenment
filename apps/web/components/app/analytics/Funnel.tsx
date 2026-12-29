@@ -9,11 +9,15 @@ const compact = (n: number) =>
 /**
  * Conversion funnel (Analytics, guide §5.7). Impressions, clicks and
  * conversions cover every platform; landing-page views and add-to-cart come
- * from Meta's ad-level results (B4). Until those have synced the two steps
- * say so instead of showing made-up numbers, and when other platforms are in
- * scope their rates are taken against Meta's own clicks.
+ * from ad-level results of the platforms that report them (Meta, and TikTok
+ * with its pixel). Until those have synced the two steps say so instead of
+ * showing made-up numbers, and when other platforms are in scope their rates
+ * are taken against those platforms' own clicks.
  */
-type AdLevel = { impressions: number; clicks: number; conversions: number; landingPageViews: number; addToCart: number };
+type AdLevel = { impressions: number; clicks: number; conversions: number; landingPageViews: number; addToCart: number; platforms?: string[] };
+
+const PLATFORM_NAME: Record<string, string> = { META: "Meta", TIKTOK: "TikTok", GOOGLE: "Google" };
+const namesOf = (platforms: string[]) => platforms.map((p) => PLATFORM_NAME[p] ?? p).join(" and ");
 
 export function Funnel({
   impressions,
@@ -35,10 +39,11 @@ export function Funnel({
   const metaOnly = adLevel !== null && adLevel.impressions < impressions * 0.98;
   const lpv = adLevel?.landingPageViews ?? null;
   const atc = adLevel?.addToCart ?? null;
+  const sources = namesOf(adLevel?.platforms?.length ? adLevel.platforms : ["META"]);
   const steps: { label: string; value: number | null; prev?: number; of?: string }[] = [
     { label: "Impressions", value: impressions },
     { label: "Clicks", value: clicks, prev: impressions },
-    { label: "Landing page views", value: lpv, prev: adLevel ? (metaOnly ? adLevel.clicks : clicks) : undefined, of: metaOnly ? "of Meta clicks" : undefined },
+    { label: "Landing page views", value: lpv, prev: adLevel ? (metaOnly ? adLevel.clicks : clicks) : undefined, of: metaOnly ? `of ${sources} clicks` : undefined },
     { label: "Added to cart", value: atc, prev: lpv ?? undefined },
     {
       label: "Conversions",
@@ -93,8 +98,8 @@ export function Funnel({
       {!loading && (!adLevel || metaOnly) && (
         <p className="text-xs text-ink-3">
           {!adLevel
-            ? "Landing page views and add-to-cart come from Meta ad-level results. They show after the next Meta sync."
-            : "Landing page views and add-to-cart are from Meta ads only; the other platforms don't report them to Advertix yet."}
+            ? "Landing page views and add-to-cart come from Meta ads, and from TikTok ads with the TikTok pixel. They show after the next sync."
+            : `Landing page views and add-to-cart are from ${sources} ads only; the other ads here don't report them.`}
         </p>
       )}
       {!loading && read && <AiNote title="Where people drop off">{read}</AiNote>}

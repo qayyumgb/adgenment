@@ -66,20 +66,32 @@ export default function AnalyticsPage() {
   const [exportOpen, setExportOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [pickedCurrency, setPickedCurrency] = useState<string | null>(null);
 
   const accounts = useApi((c) => c.getAdAccounts(), [], { key: "ad-accounts" });
-  const overview = useApi((c) => c.getAnalyticsOverview(range, undefined, clientId), [range, clientId], { key: "analytics-overview" });
-  const ts = useApi((c) => c.getTimeseries(range, metric, undefined, clientId, "previous"), [range, metric, clientId], { key: "analytics-ts" });
-  const platforms = useApi((c) => c.getPlatformBreakdown(range, clientId), [range, clientId], { key: "analytics-platforms" });
-  const clientsOn = hasMultiple && !clientId;
-  const byClient = useApi((c) => (clientsOn ? c.getAnalyticsByClient(range) : Promise.resolve([])), [range, clientsOn], { key: "analytics-by-client" });
-  const campaigns = useApi((c) => c.getAnalyticsCampaigns({ days: range, clientId: clientId ?? undefined, limit: 100, sortBy: "spend", sortOrder: "desc" }), [range, clientId], {
-    key: "analytics-campaigns",
-  });
-
   const scoped = (accounts.data ?? []).filter((a) => a.isActive && (!clientId || a.clientId === clientId));
-  const currencies = Array.from(new Set(scoped.map((a) => a.currency).filter((c): c is string => !!c)));
-  const currency = currencies[0] ?? null;
+  // Currencies in scope, the one with the most accounts first. Money can't be
+  // added across currencies, so with more than one the page shows one at a time.
+  const currencies = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const a of scoped) if (a.currency) n.set(a.currency, (n.get(a.currency) ?? 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  }, [scoped]);
+  const mixed = currencies.length > 1;
+  const currency = mixed && pickedCurrency && currencies.includes(pickedCurrency) ? pickedCurrency : currencies[0] ?? null;
+  /** Sent to the API only when it matters: when the accounts in scope mix currencies. */
+  const only = mixed ? currency : null;
+  const onlyPlatforms = only ? [...new Set(scoped.filter((a) => a.currency === only).map((a) => PLATFORM_META[a.platform as PlatformKey]?.name ?? a.platform))] : [];
+  const overview = useApi((c) => c.getAnalyticsOverview(range, undefined, clientId, only), [range, clientId, only], { key: "analytics-overview" });
+  const ts = useApi((c) => c.getTimeseries(range, metric, undefined, clientId, "previous", only), [range, metric, clientId, only], { key: "analytics-ts" });
+  const platforms = useApi((c) => c.getPlatformBreakdown(range, clientId, only), [range, clientId, only], { key: "analytics-platforms" });
+  const clientsOn = hasMultiple && !clientId;
+  const byClient = useApi((c) => (clientsOn ? c.getAnalyticsByClient(range, only) : Promise.resolve([])), [range, clientsOn, only], { key: "analytics-by-client" });
+  const campaigns = useApi(
+    (c) => c.getAnalyticsCampaigns({ days: range, clientId: clientId ?? undefined, currency: only ?? undefined, limit: 100, sortBy: "spend", sortOrder: "desc" }),
+    [range, clientId, only],
+    { key: "analytics-campaigns" }
+  );
 
   const fmt = (m: Metric) => (v: number) =>
     m === "roas" ? `${v.toFixed(2)}x` : m === "cpa" ? fmtMoney(v, currency) : m === "spend" || m === "revenue" ? fmtMoney(v, currency, { whole: true }) : compact(v);
@@ -163,9 +175,12 @@ export default function AnalyticsPage() {
       <PageHeader
         kicker={`${scopeTitle} · reporting`}
         title="Analytics"
-        summary={`${period}${compare ? `, compared with the ${range} days before` : ""}${currencies.length > 1 ? ` · totals mix ${currencies.join(", ")}` : ""}`}
+        summary={`${period}${compare ? `, compared with the ${range} days before` : ""}${only ? ` · ${only} accounts` : ""}`}
         actions={
           <>
+            {mixed && currency && (
+              <Segmented label="Currency" value={currency} onChange={setPickedCurrency} options={currencies.map((c) => ({ value: c, label: c }))} />
+            )}
             <Segmented
               label="Date range"
               value={range}
@@ -189,6 +204,12 @@ export default function AnalyticsPage() {
         }
       />
       <PageBody className="gap-5">
+        {only && (
+          <p className="rounded-xl border border-line bg-surface-2 px-4 py-3 text-sm text-ink-2 [text-wrap:pretty]">
+            Your ad accounts use {currencies.slice(0, -1).join(", ")} and {currencies[currencies.length - 1]}, and money can’t be added up across currencies. This page shows the{" "}
+            <span className="font-semibold text-ink">{only}</span> accounts{onlyPlatforms.length ? ` (${onlyPlatforms.join(", ")})` : ""}. Switch currency at the top to see the others.
+          </p>
+        )}
         {noData ? (
           scoped.length ? (
             <EmptyState
@@ -298,7 +319,7 @@ export default function AnalyticsPage() {
         <ExportDialog
           open={exportOpen}
           onClose={() => setExportOpen(false)}
-          sub={`${rows.length} ${byLabel.toLowerCase()}${rows.length === 1 ? "" : "s"} · ${period}${currencies.length > 1 ? ` · totals mix ${currencies.join(", ")}` : ""}`}
+          sub={`${rows.length} ${byLabel.toLowerCase()}${rows.length === 1 ? "" : "s"} · ${period}${only ? ` · ${only} accounts` : ""}`}
           filename={`advertix-analytics-${effectiveBy}-${range}d-${days[days.length - 1]}`}
           {...exportData}
         />

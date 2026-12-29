@@ -412,8 +412,26 @@ function tiktokFormat(adFormat: string | undefined, a: { video_id?: string; imag
  * over one metric it doesn't offer for an account, so on a refusal it asks
  * again with the basics only (purchase value is then 0, never guessed).
  */
+/**
+ * TikTok's website funnel per ad: landing page views and adds to cart (page
+ * events, from the TikTok pixel), for the Analytics funnel. If TikTok
+ * refuses these fields, the report is asked again without them and they
+ * aren't asked for again until the API restarts.
+ */
+const TIKTOK_FUNNEL_METRICS = ["total_landing_page_view", "web_event_add_to_cart"];
+let tiktokFunnelRefused = false;
+
 async function tiktokReportWithFallback(token: string, adv: string, level: "AUCTION_CAMPAIGN" | "AUCTION_AD", dimensions: string[], start: string, end: string) {
   const basics = ["spend", "impressions", "clicks", "conversion"];
+  if (level === "AUCTION_AD" && !tiktokFunnelRefused) {
+    try {
+      return await tiktokService.getReport(token, adv, { level, dimensions, metrics: [...basics, "complete_payment", "total_complete_payment_rate", ...TIKTOK_FUNNEL_METRICS], start, end });
+    } catch (err) {
+      if (err instanceof Error && /code: NETWORK/.test(err.message)) throw err;
+      tiktokFunnelRefused = true;
+      console.warn("[sync/tiktok] ad report without landing page views / adds to cart:", err instanceof Error ? err.message : err);
+    }
+  }
   try {
     return await tiktokService.getReport(token, adv, { level, dimensions, metrics: [...basics, "complete_payment", "total_complete_payment_rate"], start, end });
   } catch (err) {
@@ -1255,6 +1273,9 @@ class SyncService {
           conversions: Math.round(v.conversions),
           engagements: Math.round(v.engagements),
           revenue: new Prisma.Decimal(v.revenue.toFixed(2)),
+          // Website funnel (TikTok pixel); 0 when TikTok doesn't report it.
+          landingPageViews: Math.round(parseFloat(r.metrics.total_landing_page_view || "0") || 0),
+          addToCart: Math.round(parseFloat(r.metrics.web_event_add_to_cart || "0") || 0),
         };
         writes.push(prisma.adMetrics.upsert({ where: { adId_date: { adId, date } }, create: { adId, date, ...data }, update: data }));
       }

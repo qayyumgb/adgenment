@@ -22,6 +22,16 @@ function isPlatform(v: unknown): v is Platform {
   return typeof v === "string" && PLATFORMS.includes(v as Platform);
 }
 
+/**
+ * `?currency=PKR`: only campaigns on ad accounts in that currency. When a
+ * workspace's accounts use different currencies, the page shows one currency
+ * at a time instead of adding PKR and USD together.
+ */
+function currencyWhere(req: Request): Prisma.CampaignWhereInput {
+  const c = typeof req.query.currency === "string" ? req.query.currency.toUpperCase() : "";
+  return /^[A-Z]{3}$/.test(c) ? { AND: [{ adAccount: { currency: c } }] } : {};
+}
+
 function parseDays(value: unknown, fallback = 30): number {
   const n = parseInt(String(value ?? fallback), 10);
   if (!Number.isFinite(n) || n <= 0) return fallback;
@@ -37,6 +47,15 @@ function toNumber(v: Prisma.Decimal | number | null | undefined): number {
   if (v == null) return 0;
   if (typeof v === "number") return v;
   return Number(v.toString());
+}
+
+/** One platform's ad-level totals for the funnel, within the page's scope. */
+function adFunnel(scope: Prisma.CampaignWhereInput, platform: Platform, from: Date, to: Date) {
+  return prisma.adMetrics.aggregate({
+    where: { ad: { campaign: { AND: [scope, { platform }] } }, date: { gte: from, lte: to } },
+    _count: { _all: true },
+    _sum: { impressions: true, clicks: true, conversions: true, landingPageViews: true, addToCart: true },
+  });
 }
 
 /**
@@ -63,9 +82,10 @@ router.get(
         workspaceId: workspace.id,
         ...(platform ? { platform } : {}),
         ...campaignClientWhere(clientScope),
+        ...currencyWhere(req),
       };
 
-      const [current, previous, adLevel] = await Promise.all([
+      const [current, previous, metaAds, tiktokAds] = await Promise.all([
         prisma.campaignMetrics.aggregate({
           where: {
             campaign: campaignFilter,
@@ -94,24 +114,28 @@ router.get(
             engagements: true,
           },
         }),
-        // Ad-level results (B4, Meta only): the funnel's landing-page-view and
-        // add-to-cart steps, with the same campaigns' impressions / clicks /
-        // conversions so step rates compare like with like.
-        prisma.adMetrics.aggregate({
-          where: {
-            ad: { campaign: campaignFilter },
-            date: { gte: periodStart, lte: now },
-          },
-          _count: { _all: true },
-          _sum: {
-            impressions: true,
-            clicks: true,
-            conversions: true,
-            landingPageViews: true,
-            addToCart: true,
-          },
-        }),
+        // Ad-level results: the funnel's landing-page-view and add-to-cart
+        // steps, with the same ads' impressions / clicks / conversions so step
+        // rates compare like with like. Per platform, so a platform that
+        // doesn't report those steps doesn't dilute the rates.
+        adFunnel(campaignFilter, "META", periodStart, now),
+        adFunnel(campaignFilter, "TIKTOK", periodStart, now),
       ]);
+      // Meta always reports the funnel; TikTok only with its pixel's page events.
+      const funnelParts = [
+        { platform: "META" as const, a: metaAds },
+        { platform: "TIKTOK" as const, a: tiktokAds },
+      ].filter(({ platform, a }) => a._count._all > 0 && (platform === "META" || (a._sum.landingPageViews ?? 0) + (a._sum.addToCart ?? 0) > 0));
+      const adLevel = funnelParts.length
+        ? {
+            impressions: funnelParts.reduce((s, { a }) => s + (a._sum.impressions ?? 0), 0),
+            clicks: funnelParts.reduce((s, { a }) => s + (a._sum.clicks ?? 0), 0),
+            conversions: funnelParts.reduce((s, { a }) => s + (a._sum.conversions ?? 0), 0),
+            landingPageViews: funnelParts.reduce((s, { a }) => s + (a._sum.landingPageViews ?? 0), 0),
+            addToCart: funnelParts.reduce((s, { a }) => s + (a._sum.addToCart ?? 0), 0),
+            platforms: funnelParts.map((p) => p.platform),
+          }
+        : null;
 
       const c = {
         spend: toNumber(current._sum.spend),
@@ -155,17 +179,8 @@ router.get(
         // Raw previous-period totals, so clients can tell "no prior data"
         // apart from a real +100% and derive other deltas (cost/conversion).
         previous: p,
-        // Null until ad-level data has synced for these campaigns.
-        adLevel:
-          adLevel._count._all > 0
-            ? {
-                impressions: adLevel._sum.impressions ?? 0,
-                clicks: adLevel._sum.clicks ?? 0,
-                conversions: adLevel._sum.conversions ?? 0,
-                landingPageViews: adLevel._sum.landingPageViews ?? 0,
-                addToCart: adLevel._sum.addToCart ?? 0,
-              }
-            : null,
+        // Null until ad-level funnel data has synced for these campaigns.
+        adLevel,
       });
     } catch (err) {
       next(err);
@@ -220,6 +235,7 @@ router.get(
             workspaceId: workspace.id,
             ...(platform ? { platform } : {}),
             ...campaignClientWhere(clientScope),
+            ...currencyWhere(req),
           },
           date: { gte: from },
         },
@@ -295,7 +311,7 @@ router.get(
 
       const rows = await prisma.campaignMetrics.findMany({
         where: {
-          campaign: { workspaceId: workspace.id, ...campaignClientWhere(clientScope) },
+          campaign: { workspaceId: workspace.id, ...campaignClientWhere(clientScope), ...currencyWhere(req) },
           date: { gte: since },
         },
         include: {
@@ -394,7 +410,7 @@ router.get(
       const grouped = await prisma.campaignMetrics.groupBy({
         by: ["campaignId"],
         where: {
-          campaign: { workspaceId: workspace.id, ...campaignClientWhere(clientScope) },
+          campaign: { workspaceId: workspace.id, ...campaignClientWhere(clientScope), ...currencyWhere(req) },
           date: { gte: since },
         },
         _sum: {
@@ -482,7 +498,7 @@ router.get(
       const [grouped, campaigns] = await Promise.all([
         prisma.campaignMetrics.groupBy({
           by: ["campaignId"],
-          where: { campaign: { workspaceId: workspace.id }, date: { gte: since } },
+          where: { campaign: { workspaceId: workspace.id, ...currencyWhere(req) }, date: { gte: since } },
           _sum: { spend: true, revenue: true, impressions: true, clicks: true, conversions: true },
         }),
         prisma.campaign.findMany({

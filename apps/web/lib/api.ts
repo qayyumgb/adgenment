@@ -1933,13 +1933,15 @@ export interface AnalyticsOverview {
     conversions: number;
     engagements?: number;
   };
-  /** Ad-level results for the same scope (B4, Meta only); null until synced. */
+  /** Ad-level funnel results for the same scope, from the platforms that report them; null until synced. */
   adLevel?: {
     impressions: number;
     clicks: number;
     conversions: number;
     landingPageViews: number;
     addToCart: number;
+    /** Whose ads these are: Meta always, TikTok once its pixel's page events come in. */
+    platforms?: string[];
   } | null;
 }
 
@@ -2379,9 +2381,10 @@ export function useApiClient() {
       apiFetch<{ ok: boolean }>(`/campaigns/${campaignId}/ads/${adId}/status`, { method: "POST", body: JSON.stringify({ status }) }),
 
     /* Analytics */
-    getAnalyticsOverview: (days = 30, platform?: Platform, clientId?: string | null) =>
+    /** `currency`: only ad accounts in that currency (Analytics' currency switch). */
+    getAnalyticsOverview: (days = 30, platform?: Platform, clientId?: string | null, currency?: string | null) =>
       apiFetch<AnalyticsOverview>(
-        `/analytics/overview${buildQuery({ days, platform, clientId: clientId ?? undefined })}`
+        `/analytics/overview${buildQuery({ days, platform, clientId: clientId ?? undefined, currency: currency ?? undefined })}`
       ),
     getTimeseries: (
       days = 30,
@@ -2389,20 +2392,22 @@ export function useApiClient() {
       platform?: Platform,
       clientId?: string | null,
       /** Adds `previous` (same day of the previous period) to each point. */
-      compare?: "previous"
+      compare?: "previous",
+      currency?: string | null
     ) =>
       apiFetch<TimeseriesPoint[]>(
-        `/analytics/timeseries${buildQuery({ days, metric, platform, clientId: clientId ?? undefined, compare })}`
+        `/analytics/timeseries${buildQuery({ days, metric, platform, clientId: clientId ?? undefined, compare, currency: currency ?? undefined })}`
       ),
-    getPlatformBreakdown: (days = 30, clientId?: string | null) =>
+    getPlatformBreakdown: (days = 30, clientId?: string | null, currency?: string | null) =>
       apiFetch<PlatformBreakdown[]>(
-        `/analytics/by-platform${buildQuery({ days, clientId: clientId ?? undefined })}`
+        `/analytics/by-platform${buildQuery({ days, clientId: clientId ?? undefined, currency: currency ?? undefined })}`
       ),
-    getAnalyticsByClient: (days = 30) =>
-      apiFetch<ClientBreakdown[]>(`/analytics/by-client${buildQuery({ days })}`),
+    getAnalyticsByClient: (days = 30, currency?: string | null) =>
+      apiFetch<ClientBreakdown[]>(`/analytics/by-client${buildQuery({ days, currency: currency ?? undefined })}`),
     getAnalyticsCampaigns: (params?: {
       days?: number;
       clientId?: string;
+      currency?: string;
       sortBy?: string;
       sortOrder?: "asc" | "desc";
       page?: number;
