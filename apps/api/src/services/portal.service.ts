@@ -135,9 +135,19 @@ export async function clientReport(opts: { workspaceId: string; clientId: string
   const fx = await converter([currency, ...currencies]);
   const accountCurrency = new Map(accounts.map((a) => [a.id, a.currency]));
   const campaignCurrency = new Map(campaigns.map((c) => [c.id, accountCurrency.get(c.adAccountId) ?? null]));
+  // Which currencies were converted, and which couldn't be (no rate): the
+  // report says so instead of silently mixing or dropping amounts.
+  const converted = new Set<string>();
+  const leftOut = new Set<string>();
   const inCurrency = (r: (typeof rows)[number]) => {
     const from = campaignCurrency.get(r.campaignId) ?? null;
-    return { ...r, spend: fx(Number(r.spend), from, currency) ?? 0, revenue: fx(Number(r.revenue), from, currency) ?? 0 };
+    const spend = fx(Number(r.spend), from, currency);
+    const revenue = fx(Number(r.revenue), from, currency);
+    if (from && currency && from !== currency && (Number(r.spend) || Number(r.revenue))) {
+      if (spend === null || revenue === null) leftOut.add(from);
+      else converted.add(from);
+    }
+    return { ...r, spend: spend ?? 0, revenue: revenue ?? 0 };
   };
 
   const cur = zero();
@@ -197,6 +207,8 @@ export async function clientReport(opts: { workspaceId: string; clientId: string
     from: start.toISOString().slice(0, 10),
     to: today.toISOString().slice(0, 10),
     shows: { spend: s.showSpend, revenue: s.showRevenue, campaigns: s.showCampaigns },
+    /** Only when money from accounts in other currencies is in (or out of) the report. */
+    currencyNote: s.showSpend || s.showRevenue ? currencyNote(currency, [...converted], [...leftOut]) : null,
     kpis: kpis(cur),
     previous: kpis(prev),
     series,
@@ -206,6 +218,15 @@ export async function clientReport(opts: { workspaceId: string; clientId: string
   };
 }
 export type ClientReport = Awaited<ReturnType<typeof clientReport>>;
+
+/** "Amounts from USD accounts are converted to PKR at today's exchange rate." */
+function currencyNote(to: string | null, converted: string[], leftOut: string[]): string | null {
+  const list = (c: string[]) => (c.length > 1 ? `${c.slice(0, -1).join(", ")} and ${c[c.length - 1]}` : c[0]);
+  const parts: string[] = [];
+  if (converted.length && to) parts.push(`Amounts from ${list(converted)} accounts are converted to ${to} at today's exchange rate.`);
+  if (leftOut.length) parts.push(`Spend and revenue from ${list(leftOut)} accounts aren't included: no exchange rate was available.`);
+  return parts.length ? parts.join(" ") : null;
+}
 
 /** What a portal link shows for the last `days` days (7 / 30 / 90). */
 export async function portalReport(token: string, daysParam: unknown, now = new Date()) {

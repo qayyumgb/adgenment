@@ -249,6 +249,7 @@ export default function PortalPage({ params }: { params: { token: string } }) {
             </div>
           )}
           <Kpis r={r} />
+          {r.currencyNote && <p className="-mt-2 text-xs text-ink-2 [text-wrap:pretty]">{r.currencyNote}</p>}
           {p && (
             <Card className="flex flex-col gap-2.5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">

@@ -178,7 +178,8 @@ What to look for:
 - OPPORTUNITY: ROAS > 3x → scale budget; one platform clearly outperforming another; a strong day-of-week pattern.
 - OPTIMIZATION: targeting/creative/scheduling adjustments backed by the numbers.
 
-Use the EXACT campaign names from the input. Money figures are in the currency stated in the data — do NOT convert or add "$" unless the data is in USD.`;
+Use the EXACT campaign names from the input. Money figures are in the currency stated in the data — do NOT convert or add "$" unless the data is in USD.
+Each campaign has its own "currency". When there is more than one currency, never add up or compare money amounts across currencies (PKR 50,000 is not more than USD 300): compare ROAS, CTR and percentage changes instead, and quote every amount with its own currency code.`;
 
 const ASK_SYSTEM_PROMPT = `You are Advertix, answering a marketer's questions about ONE ad campaign.
 

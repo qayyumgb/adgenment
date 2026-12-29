@@ -9,6 +9,7 @@
 
 import { Prisma, type Insight, type InsightType } from "@prisma/client";
 import { prisma } from "../lib/prisma";
+import { converter } from "../lib/fx";
 import { AI_MODELS, aiService } from "./ai.service";
 import { trackAi } from "./ai-log.service";
 import { suggestionsService } from "./suggestions.service";
@@ -61,8 +62,12 @@ class InsightsService {
       return this.getInsights(workspaceId);
     }
 
-    const currency =
-      campaigns.find((c) => c.adAccount?.currency)?.adAccount?.currency ?? "USD";
+    // Each campaign keeps its account's currency: money is never added up
+    // across currencies (PKR and USD), only within one.
+    const currencyOf = (c: (typeof withMetrics)[number]) => c.adAccount?.currency ?? "USD";
+    const currencies = [...new Set(withMetrics.map(currencyOf))];
+    // To pick the biggest campaigns fairly across currencies (sorting only).
+    const fx = currencies.length > 1 ? await converter([...currencies, "USD"]) : null;
 
     const sum = <T>(rows: T[], pick: (r: T) => number) =>
       rows.reduce((s, r) => s + pick(r), 0);
@@ -83,6 +88,8 @@ class InsightsService {
         };
         return {
           name: c.name,
+          currency: currencyOf(c),
+          spendUsdForSort: fx ? fx(spend, currencyOf(c), "USD") ?? 0 : spend,
           platform: c.adAccount?.platform ?? c.platform,
           status: c.status,
           dailyBudget: Number(c.budget),
@@ -103,16 +110,20 @@ class InsightsService {
           },
         };
       })
-      .sort((a, b) => b.spend30d - a.spend30d)
-      .slice(0, 25);
+      .sort((a, b) => b.spendUsdForSort - a.spendUsdForSort || b.spend30d - a.spend30d)
+      .slice(0, 25)
+      .map(({ spendUsdForSort: _sort, ...c }) => c);
 
-    // Platform summary
+    // Platform summary, per platform and currency.
     const platformMap = new Map<
       string,
-      { spend: number; revenue: number; impressions: number; clicks: number }
+      { platform: string; currency: string; spend: number; revenue: number; impressions: number; clicks: number }
     >();
     for (const c of campaignData) {
-      const p = platformMap.get(c.platform) ?? {
+      const key = `${c.platform}|${c.currency}`;
+      const p = platformMap.get(key) ?? {
+        platform: c.platform,
+        currency: c.currency,
         spend: 0,
         revenue: 0,
         impressions: 0,
@@ -122,28 +133,32 @@ class InsightsService {
       p.revenue += c.revenue30d;
       p.impressions += c.impressions;
       p.clicks += c.clicks;
-      platformMap.set(c.platform, p);
+      platformMap.set(key, p);
     }
-    const platformSummary = [...platformMap.entries()].map(([platform, p]) => ({
-      platform,
+    const platformSummary = [...platformMap.values()].map((p) => ({
+      platform: p.platform,
+      currency: p.currency,
       spend: +p.spend.toFixed(2),
       revenue: +p.revenue.toFixed(2),
       roas: p.spend > 0 ? +(p.revenue / p.spend).toFixed(2) : 0,
       ctrPct: p.impressions > 0 ? +((p.clicks / p.impressions) * 100).toFixed(2) : 0,
     }));
 
-    const totalSpend = campaignData.reduce((s, c) => s + c.spend30d, 0);
-    const totalRevenue = campaignData.reduce((s, c) => s + c.revenue30d, 0);
+    const totals = currencies.map((cur) => {
+      const mine = campaignData.filter((c) => c.currency === cur);
+      const spend = mine.reduce((s, c) => s + c.spend30d, 0);
+      const revenue = mine.reduce((s, c) => s + c.revenue30d, 0);
+      return { currency: cur, spend: +spend.toFixed(2), revenue: +revenue.toFixed(2), avgRoas: spend > 0 ? +(revenue / spend).toFixed(2) : 0 };
+    });
 
     const userMessage = JSON.stringify(
       {
         period: "last_30_days",
-        currency,
-        totals: {
-          spend: +totalSpend.toFixed(2),
-          revenue: +totalRevenue.toFixed(2),
-          avgRoas: totalSpend > 0 ? +(totalRevenue / totalSpend).toFixed(2) : 0,
-        },
+        currencies,
+        ...(currencies.length > 1
+          ? { note: "The ad accounts use different currencies. Each campaign's money is in its own currency; never add up or compare amounts across currencies." }
+          : {}),
+        totals,
         platformSummary,
         campaigns: campaignData,
       },

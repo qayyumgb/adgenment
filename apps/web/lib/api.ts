@@ -584,6 +584,8 @@ export interface PortalReport {
   from: string;
   to: string;
   shows: { spend: boolean; revenue: boolean; campaigns: boolean };
+  /** When money from accounts in other currencies was converted (or left out). */
+  currencyNote?: string | null;
   kpis: PortalKpis;
   previous: PortalKpis;
   series: { date: string; conversions: number; clicks: number; spend?: number; revenue?: number }[];

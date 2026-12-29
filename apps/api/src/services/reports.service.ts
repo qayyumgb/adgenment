@@ -160,6 +160,14 @@ export function reportPdf(r: ClientReport, label: string): Promise<Buffer> {
     });
     y += Math.ceil(cards.length / cols) * (ch + gap) + 8;
 
+    // Money from accounts in another currency: converted (or left out), and said so.
+    if (r.currencyNote) {
+      doc.font("R").fontSize(8.5).fillColor(INK2);
+      const h = doc.heightOfString(r.currencyNote, { width: W });
+      doc.text(r.currencyNote, L, y, { width: W });
+      y += h + 12;
+    }
+
     if (r.pacing) {
       const p = r.pacing;
       const share = Math.min(1, p.spent / p.monthlyBudget);
@@ -227,6 +235,7 @@ function reportEmail(r: ClientReport, label: string, link: string | null) {
   const body = [
     `<p style="margin:0 0 14px">${escapeHtml(label)} (${dayLabel(utc(r.from))} – ${dayLabel(utc(r.to))}) for ${escapeHtml(r.client)}${quiet(r) ? ". <strong>No ad activity in this period.</strong>" : "."}</p>`,
     `<table role="presentation" cellspacing="6" cellpadding="0" style="width:100%;border-collapse:separate;margin:0 -6px">${grid.join("")}</table>`,
+    r.currencyNote ? `<p style="margin:10px 0 0;font-size:12px;color:#4a4760">${escapeHtml(r.currencyNote)}</p>` : "",
     r.pacing ? `<p style="margin:14px 0 0">This month's budget: <strong>${money(r.pacing.spent, r.currency)}</strong> of ${money(r.pacing.monthlyBudget, r.currency)}, on pace for ${money(r.pacing.projected, r.currency)}.</p>` : "",
     top.length
       ? `<p style="margin:18px 0 6px;font-weight:600;color:#14121f">Top campaigns</p><ul style="margin:0;padding-left:18px">${top.map((c) => `<li style="margin:0 0 4px"><strong>${escapeHtml(c.name)}</strong>: ${cols.map((col) => `${col.label.toLowerCase()} ${escapeHtml(col.cell(c))}`).join(" · ")}</li>`).join("")}</ul>`
